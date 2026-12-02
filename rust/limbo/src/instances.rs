@@ -29,6 +29,33 @@ pub const CODE_READ_ONLY: &str = "not_an_instance";
 pub const CODE_START_FAILED: &str = "start_failed";
 pub const CODE_STOP_FAILED: &str = "stop_failed";
 pub const CODE_EXISTS: &str = "exists";
+pub const CODE_TOO_MANY: &str = "too_many";
+pub const CODE_NO_DISK: &str = "no_disk";
+
+/// The most snapshots an instance keeps (LIM-21); each holds what changed between it and the next.
+pub const MAX_SNAPSHOTS: usize = 8;
+/// Limbo's snapshots are named `limbo-YYYYMMDDTHHMMSSZ` (UTC); others in the file (made by hand) are left alone.
+pub const SNAPSHOT_PREFIX: &str = "limbo-";
+
+/// A snapshot of an instance's own disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub id: String,
+    pub taken: Time,
+}
+
+impl Snapshot {
+    pub fn json(&self) -> String {
+        Obj::new().str("id", &self.id).str("taken", &self.taken.rfc3339()).end()
+    }
+}
+
+/// A name Limbo gave a snapshot: the prefix, then 8 digits, T, 6 digits, Z.
+pub fn snapshot_id_ok(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(SNAPSHOT_PREFIX) else { return false };
+    let b = rest.as_bytes();
+    b.len() == 16 && b[..8].iter().all(u8::is_ascii_digit) && b[8] == b'T' && b[9..15].iter().all(u8::is_ascii_digit) && b[15] == b'Z'
+}
 
 pub const EVENT_REQUEST: &str = "instance.request";
 pub const EVENT_CHANGE: &str = "instance.change";
@@ -790,6 +817,114 @@ impl Service {
         }
     }
 
+    /// The snapshots Limbo took of an instance's own disk (LIM-21), oldest first: none before its first start or after
+    /// free-space. Whoever may see the instance may list them.
+    pub fn snapshots(&self, name: &str, c: &Caller) -> Result<Vec<Snapshot>, Refusal> {
+        self.get(name, c)?;
+        let e = self.load(name)?;
+        Ok(self.own_snapshots(&e.manifest))
+    }
+
+    fn own_snapshots(&self, m: &Manifest) -> Vec<Snapshot> {
+        let p = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
+        let mut v: Vec<Snapshot> = disk::snapshots(&p)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| snapshot_id_ok(&s.name))
+            .map(|s| Snapshot { id: s.name, taken: Time::from_unix(s.taken, 0).utc() })
+            .collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        v
+    }
+
+    /// Keeps the instance's disk as it is now (`qemu-img snapshot -c`), to go back to later. Only while it is stopped,
+    /// never for a held guest, at most MAX_SNAPSHOTS.
+    pub fn snapshot(&self, name: &str, c: &Caller) -> Result<Snapshot, Refusal> {
+        let l = self.lock(name);
+        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let (e, p) = self.stopped_disk(name, c)?;
+        let have = self.own_snapshots(&e.manifest);
+        if have.len() >= MAX_SNAPSHOTS {
+            return Err(refuse(
+                409,
+                CODE_TOO_MANY,
+                "forget one first",
+                format!("instance {} keeps {MAX_SNAPSHOTS} snapshots at most", gotext::quote(name)),
+            ));
+        }
+        let now = Time::now().utc();
+        let (y, mo, d, h, mi, sec) = now.civil();
+        let id = format!("{SNAPSHOT_PREFIX}{y:04}{mo:02}{d:02}T{h:02}{mi:02}{sec:02}Z");
+        if have.iter().any(|s| s.id == id) {
+            return Err(refuse(409, CODE_EXISTS, "try again in a second", format!("snapshot {id} was just taken")));
+        }
+        self.audit(EVENT_CHANGE, name, c, detail([("changed", "snapshot"), ("snapshot", &id)]))?;
+        self.qemu_img(&["snapshot", "-c", &id, &p])?;
+        Ok(Snapshot { id, taken: Time::from_unix(now.unix(), 0).utc() })
+    }
+
+    /// Puts the instance's disk back as it was when a snapshot was taken (`qemu-img snapshot -a`): what changed since is
+    /// gone. The snapshot stays.
+    pub fn restore(&self, name: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
+        let l = self.lock(name);
+        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let (e, p) = self.stopped_disk(name, c)?;
+        self.known_snapshot(&e.manifest, name, id)?;
+        self.audit(EVENT_CHANGE, name, c, detail([("changed", "restore"), ("snapshot", id)]))?;
+        self.qemu_img(&["snapshot", "-a", id, &p])
+    }
+
+    /// Deletes a snapshot (`qemu-img snapshot -d`); the disk as it is now stays.
+    pub fn forget_snapshot(&self, name: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
+        let l = self.lock(name);
+        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let (e, p) = self.stopped_disk(name, c)?;
+        self.known_snapshot(&e.manifest, name, id)?;
+        self.audit(EVENT_CHANGE, name, c, detail([("changed", "forget_snapshot"), ("snapshot", id)]))?;
+        self.qemu_img(&["snapshot", "-d", id, &p])
+    }
+
+    fn known_snapshot(&self, m: &Manifest, name: &str, id: &str) -> Result<(), Refusal> {
+        if snapshot_id_ok(id) && self.own_snapshots(m).iter().any(|s| s.id == id) {
+            return Ok(());
+        }
+        Err(refuse(
+            404,
+            CODE_NOT_FOUND,
+            &format!("list them: limbo instance snapshots {name}"),
+            format!("instance {} has no snapshot {}", gotext::quote(name), gotext::quote(id)),
+        ))
+    }
+
+    /// The instance as its owner (or root) may change it, not held, stopped, with its own disk: the entry and the disk's
+    /// path. The caller holds the instance's lock.
+    fn stopped_disk(&self, name: &str, c: &Caller) -> Result<(Entry, String), Refusal> {
+        let e = self.may_change(name, c)?;
+        let q = gotext::quote(name);
+        if let Some(h) = self.hold(name) {
+            return Err(refuse(
+                409,
+                CODE_HELD,
+                "its disk is evidence; decide about it on Heimdall's page first",
+                format!("instance {q} is held ({})", h.id),
+            ));
+        }
+        let m = &e.manifest;
+        if self.running().contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
+            return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
+        }
+        let p = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
+        if disk::virtual_size(&p).is_err() {
+            return Err(refuse(409, CODE_NO_DISK, "start it once first", format!("instance {q} has no disk of its own yet")));
+        }
+        Ok((e, p))
+    }
+
+    fn qemu_img(&self, args: &[&str]) -> Result<(), Refusal> {
+        let a: Vec<String> = args.iter().map(|x| x.to_string()).collect();
+        self.guests.runner.run(&Ctx::background(), "", "qemu-img", &a).map_err(|e| Refusal::new(Some(500), "internal", "", e.text))
+    }
+
     /// Registers an instance (root only). `raw` is the manifest as the caller sent it (Go marshals and parses it).
     pub fn add(&self, m: &Manifest, owner: &str, c: &Caller) -> Result<View, Refusal> {
         if !c.admin {
@@ -941,6 +1076,125 @@ mod tests {
         let v = svc.add(&m("builtin", ""), "", &root).unwrap();
         assert_eq!((v.cpus, v.memory_mb), (2, 4096));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A qcow2 file whose snapshot table holds `names` (taken a minute apart), as qemu-img writes it.
+    fn disk_with(path: &str, names: &[&str]) {
+        let at = 4096usize;
+        let mut f = vec![0u8; at];
+        f[0..4].copy_from_slice(b"QFI\xfb");
+        f[4..8].copy_from_slice(&3u32.to_be_bytes());
+        f[24..32].copy_from_slice(&(10u64 << 30).to_be_bytes());
+        f[60..64].copy_from_slice(&(names.len() as u32).to_be_bytes());
+        f[64..72].copy_from_slice(&(at as u64).to_be_bytes());
+        for (i, name) in names.iter().enumerate() {
+            let start = f.len();
+            let id = (i + 1).to_string();
+            let mut e = vec![0u8; 40];
+            e[12..14].copy_from_slice(&(id.len() as u16).to_be_bytes());
+            e[14..16].copy_from_slice(&(name.len() as u16).to_be_bytes());
+            e[16..20].copy_from_slice(&(1_796_126_400u32 + 60 * i as u32).to_be_bytes());
+            f.extend(e);
+            f.extend(id.as_bytes());
+            f.extend(name.as_bytes());
+            while (f.len() - start) % 8 != 0 {
+                f.push(0);
+            }
+        }
+        std::fs::write(path, f).unwrap();
+    }
+
+    /// LIM-21: snapshots of an instance's own disk: listed (Limbo's own only, oldest first), taken, restored and forgotten
+    /// through qemu-img, each logged; refused before the first start, while running, for someone else's instance, past
+    /// the limit, and for an id the disk does not hold.
+    #[test]
+    fn an_instances_disk_is_snapshotted_and_restored() {
+        let dir = std::env::temp_dir().join(format!("limbo-snapshots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{d}/state")).unwrap();
+        let runner = Arc::new(FakeRunner::default());
+        // no guest is defined in the hypervisor
+        runner.fail.lock().unwrap().insert("virsh -c qemu:///system dominfo".into(), "error: failed to get domain".into());
+        let rec = Arc::new(Recorder::default());
+        let eng = Arc::new(Engine::new(runner.clone(), rec.clone(), &format!("{d}/state")));
+        let mut svc = Service::new(&format!("{d}/instances"), &format!("{d}/state"), &d, &format!("{d}/exchange"), eng);
+        svc.events = Some(rec.clone());
+        let root = Caller { admin: true, uid: 0, user: "root".into() };
+        let alice = Caller { admin: false, uid: 1000, user: "alice".into() };
+        let bob = Caller { admin: false, uid: 1001, user: "bob".into() };
+        let m = manifest::parse(
+            format!(
+                r#"{{"name":"lab","os":"linux","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"Office","exec":"soffice"}}}}"#,
+                "a".repeat(64)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        svc.add(&m, "alice", &root).unwrap();
+        let code = |r: Result<Snapshot, Refusal>| r.map(|_| String::new()).unwrap_or_else(|e| e.code.clone());
+
+        // before its first start: no disk of its own
+        assert!(svc.snapshots("lab", &alice).unwrap().is_empty());
+        assert_eq!(code(svc.snapshot("lab", &alice)), CODE_NO_DISK);
+
+        let disk = format!("{d}/state/lab.disk.qcow2");
+        disk_with(&disk, &["limbo-20261201T120100Z", "made-by-hand", "limbo-20261201T120000Z"]);
+        let ids: Vec<String> = svc.snapshots("lab", &alice).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["limbo-20261201T120000Z", "limbo-20261201T120100Z"], "Limbo's own, oldest first");
+        assert_eq!(svc.snapshots("lab", &bob).unwrap().len(), 2, "whoever may see it may list them");
+
+        let taken = svc.snapshot("lab", &alice).unwrap();
+        assert!(snapshot_id_ok(&taken.id), "{}", taken.id);
+        svc.restore("lab", "limbo-20261201T120000Z", &alice).unwrap();
+        svc.forget_snapshot("lab", "limbo-20261201T120100Z", &root).unwrap();
+        let qemu: Vec<String> =
+            runner.calls.lock().unwrap().iter().filter(|(n, ..)| n == "qemu-img").map(|(_, a, _)| a.join(" ")).collect();
+        assert_eq!(
+            qemu,
+            [
+                format!("snapshot -c {} {disk}", taken.id),
+                format!("snapshot -a limbo-20261201T120000Z {disk}"),
+                format!("snapshot -d limbo-20261201T120100Z {disk}")
+            ]
+        );
+        let changed: Vec<String> = rec
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, ..)| k == EVENT_CHANGE)
+            .map(|(_, g, dt)| format!("{g} {} {}", dt["changed"], dt["snapshot"]))
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                format!("lab snapshot {}", taken.id),
+                "lab restore limbo-20261201T120000Z".to_string(),
+                "lab forget_snapshot limbo-20261201T120100Z".to_string()
+            ]
+        );
+
+        // refused: someone else's, an id it does not hold (or not Limbo's), past the limit, while running
+        assert_eq!(code(svc.snapshot("lab", &bob)), CODE_NOT_OWNER);
+        for id in ["limbo-20261201T235959Z", "made-by-hand", "../x"] {
+            assert_eq!(svc.restore("lab", id, &alice).unwrap_err().code, CODE_NOT_FOUND, "{id}");
+        }
+        let eight: Vec<String> = (0..8).map(|i| format!("limbo-20261201T1200{i:02}Z")).collect();
+        disk_with(&disk, &eight.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(code(svc.snapshot("lab", &alice)), CODE_TOO_MANY);
+        *runner.running.lock().unwrap() = "limbo-lab\n".into();
+        assert_eq!(code(svc.snapshot("lab", &alice)), CODE_RUNNING);
+        assert_eq!(svc.restore("lab", &eight[0], &alice).unwrap_err().code, CODE_RUNNING);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_limbos_own_snapshot_names_are_taken() {
+        assert!(snapshot_id_ok("limbo-20261201T120000Z"));
+        for bad in ["limbo-20261201T120000", "limbo-2026120xT120000Z", "x-20261201T120000Z", "limbo-20261201T120000Z/..", ""] {
+            assert!(!snapshot_id_ok(bad), "{bad}");
+        }
     }
 
     /// LIM-33: the view carries the effective allow list, from the manifest or from root's override, and none outside

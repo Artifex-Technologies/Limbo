@@ -599,7 +599,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
 }
 
-const I_USAGE: &str = "usage: limbo instance list | show NAME | start NAME | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
+const I_USAGE: &str = "usage: limbo instance list | show NAME | start NAME | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
 fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
@@ -657,7 +657,7 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     fs.string("allow", "", "set --network allowlist: comma-separated ADDRESS[/BITS]:tcp|udp:PORT, e.g. 1.2.3.4:tcp:443");
     fs.string("owner", "", "add: the account that may change it without the password (default: the sudo user)");
     fs.bool("delete-disk", false, "remove: also delete the guest's own disk");
-    fs.bool("yes", false, "free-space: do not ask");
+    fs.bool("yes", false, "free-space, restore, forget-snapshot: do not ask");
     let pos = parse_flags(&mut fs, args, io)?;
     let c = Cli::from(&fs);
     if pos.is_empty() {
@@ -728,6 +728,37 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
             }
             c.do_("POST", &format!("/v1/instances/{}/free-space", pos[1]), Some(Obj::new().bool("confirm", true).end()))
         }
+        "snapshots" => {
+            need(2)?;
+            c.do_("GET", &format!("/v1/instances/{}/snapshots", pos[1]), None)
+        }
+        "snapshot" => {
+            need(2)?;
+            c.do_("POST", &format!("/v1/instances/{}/snapshots", pos[1]), None)
+        }
+        "restore" | "forget-snapshot" => {
+            need(3)?;
+            let restore = pos[0] == "restore";
+            if !fs.is_true("yes") {
+                let ask = if restore {
+                    format!("This deletes everything {} changed since snapshot {}. Type yes to go on: ", pos[1], pos[2])
+                } else {
+                    format!("This deletes snapshot {} of {}. Type yes to go on: ", pos[2], pos[1])
+                };
+                w(io.err, ask.as_bytes());
+                let _ = io.err.flush();
+                let line = read_line(io.stdin, usize::MAX);
+                if trim_space(&line) != b"yes" {
+                    return Err(format!("{}: not confirmed", pos[0]).into());
+                }
+            }
+            let body = Some(Obj::new().bool("confirm", true).end());
+            if restore {
+                c.do_("POST", &format!("/v1/instances/{}/snapshots/{}/restore", pos[1], pos[2]), body)
+            } else {
+                c.do_("DELETE", &format!("/v1/instances/{}/snapshots/{}", pos[1], pos[2]), body)
+            }
+        }
         "add" => {
             need(2)?;
             let m = crate::manifest::load(&pos[1])?;
@@ -759,7 +790,8 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
         return Ok(());
     }
     let has = |n: &[u8]| raw.windows(n.len()).any(|x| x == n);
-    if has(b"\"freed_bytes\"") || has(b"\"removed\"") {
+    if has(b"\"freed_bytes\"") || has(b"\"removed\"") || matches!(pos[0].as_str(), "snapshots" | "snapshot" | "restore" | "forget-snapshot")
+    {
         let mut line = trim_space(&raw).to_vec();
         line.push(b'\n');
         w(io.out, &line);

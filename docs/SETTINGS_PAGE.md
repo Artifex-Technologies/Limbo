@@ -229,6 +229,9 @@ shown (not plain files, names with control or invisible characters, or past 1000
 | `POST /v1/instances/{name}/stop` | none | Instance | `limbo instance stop NAME` |
 | `POST /v1/instances/{name}/settings` | any of `{"cpus": N, "memory_mb": N, "disk_gb": N, "shared_folder": "on"\|"off", "clipboard": "off"\|"text", "devices": ["0000:03:00.0"]}` | Instance | `limbo instance set NAME --cpus N --memory-mb N --disk-gb N --shared-folder on\|off --clipboard off\|text --devices A,B` |
 | `POST /v1/instances/{name}/free-space` | `{"confirm": true}` | `{"freed_bytes": N}` | `limbo instance free-space NAME --yes` |
+| `POST /v1/instances/{name}/snapshots` | none | `{"id": "limbo-20261201T120000Z", "taken": "RFC 3339 time"}` | `limbo instance snapshot NAME` |
+| `POST /v1/instances/{name}/snapshots/{id}/restore` | `{"confirm": true}` | `{"restored": "id"}` | `limbo instance restore NAME ID --yes` |
+| `DELETE /v1/instances/{name}/snapshots/{id}` | `{"confirm": true}` | `{"forgotten": "id"}` | `limbo instance forget-snapshot NAME ID --yes` |
 | `POST /v1/licenses/{id}/assign` | `{"guest": "win11"}` | License (masked) | `limbo license assign ID GUEST` |
 | `POST /v1/licenses/{id}/unassign` | `{"guest": "win11"}` | License (masked) | `limbo license unassign ID GUEST` |
 | `POST /v1/exchange/{guest}/take` | `{"path": "as listed"}` | the file's bytes (see below) | `limbo exchange take GUEST PATH DEST` |
@@ -239,6 +242,16 @@ instance's manifest already names (the host's passthrough policy and `sudo limbo
 `shared_folder` `on` gives the manifest's own share, or, if it has none, the guest's outbox. A change to a running guest is saved and
 `pending` until its next start. Start, stop and changes are refused with `held_by_heimdall` for a held guest unless root asks; free
 space is refused for a held guest whoever asks (its disk is evidence). Licenses can be assigned to Windows instances only.
+
+**Snapshots** (LIM-21, 2026-12-01: "go back to how it was yesterday"). A snapshot keeps the instance's own disk as it is now,
+inside that disk file (`qemu-img snapshot`). `GET /v1/instances/{name}/snapshots` (anyone who may see the instance) answers
+`{"snapshots": [{"id": ..., "taken": ...}]}`, oldest first (`limbo instance snapshots NAME`). Each snapshot holds only what
+changed after it. Taking, restoring and forgetting one work only while the instance is stopped (`running` otherwise) and
+after its first start (`no_disk` before; free-space deletes the disk and its snapshots with it). They are refused for a held
+guest whoever asks (`held_by_heimdall`). An instance keeps at most 8 (`too_many`: forget one first). A restore puts the
+disk back as it was and deletes what changed since; the snapshot stays. The ids are Limbo's own (`limbo-` and the UTC
+time); snapshots made by hand in the same file are neither listed nor touched. Each change is in events.jsonl as
+`instance.change` with `changed` and `snapshot`.
 
 ### Root only (admin.sock; from the page: `pkexec limbo ...`)
 

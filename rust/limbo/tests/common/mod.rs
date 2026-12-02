@@ -39,6 +39,12 @@ pub const INTENDED: &[(&str, &str)] = &[
     ),
     // limbo settings defaults (LIM-22 and YGG-139, 2026-11-25): the settings command's usage names it
     ("limbo settings password on|off (root)\n", "limbo settings password on|off (root) | limbo settings defaults CPUS MEMORY_MB (root)\n"),
+    // limbo instance snapshots (LIM-21, 2026-12-01): the instance command's usage and its --yes name them
+    (
+        "| free-space NAME [--yes] | add MANIFEST",
+        "| free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST",
+    ),
+    ("free-space: do not ask", "free-space, restore, forget-snapshot: do not ask"),
 ];
 
 impl Diffs {

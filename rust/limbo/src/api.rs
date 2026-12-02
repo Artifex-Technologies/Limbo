@@ -64,6 +64,10 @@ pub enum R {
     StopInstance,
     ConfigureInstance,
     FreeSpace,
+    ListSnapshots,
+    TakeSnapshot,
+    RestoreSnapshot,
+    ForgetSnapshot,
     ListLicenses,
     AssignLicense,
     UnassignLicense,
@@ -126,6 +130,11 @@ pub fn routes(p: Principal, s: Present) -> Vec<Route<R>> {
             v.push(rt("POST", "/v1/instances/{name}/stop", R::StopInstance));
             v.push(rt("POST", "/v1/instances/{name}/settings", R::ConfigureInstance));
             v.push(rt("POST", "/v1/instances/{name}/free-space", R::FreeSpace));
+            // snapshots of an instance's own disk (LIM-21): Settings' "go back to how it was"
+            v.push(rt("GET", "/v1/instances/{name}/snapshots", R::ListSnapshots));
+            v.push(rt("POST", "/v1/instances/{name}/snapshots", R::TakeSnapshot));
+            v.push(rt("POST", "/v1/instances/{name}/snapshots/{id}/restore", R::RestoreSnapshot));
+            v.push(rt("DELETE", "/v1/instances/{name}/snapshots/{id}", R::ForgetSnapshot));
         }
         if s.licenses {
             v.push(rt("GET", "/v1/licenses", R::ListLicenses));
@@ -743,6 +752,28 @@ impl Server {
             }
             R::ConfigureInstance => self.gated(&cx).and_then(|_| self.configure(&cx)),
             R::FreeSpace => self.gated(&cx).and_then(|_| self.free_space(&cx)),
+            R::ListSnapshots => self
+                .inst()
+                .snapshots(&cx.val("name"), &self.caller(&cx).0)
+                .map(|l| (200, Obj::new().raw("snapshots", &gojson::list(&l.iter().map(|s| s.json()).collect::<Vec<_>>())).end()))
+                .map_err(fail_with),
+            R::TakeSnapshot => {
+                self.gated(&cx).and_then(|c| self.inst().snapshot(&cx.val("name"), &c).map(|s| (200, s.json())).map_err(fail_with))
+            }
+            R::RestoreSnapshot => self.gated(&cx).and_then(|c| {
+                self.confirmed(&cx, "going back deletes everything the guest changed since the snapshot")?;
+                self.inst()
+                    .restore(&cx.val("name"), &cx.val("id"), &c)
+                    .map(|()| (200, Obj::new().str("restored", &cx.val("id")).end()))
+                    .map_err(fail_with)
+            }),
+            R::ForgetSnapshot => self.gated(&cx).and_then(|c| {
+                self.confirmed(&cx, "a forgotten snapshot cannot be gone back to")?;
+                self.inst()
+                    .forget_snapshot(&cx.val("name"), &cx.val("id"), &c)
+                    .map(|()| (200, Obj::new().str("forgotten", &cx.val("id")).end()))
+                    .map_err(fail_with)
+            }),
             R::AddInstance => self.add_instance(&cx),
             R::RemoveInstance => self.remove_instance(&cx),
             R::ListLicenses => match self.lic().list() {
@@ -1139,6 +1170,15 @@ impl Server {
         let c = self.caller(cx).0;
         let n = self.inst().free_space(&cx.val("name"), &c).map_err(fail_with)?;
         Ok((200, Obj::new().int("freed_bytes", n).end()))
+    }
+
+    /// A destructive request carries {"confirm": true}.
+    fn confirmed(&self, cx: &Ctx, why: &str) -> Result<(), Fail> {
+        let r = decode_strict(cx.req, ConfirmReq::default(), "api.confirmReq", r#"{"confirm": true}"#)?;
+        if !r.confirm {
+            return Err(coded(400, "confirm_required", r#"send {"confirm": true}"#, why.into()));
+        }
+        Ok(())
     }
 
     fn add_instance(&self, cx: &Ctx) -> Out {

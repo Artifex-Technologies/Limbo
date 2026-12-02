@@ -306,6 +306,10 @@ an answer) needs no entry when no fixture or case reaches it.
   that changes something are compared as before).
 - 2026-11-25, `limbo settings defaults CPUS MEMORY_MB` (a new instance's processors and memory, docs/SETTINGS_PAGE.md):
   the settings command's usage names it, so that usage text is read with the new part.
+- 2026-12-01, snapshots of an instance's own disk (LIM-21, docs/SETTINGS_PAGE.md): `limbo instance snapshots | snapshot |
+  restore | forget-snapshot` and their routes on user.sock and admin.sock. The instance command's usage and its `--yes`
+  help name them, so those texts are read with the new parts. The routes are new, so no fixture or differential case asks
+  them.
 
 ## The switch: why not a week of shadow mode
 
