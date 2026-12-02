@@ -50,6 +50,12 @@ pub const INTENDED: &[(&str, &str)] = &[
         "send less: only source files, no data or binaries",
         "send less: only source files, no data or binaries (or a profile with a larger max_bundle_bytes)",
     ),
+    // limbo wine --evidence (LIM-13, 2026-12-01): the wine command's flag list names it
+    (
+        "in the program's environment (repeatable)\n  -headless\n",
+        "in the program's environment (repeatable)\n  -evidence\n    \trecord what the program changed in its prefix (files added, \
+         removed, changed; registry keys and values) in the run's folder\n  -headless\n",
+    ),
 ];
 
 impl Diffs {

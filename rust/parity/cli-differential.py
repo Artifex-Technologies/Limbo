@@ -1337,8 +1337,8 @@ exec "$@"
 
 # The fake bwrap: logs its arguments, the environment it was given and the data files on its descriptors, then acts
 # as the sandbox would by what the case's fake.ctl says (the started byte on descriptor 4, the prefix made, output,
-# Wine's trace lines, an exit status, a stop request sent to limbo and the answer read from descriptor 3). It never
-# starts anything.
+# Wine's trace lines, the program's changes to its prefix (a script of the case's, RUN_SCRIPT), an exit status, a stop
+# request sent to limbo and the answer read from descriptor 3). It never starts anything.
 FAKE_BWRAP = r"""#!/bin/sh
 L={W}/calls.log
 [ -f {W}/fake.ctl ] && . {W}/fake.ctl
@@ -1373,6 +1373,7 @@ windows)
   if [ -n "$WINDOWS_FAIL" ]; then exit $WINDOWS_FAIL; fi
   echo "winecfg -v $last";;
 run)
+  if [ -n "$RUN_SCRIPT" ]; then /usr/bin/sh "$RUN_SCRIPT"; fi
   if [ -n "$RUN_OUT" ]; then echo "$RUN_OUT"; fi
   if [ -n "$RUN_ERR" ]; then echo "$RUN_ERR" >&2; fi
   if [ -n "$RUN_TRACE" ]; then
@@ -1428,7 +1429,8 @@ def wine_cases():
             (r"\A[0-9]+\n\Z", "PID\n")]
     pfx = "home/.local/share/limbo/wine/"
 
-    def Wc(name, args, files=None, env=None, stdin=b"", user=True, cwd="", ctl="", prep=None, dry=False):
+    def Wc(name, args, files=None, env=None, stdin=b"", user=True, cwd="", ctl="", prep=None, dry=False, rs_extra=(),
+           rs_check=None, extra_norm=()):
         e = {"PATH": "/usr/bin", "HOME": "{W}/home", "USER": "ada", "XDG_RUNTIME_DIR": "{W}/xdg", "WAYLAND_DISPLAY": "wayland-1",
              "DISPLAY": ":5", "NS_W": "{W}", "NS_CWD": cwd, "NS_CHARDEVS": "nvidia0 nvidiactl nvidia-modeset nvidia-uvm ntsync",
              "DXVK_HUD": "fps", "GITHUB_TOKEN": "not-for-the-sandbox", "WINEDEBUG": "-all"}
@@ -1439,8 +1441,13 @@ def wine_cases():
         if ctl:
             f["fake.ctl"] = ctl
         a = (["--dry-run"] if dry else ["--state-dir", "{W}/st"]) + list(args)
-        cs.append({"name": "wine " + name, "cmd": "wine", "args": a, "answers": [], "env": e, "stdin": stdin,
-                   "files": {k: v for k, v in f.items() if v is not None}, "nsrun": True, "norm": norm, "prep": prep})
+        c = {"name": "wine " + name, "cmd": "wine", "args": a, "answers": [], "env": e, "stdin": stdin,
+             "files": {k: v for k, v in f.items() if v is not None}, "nsrun": True, "norm": norm + list(extra_norm), "prep": prep}
+        if rs_extra:
+            # an option the Go build never had: the Rust limbo alone gets it, and everything else must stay Go's
+            c["rs_args"] = a[:len(a) - len(args)] + list(rs_extra) + list(args)
+            c["rs_check"] = rs_check
+        cs.append(c)
 
     def D(name, args, files=None, env=None, **k):
         Wc("dry " + name, args, files, env, dry=True, **k)
@@ -1585,7 +1592,105 @@ def wine_cases():
     # older run folders, named as runs are (pruneRuns takes them) but with a suffix the RUNID normalisation leaves alone, so
     # each one is compared by name rather than folded into the new run's RUNID
     Wc("run folders pruned", ["--", "x"], {**made, **{f"st/wine-runs/2026010{i}T000000Z-old0000{i}/run.json": "{}" for i in range(3)}})
+
+    # ---- --evidence (LIM-13, 2026-12-01; docs/RUST_PORT.md "Changed since the Go build left") ----
+    # The Go build never had it, so the Rust limbo alone gets --evidence and Go runs the same case without it: with the
+    # record's evidence summary, wine.start's evidence=on and the dry run's line taken out of both outputs (Go writes
+    # none of them) and evidence.json left out of the files, everything must be Go's; evidence_check reads what the Rust
+    # run wrote. The fake sandbox's run changes the prefix by the case's change.sh, the same for both.
+    ev_norm = [(r',\n  "evidence": \{[^}]*\}', ""), (r'"evidence":"on",', ""), (r"# evidence: [^\n]*\n", "")]
+    hive = "WINE REGISTRY Version 2\n;; All keys relative to \\\\{root}\n\n#arch=win64\n\n{keys}"
+    sys_before = hive.format(root="Machine", keys='[Software\\\\Wine] 1700000000\n#time=1da0000000000000\n"Version"="win10"\n')
+    sys_after = sys_before + ('\n[System\\\\CurrentControlSet\\\\Services\\\\Updater] 1700000999\n'
+                              '"ImagePath"=str(2):"C:\\\\users\\\\ada\\\\dropped\\\\tool.exe"\n"Start"=dword:00000002\n')
+    run_key = "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run] 1700000000\n"
+    user_before = hive.format(root="User\\\\S-1-5-21-0-0-0-1000",
+                              keys=run_key + '"Keep"="C:\\\\keep.exe"\n\n[Software\\\\Old] 1700000000\n"x"="y"\n')
+    user_after = hive.format(root="User\\\\S-1-5-21-0-0-0-1000",
+                             keys=run_key + '"Keep"="C:\\\\keep.exe"\n"Updater"="C:\\\\dropped\\\\tool.exe"\n')
+    ev_prefix = {pfx + ".default.json": made[pfx + ".default.json"], pfx + "default/system.reg": sys_before,
+                 pfx + "default/user.reg": user_before, pfx + "default/userdef.reg": "WINE REGISTRY Version 2\n",
+                 pfx + "default/dosdevices/c:@": "../drive_c", pfx + "default/drive_c/old.txt": "old\n",
+                 pfx + "default/drive_c/keep.txt": "keep\n", "sys-after.reg": sys_after, "user-after.reg": user_after,
+                 "change.sh": ('P="$WINEPREFIX"\n/usr/bin/mkdir -p "$P/drive_c/dropped"\n'
+                               "printf 'MZ dropped\\n' > \"$P/drive_c/dropped/tool.exe\"\n"
+                               '/usr/bin/rm "$P/drive_c/old.txt"\nprintf \'kept, and longer\\n\' > "$P/drive_c/keep.txt"\n'
+                               '/usr/bin/ln -s /home "$P/drive_c/homelink"\n'
+                               '/usr/bin/cp {W}/sys-after.reg "$P/system.reg"\n/usr/bin/cp {W}/user-after.reg "$P/user.reg"\n')}
+    changed_ctl = "RUN_SCRIPT={W}/change.sh\n"
+    D("evidence", ["--", "x"], rs_extra=["--evidence"], extra_norm=ev_norm,
+      rs_check=evidence_check(dry="# evidence: the prefix's files and registry before and after the run"))
+    Wc("evidence", ["--", "x"], ev_prefix, ctl=changed_ctl, rs_extra=["--evidence"], extra_norm=ev_norm, rs_check=evidence_check(
+        added=[("drive_c/dropped", "folder", None), ("drive_c/dropped/tool.exe", "file", hashlib.sha256(b"MZ dropped\n").hexdigest()),
+               ("drive_c/homelink", "link", "/home")],
+        removed=["drive_c/old.txt"], changed=["drive_c/keep.txt", "system.reg", "user.reg"],
+        keys_added=[("system.reg", "System\\CurrentControlSet\\Services\\Updater")], keys_removed=[("user.reg", "Software\\Old")],
+        values=[("system.reg", "System\\CurrentControlSet\\Services\\Updater", "ImagePath", "added",
+                 'str(2):"C:\\\\users\\\\ada\\\\dropped\\\\tool.exe"'),
+                ("system.reg", "System\\CurrentControlSet\\Services\\Updater", "Start", "added", "dword:00000002"),
+                ("user.reg", "Software\\Microsoft\\Windows\\CurrentVersion\\Run", "Updater", "added", '"C:\\\\dropped\\\\tool.exe"')]))
+    Wc("evidence nothing changed", ["--", "x"], ev_prefix, rs_extra=["--evidence"], extra_norm=ev_norm, rs_check=evidence_check())
+    Wc("evidence sandbox not started", ["--", "x"], ev_prefix, ctl="NOSTART=run\n" + changed_ctl, rs_extra=["--evidence"],
+       extra_norm=ev_norm, rs_check=evidence_check())
+    Wc("evidence stopped", ["--", "x"], ev_prefix, ctl="STOP=TERM\nSTOP_EXIT=0\n", rs_extra=["--evidence"], extra_norm=ev_norm,
+       rs_check=evidence_check())
+    Wc("evidence prefix made", ["--", "x"], {"change.sh": ev_prefix["change.sh"].replace("/usr/bin/rm ", "/usr/bin/rm -f "),
+                                            "sys-after.reg": sys_after, "user-after.reg": user_after},
+       ctl=changed_ctl, rs_extra=["--evidence"], extra_norm=ev_norm, rs_check=evidence_check(
+           added=[("drive_c", "folder", None), ("drive_c/dropped", "folder", None),
+                  ("drive_c/dropped/tool.exe", "file", hashlib.sha256(b"MZ dropped\n").hexdigest()),
+                  ("drive_c/homelink", "link", "/home"), ("drive_c/keep.txt", "file", hashlib.sha256(b"kept, and longer\n").hexdigest()),
+                  ("user.reg", "file", hashlib.sha256(user_after.encode()).hexdigest())],
+           changed=["system.reg"], keys_added=None, values=None, hives={"user.reg": "made during the run"}))
+    Wc("evidence setup fails", ["--", "x"], ctl="CREATE_FAIL=5\n", rs_extra=["--evidence"], extra_norm=ev_norm,
+       rs_check=evidence_check(none=True))
     return cs
+
+
+def evidence_check(dry=None, none=False, added=(), removed=(), changed=(), keys_added=(), keys_removed=(), values=(), hives=None):
+    """What the Rust limbo's --evidence must have written: the dry run's line, or the run's evidence.json (each list as
+    given, in order; None: not checked), the record's summary and wine.start's evidence=on. Returns the problems."""
+    def check(work, stdout):
+        bad = []
+        if dry is not None:
+            return [] if dry in stdout else [f"the dry run does not say {dry!r}"]
+        runs = sorted(os.listdir(os.path.join(work, "st", "wine-runs")))
+        run = os.path.join(work, "st", "wine-runs", runs[-1])
+        rec = json.load(open(os.path.join(run, "run.json")))
+        evf = os.path.join(run, "evidence.json")
+        if none:
+            return [f"evidence written though the run never started: {os.listdir(run)}"] if os.path.exists(evf) or "evidence" in rec else []
+        ev = json.load(open(evf))
+        if ev.get("label") != "untrusted":
+            bad.append(f"label {ev.get('label')!r}")
+        f, reg = ev["files"], ev["registry"]
+        got = {"added": [(e["path"], e["kind"], e.get("sha256") or e.get("target")) for e in f["added"]["list"]],
+               "removed": [e["path"] for e in f["removed"]["list"]], "changed": [e["path"] for e in f["changed"]["list"]],
+               "keys_added": [(e["hive"], e["key"]) for e in reg["keys_added"]["list"]],
+               "keys_removed": [(e["hive"], e["key"]) for e in reg["keys_removed"]["list"]],
+               "values": [(e["hive"], e["key"], e["name"], e["change"], e.get("value")) for e in reg["values_changed"]["list"]]}
+        want = {"added": added, "removed": removed, "changed": changed, "keys_added": keys_added, "keys_removed": keys_removed,
+                "values": values}
+        for k, w in want.items():
+            if w is not None and got[k] != [tuple(x) if isinstance(x, (list, tuple)) else x for x in w]:
+                bad.append(f"{k}: {got[k]} (want {list(w)})")
+        states = {h["file"]: h.get("note", h["state"]) for h in reg["hives"]}
+        for h, note in (hives or {}).items():
+            if states.get(h) != note:
+                bad.append(f"hive {h}: {states.get(h)!r} (want {note!r})")
+        if not f["compared"] or any(h["state"] == "not compared" for h in reg["hives"]):
+            bad.append(f"not compared: {f.get('note')} {reg['hives']}")
+        s = rec.get("evidence", {})
+        counts = {"file": evf, "files_added": f["added"]["count"], "files_removed": f["removed"]["count"],
+                  "files_changed": f["changed"]["count"], "keys_added": reg["keys_added"]["count"],
+                  "keys_removed": reg["keys_removed"]["count"], "values_changed": reg["values_changed"]["count"]}
+        if s != counts:
+            bad.append(f"run.json's evidence {s} (want {counts})")
+        starts = [json.loads(line) for line in open(os.path.join(work, "st", "events.jsonl")) if '"wine.start"' in line]
+        if [x["detail"].get("evidence") for x in starts] != ["on"]:
+            bad.append(f"wine.start: {starts}")
+        return bad
+    return check
 
 
 _held = []
@@ -1925,6 +2030,10 @@ INTENDED = [
     ("| free-space NAME [--yes] | add MANIFEST",
      "| free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST"),
     ("free-space: do not ask", "free-space, restore, forget-snapshot: do not ask"),
+    # limbo wine --evidence (LIM-13, 2026-12-01, docs/RUST_PORT.md): the wine command's flag list names it
+    ("in the program's environment (repeatable)\n  -headless\n",
+     "in the program's environment (repeatable)\n  -evidence\n    \trecord what the program changed in its prefix (files added, removed, "
+     "changed; registry keys and values) in the run's folder\n  -headless\n"),
 ]
 
 
@@ -1962,7 +2071,7 @@ def snapshot(work, norm=()):
     return out
 
 
-def run_one(binary, case, base):
+def run_one(binary, case, base, rust=False):
     work = os.path.join(base, "w")
     sockp = os.path.join(base, "s")
     shutil.rmtree(work, ignore_errors=True)
@@ -1971,7 +2080,8 @@ def run_one(binary, case, base):
     if case.get("prep"):
         case["prep"](work)
     srv = Server(sockp, case["answers"])
-    args = [a.replace("{S}", sockp).replace("{D}", base).replace("{W}", work) for a in case["args"]]
+    args = [a.replace("{S}", sockp).replace("{D}", base).replace("{W}", work)
+            for a in (case.get("rs_args", case["args"]) if rust else case["args"])]
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": work, "USER": "tester"}
     env.update({k: v.replace("{W}", work).replace("{S}", sockp) if isinstance(v, str) else v for k, v in case["env"].items()})
     env = {k: v for k, v in env.items() if v is not None}
@@ -2006,6 +2116,11 @@ def run_one(binary, case, base):
         res = {"stdout": normalize(p.stdout, norm).decode("utf-8", "backslashreplace"),
                "stderr": normalize(p.stderr, norm).decode("utf-8", "backslashreplace"),
                "exit": p.returncode}
+        if rust and case.get("rs_check"):
+            try:
+                res["check"] = case["rs_check"](work, p.stdout.decode("utf-8", "backslashreplace"))
+            except Exception as e:  # what the check reads is missing or malformed
+                res["check"] = [f"{type(e).__name__}: {e}"]
     except subprocess.TimeoutExpired:
         res = {"stdout": "", "stderr": "TIMEOUT", "exit": -1}
     finally:
@@ -2014,6 +2129,9 @@ def run_one(binary, case, base):
             os.close(master)
     res["requests"] = srv.requests
     res["files"] = snapshot(work, case.get("norm", []))
+    if case.get("rs_check"):
+        # the Rust limbo's evidence, checked above; Go never writes it
+        res["files"] = {k: v for k, v in res["files"].items() if not k.endswith("/evidence.json")}
     return res
 
 
@@ -2047,7 +2165,7 @@ def main():
     comparisons = 0
     for c in cs:
         g = run_one(go, c, base)
-        r = run_one(rs, c, base)
+        r = run_one(rs, c, base, rust=True)
         if (c.get("nsrun") or c.get("netns")) and 97 in (g["exit"], r["exit"]):
             # nsrun's own failure: the namespace was not made, so nothing was compared
             bad += 1
@@ -2055,12 +2173,19 @@ def main():
             continue
         diffs = [k for k in ("stdout", "stderr", "exit", "requests", "files") if g[k] != r[k]]
         comparisons += 5
+        if c.get("rs_check"):
+            comparisons += 1
+            if r.get("check") is None or r["check"]:
+                diffs.append("check")
         if a.show:
             print(f"== {c['name']}: {json.dumps(g, indent=1, ensure_ascii=False)}")
         if diffs:
             bad += 1
             print(f"DIFF {c['name']}: {' '.join(c['args'])}")
             for k in diffs:
+                if k == "check":
+                    print(f"  the Rust limbo's own output (no Go side): {r.get('check', 'not checked: ' + r['stderr'][-300:])}")
+                    continue
                 print(f"  {k}:\n    go: {json.dumps(g[k], ensure_ascii=False)}\n    rs: {json.dumps(r[k], ensure_ascii=False)}")
     shutil.rmtree(os.path.join(base, "w"), ignore_errors=True)
     print(f"{len(cs)} cases, {comparisons} comparisons (stdout, stderr, exit status, requests, files): "

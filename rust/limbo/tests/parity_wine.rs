@@ -78,6 +78,7 @@ fn options(v: &Value) -> Options {
         arch: s(&v["arch"]),
         windows: s(&v["windows"]),
         trace: v["trace"].as_bool().unwrap(),
+        evidence: false,
     }
 }
 
@@ -109,6 +110,7 @@ fn flags(v: &Value, root: &str) -> Flags {
         windows: s(&v["windows"]),
         arch: s(&v["arch"]),
         trace: v["trace"].as_bool().unwrap(),
+        evidence: false,
     }
 }
 
@@ -349,6 +351,7 @@ fn wine_matches_go() {
                         limit: x["limit"].as_i64().unwrap(),
                         truncated: x["truncated"].as_bool().unwrap(),
                     }),
+                    evidence: None,
                 };
                 d.eq(&what, &rec.to_json(), &s(o));
             }

@@ -1,6 +1,6 @@
 //! A run's machine-readable record and its folder (Go: internal/wine/record.go): run.json, written when the run starts
 //! and again when it ends; the run folders under the state folder, the oldest pruned beyond 200; the program's hash; the
-//! event log's text helpers.
+//! event log's text helpers. `evidence` (LIM-13, `--evidence`) is new since the Go build: Go's records never have it.
 
 use super::sandbox::Sandbox;
 use super::Options;
@@ -39,6 +39,7 @@ pub struct Record {
     pub stopped: String,
     pub allowed: Allowed,
     pub trace: Option<Trace>,
+    pub evidence: Option<Evidence>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,6 +66,21 @@ pub struct Trace {
     pub bytes: i64,
     pub limit: i64,
     pub truncated: bool,
+}
+
+/// What run.json says of the prefix before and after the run (wine/evidence.rs): where the evidence is, how many
+/// entries each list counted, what could not be compared, and why the file is missing if it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Evidence {
+    pub file: String,
+    pub files_added: i64,
+    pub files_removed: i64,
+    pub files_changed: i64,
+    pub keys_added: i64,
+    pub keys_removed: i64,
+    pub values_changed: i64,
+    pub incomplete: String,
+    pub error: String,
 }
 
 /// allowed: what the sandbox was given.
@@ -137,6 +153,20 @@ impl Record {
                 .bool("truncated", t.truncated)
                 .end();
             o = o.raw("trace", &t);
+        }
+        if let Some(e) = &self.evidence {
+            let e = Obj::new()
+                .str("file", &e.file)
+                .int("files_added", e.files_added)
+                .int("files_removed", e.files_removed)
+                .int("files_changed", e.files_changed)
+                .int("keys_added", e.keys_added)
+                .int("keys_removed", e.keys_removed)
+                .int("values_changed", e.values_changed)
+                .str_omit("incomplete", &e.incomplete)
+                .str_omit("error", &e.error)
+                .end();
+            o = o.raw("evidence", &e);
         }
         gojson::indent(&o.end(), "  ") + "\n"
     }
