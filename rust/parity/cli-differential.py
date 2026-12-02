@@ -1338,7 +1338,9 @@ exec "$@"
 # The fake bwrap: logs its arguments, the environment it was given and the data files on its descriptors, then acts
 # as the sandbox would by what the case's fake.ctl says (the started byte on descriptor 4, the prefix made, output,
 # Wine's trace lines, the program's changes to its prefix (a script of the case's, RUN_SCRIPT), an exit status, a stop
-# request sent to limbo and the answer read from descriptor 3). It never starts anything.
+# request sent to limbo and the answer read from descriptor 3). It never starts anything. A data file is read through
+# /proc/self/fd: dash (Debian's sh) takes only one digit in a redirection, and the user-mode networks' sandboxes have a
+# tenth descriptor.
 FAKE_BWRAP = r"""#!/bin/sh
 L={W}/calls.log
 [ -f {W}/fake.ctl ] && . {W}/fake.ctl
@@ -1351,7 +1353,7 @@ case "$*" in *"wineboot --init"*) step=create;; *"winecfg -v"*) step=windows;; e
   /usr/bin/env | /usr/bin/sort | /usr/bin/grep -v -e '^PWD=' -e '^SHLVL=' -e '^_=' -e '^OLDPWD=' | /usr/bin/sed 's/^/  /'
   prev=
   for a in "$@"; do
-    if [ "$prev" = --ro-bind-data ]; then echo " fd $a:"; /usr/bin/od -An -tx1 <&"$a"; fi
+    if [ "$prev" = --ro-bind-data ]; then echo " fd $a:"; /usr/bin/od -An -tx1 "/proc/self/fd/$a"; fi
     prev=$a
   done
 } >> "$L"
