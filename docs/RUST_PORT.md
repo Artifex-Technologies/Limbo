@@ -326,6 +326,15 @@ an answer) needs no entry when no fixture or case reaches it.
   adds "(or a profile with a larger max_bundle_bytes)". `runs.json` reaches it; the pair is in `tests/common/mod.rs`
   only: Go's text is the start of the new one, so the differentials, which read both outputs with the pairs, would
   write the addition twice on the Rust side, and none of their cases sends an oversized bundle.
+- 2026-12-01, `limbo wine --evidence` (LIM-13, docs/ARCHITECTURE.md section 13): what the program changed in its prefix,
+  files and registry, into the run folder's `evidence.json`; `run.json` gets `evidence`, `wine.start` gets `evidence=on`,
+  the dry run a line, and a profile may say `"evidence": true` (Go refuses that field as unknown). The wine command's
+  flag list names it, so its usage text (help, a bad flag, a flag with no value) is read with the new lines. Go never had
+  the option, so the CLI differential's evidence cases give `--evidence` to the Rust limbo alone and run Go without it:
+  with the record's `evidence`, `wine.start`'s `evidence=on` and the dry run's line taken out of both outputs (Go writes
+  none of them) and `evidence.json` left out of the files, everything must be Go's, and the case's check reads what the
+  Rust limbo wrote (`evidence_check`: the lists, the hashes, the summary, the event). The fake sandbox changes the prefix
+  by the case's script (`RUN_SCRIPT` in fake.ctl).
 
 ## The switch: why not a week of shadow mode
 
@@ -533,10 +542,12 @@ case folder; a nested user namespace makes the command uid 1000. The fake bwrap 
 the data files on its descriptors and acts the sandbox's part from the case's fake.ctl (the started byte, the prefix
 made, output and Wine's trace lines, an exit status, a stop request sent to limbo and the answer read from descriptor 3,
 a second signal, a stop ignored until the 10 s grace kills it); it never starts anything, and nothing of this computer's
-display, sound, graphics card or accounts is read. 123 cases: 74 dry runs (every refusal before a run, shares, profiles,
-the host's variations) and 49 runs (making a prefix, setting its Windows version, every setup and sandbox failure, the
-trace split, stops by SIGTERM, SIGINT and SIGHUP, the kill, root, missing bwrap or Wine, a bwrap without an interpreter,
-a busy prefix, an unwritable state folder, a full event log, the shim).
+display, sound, graphics card or accounts is read. 130 cases: 75 dry runs (every refusal before a run, shares, profiles,
+the host's variations, `--evidence`) and 55 runs (making a prefix, setting its Windows version, every setup and sandbox
+failure, the trace split, stops by SIGTERM, SIGINT and SIGHUP, the kill, root, missing bwrap or Wine, a bwrap without an
+interpreter, a busy prefix, an unwritable state folder, a full event log, the shim, and since 2026-12-01 the prefix's
+evidence: a run that changes files and both hives, one that changes nothing, one whose sandbox never starts, a stopped
+one, a prefix made in the run, a failed setup).
 
 limbo-rs gets `LIMBO_RS_NO_GO=1` there, so a command it does not run itself fails instead of reaching a Go limbo.
 

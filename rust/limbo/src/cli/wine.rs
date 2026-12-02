@@ -137,6 +137,11 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
     );
     fs.string("arch", "", "a new prefix's architecture: win64 (the default; it runs 32-bit programs too) or win32");
     fs.bool("trace", false, "record Wine's behaviour trace (processes, DLLs, network use, services) in the run's folder");
+    fs.bool(
+        "evidence",
+        false,
+        "record what the program changed in its prefix (files added, removed, changed; registry keys and values) in the run's folder",
+    );
     fs.bool("dry-run", false, "print the sandbox and the steps; change nothing");
     fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log and the run folders");
     fs.bool("shim", false, "for Limbo's wine command on PATH: the prefix comes from WINEPREFIX");
@@ -157,6 +162,7 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         windows: fs.str("windows"),
         arch: fs.str("arch"),
         trace: fs.is_true("trace"),
+        evidence: fs.is_true("evidence"),
     };
     let (dry, shim, state) = (fs.is_true("dry-run"), fs.is_true("shim"), fs.str("state-dir"));
 
