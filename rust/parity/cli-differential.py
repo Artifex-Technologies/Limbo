@@ -409,9 +409,10 @@ def local_cases():
     """The commands that read a manifest and the files here (cli/local.rs): no socket."""
     cs = []
 
-    def L(name, cmd, args, files=None, env=None, stdin=b"", norm=None):
+    def L(name, cmd, args, files=None, env=None, stdin=b"", norm=None, prep=None, rs_check=None, rs_own=()):
         cs.append({"name": name if cmd in ("report", "seed") else "m " + name[2:], "cmd": cmd, "args": list(args), "answers": [],
-                   "env": env or {}, "stdin": stdin, "files": files or {}, "norm": norm or []})
+                   "env": env or {}, "stdin": stdin, "files": files or {}, "norm": norm or [], "prep": prep, "rs_check": rs_check,
+                   "rs_own": list(rs_own)})
 
     lin = {"m.json": MANIFEST}
     pinned = {"m.json": mf(clipboard="text", provision={"host_key": HOST_KEY})}
@@ -682,6 +683,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 priv='-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----\n'
+# as ssh-keygen: the private key owner-only, the public one 0644
+umask 077
 case "$FAKE_KEYGEN" in
   fail) echo "Saving key \"$f\" failed: Permission denied"; echo "to stderr" >&2; exit 3 ;;
   nopub) printf -- "$priv" > "$f"; exit 0 ;;
@@ -689,18 +692,49 @@ case "$FAKE_KEYGEN" in
   notopenssh) printf -- '-----BEGIN PRIVATE KEY-----\nx\n' > "$f" ;;
   *) printf -- "$priv" > "$f" ;;
 esac
+umask 022
 printf '%s %s\n' "PUBKEY" "$c" > "$f.pub"
 """.replace("PUBKEY", FAKE_PUB)
+# What it packs, after the label: a folder's files (Go's limbo gave the folder), or each file named, at the CD's root
+# under its own name (the Rust limbo names them, LIM-34)
 FAKE_XORRISO = r"""#!/bin/sh
 PATH=/usr/bin:/bin
 o=; d=; v=
 while [ $# -gt 0 ]; do
-  case "$1" in -o) o=$2; shift ;; -V) v=$2; shift ;; -as|mkisofs|-J|-r) ;; *) d=$1 ;; esac
+  case "$1" in -o) o=$2; shift ;; -V) v=$2; shift ;; -as|mkisofs|-J|-r) ;; *) d="$d $1" ;; esac
   shift
 done
 if [ "$FAKE_XORRISO" = fail ]; then echo "xorriso : FAILURE : Cannot write '$o'"; echo "and to stderr" >&2; exit 5; fi
-(echo "label $v"; cd "$d" && for x in *; do printf '%s %s\n' "$x" "$(wc -c < "$x")"; done) > "$o"
+(echo "label $v"
+ for p in $d; do
+   if [ -d "$p" ]; then (cd "$p" && for x in *; do printf '%s %s\n' "$x" "$(wc -c < "$x")"; done)
+   else printf '%s %s\n' "${p##*/}" "$(wc -c < "$p")"; fi
+ done) > "$o"
 """
+
+
+def seed_cd_check(iso, label, names):
+    """LIM-34: the Rust limbo's seed CD is 0600 and holds exactly `names`, as the fake xorriso lists what it packed (Go's
+    packed the whole folder, the private key file too, into a CD made under the umask)."""
+    def check(work, stdout):
+        p = os.path.join(work, iso)
+        bad = []
+        mode = stat.S_IMODE(os.lstat(p).st_mode)
+        if mode != 0o600:
+            bad.append(f"the CD is {mode:o}, not 600")
+        lines = open(p).read().splitlines()
+        if lines[:1] != [f"label {label}"] or [x.split(" ")[0] for x in lines[1:]] != list(names):
+            bad.append(f"the CD holds {lines}")
+        return bad
+    return check
+
+
+def private_keys(work):
+    """The cases' own private keys owner-only, as ssh-keygen makes them (the Rust limbo makes a looser one 0600 with a
+    note, LIM-34; seed.rs's tests check that)."""
+    p = os.path.join(work, "out", "ssh_host_ed25519_key")
+    if os.path.isfile(p) and not os.path.islink(p):
+        os.chmod(p, 0o600)
 
 
 def seed_cases(L):
@@ -719,7 +753,8 @@ def seed_cases(L):
              provision={"ssh_public_key": "ssh-ed25519 AAAAkey me@host"},
              windows={"iso": "{W}/win.iso", "license_file": "{W}/lic.txt"})
     wfiles = dict(bins, **{"m.json": win})
-    S = lambda name, args, files, e=None, norm=None: L(name, "seed", args, files, env=dict(env, **(e or {})), norm=norm)
+    S = lambda name, args, files, e=None, norm=None, **k: L(name, "seed", args, files, env=dict(env, **(e or {})), norm=norm,
+                                                            prep=private_keys, **k)
     S("seed no dir", ["m.json"], lin)
     S("seed three args", ["m.json", "out", "x"], lin)
     S("seed linux no key", ["m.json", "out"], lin)
@@ -739,8 +774,10 @@ def seed_cases(L):
     S("seed linux keygen relative", ["m.json", "out"], pinned, {"PATH": "bin"})
     S("seed linux keygen empty path", ["m.json", "out"], pinned, {"PATH": ""})
     S("seed linux keygen by path entry", ["m.json", "out"], pinned, {"PATH": "{W}/empty:{W}/kg"})
-    S("seed linux iso", ["--iso", "{W}/seed.iso", "m.json", "out"], pinned)
-    S("seed linux iso relative", ["-iso=seed.iso", "m.json", "out"], pinned)
+    # the CD's content and mode are the Rust limbo's own (LIM-34): checked there, left out of the comparison
+    cd = {"rs_check": seed_cd_check("seed.iso", "cidata", ["user-data", "meta-data"]), "rs_own": ["seed.iso"]}
+    S("seed linux iso", ["--iso", "{W}/seed.iso", "m.json", "out"], pinned, **cd)
+    S("seed linux iso relative", ["-iso=seed.iso", "m.json", "out"], pinned, **cd)
     S("seed linux iso fails", ["--iso", "seed.iso", "m.json", "out"], pinned, {"FAKE_XORRISO": "fail"})
     S("seed linux no xorriso", ["--iso", "seed.iso", "m.json", "out"], pinned, {"PATH": "{W}/kg"})
     S("seed linux xorriso not executable", ["--iso", "seed.iso", "m.json", "out"], dict(pinned, **{"nx/xorriso": FAKE_XORRISO}),
@@ -2244,8 +2281,9 @@ def run_one(binary, case, base, rust=False):
     res["requests"] = srv.requests
     res["files"] = snapshot(work, case.get("norm", []))
     if case.get("rs_check"):
-        # the Rust limbo's evidence, checked above; Go never writes it
-        res["files"] = {k: v for k, v in res["files"].items() if not k.endswith("/evidence.json") and k != "net.log"}
+        # the Rust limbo's evidence, checked above; Go never writes it; and the files the case's check reads (rs_own)
+        res["files"] = {k: v for k, v in res["files"].items()
+                        if not k.endswith("/evidence.json") and k != "net.log" and k not in case.get("rs_own", ())}
     return res
 
 

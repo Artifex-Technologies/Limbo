@@ -1023,3 +1023,13 @@ the real kernel), then the persistent section again with `launch --check` (24/24
 - IPv6 from a guest was not handled or tested. Internet-only mode now drops it
   before its accept, and the real-guest test checks that no guest has an IPv6 way
   out in any mode.
+
+Fixed 2026-12-02 (LIM-34, a security fix). `limbo seed --iso` made the seed CD under the umask, so it was readable by
+every local account (0644), and a Linux guest's CD carried the whole output folder: the guest's private ssh host key
+file beside the cloud-init files, whose user-data holds the same key. Any local account could read the key and pose as
+the guest to whoever connects to it over ssh (`limbo launch` pins that key). Now the CD is created owner-only (0600)
+before xorriso writes into it and holds only the files made for it (user-data and meta-data; a Windows guest's answer
+file, first-logon script and keys), and every file of the seed folder that holds the key or a Windows guest's password
+is 0600, an older looser one included. libvirt still reads the CD: it hands each disk without `relabel='no'` to
+QEMU's user when the guest starts (the base images are the exception, section 12.1). A CD built before this fix keeps
+its mode until it is rebuilt or made 0600 by hand.

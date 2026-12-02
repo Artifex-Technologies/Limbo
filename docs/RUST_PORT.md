@@ -354,6 +354,17 @@ an answer) needs no entry when no fixture or case reaches it.
   now put a fakebin over `/usr/bin` (the wine cases' fake pasta and nft, and a bwrap that must never run), or for the
   cases without them whiteouts that hide the host's own, so both binaries see bubblewrap, pasta and nft, or none of
   the three, whatever the host has; `setup.rs`'s test checks each line found and not found.
+- 2026-12-02, the seed CD is private (LIM-34, a security fix): Go's `limbo seed --iso` made the CD under the umask
+  (0644) and packed the whole output folder onto a Linux guest's CD, the guest's private host key file beside the
+  cloud-init files (whose user-data holds that key too), so any local account could read the key. The Rust limbo names
+  the files for xorriso (user-data and meta-data; a Windows guest's CD files), makes the CD a new 0600 file before
+  xorriso writes into it, removes it again when the build fails, writes every file that holds the key or the password
+  0600 even over an older, looser file, and makes a reused private key that others could read 0600 with a note. The
+  CLI differential's fake xorriso lists a folder's files or the files named, so the Windows CD is Go's; the two Linux
+  CD cases check the Rust CD instead (`seed_cd_check`: 0600, user-data and meta-data only) and leave it out of the
+  comparison. Its fake ssh-keygen makes the private key 0600 as the real one does, and the cases' own private keys are
+  0600 (`private_keys`); `seed.rs`'s tests check the looser key, the CD's mode from its first byte and, with the real
+  xorriso where it is installed, the CD's file list.
 
 ## The switch: why not a week of shadow mode
 

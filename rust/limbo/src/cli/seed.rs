@@ -1,12 +1,15 @@
 //! `limbo seed MANIFEST DIR [--iso F]` (cmd/limbo/main.go: seed, seedWindows, guestHostKey, newPassword): the guest's
 //! host key pair made once in DIR, then a Linux guest's cloud-init files or a Windows guest's answer file and
-//! first-logon script, and with --iso the CD that carries them (xorriso). Same output, errors and files as Go.
+//! first-logon script, and with --iso the CD that carries them (xorriso). Same output, errors and files as Go, except
+//! that every file holding the guest's private key or password is owner-only, the CD included, and the CD holds only
+//! the files written for it (LIM-34; Go packed the whole folder, the private key file too, into a CD made 0644).
 
 use super::commands::{trim_space, Fail, Io};
 use super::goexec;
 use crate::manifest::{self, Manifest};
 use crate::{gotext, license, provision, sys};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const HOST_KEY_FILE: &str = "ssh_host_ed25519_key";
 const WINDOWS_PASSWORD_FILE: &str = "windows-password";
@@ -20,17 +23,40 @@ fn read_file(p: &str) -> Result<Vec<u8>, (std::io::ErrorKind, String)> {
     Ok(b)
 }
 
-/// os.WriteFile with Go's error text.
-fn write_file(p: &str, b: &[u8], perm: u32) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
+/// os.WriteFile(p, b, 0600) with Go's error text, owner-only even where an older file had a looser mode: the mode is
+/// set on the open file before anything is written (os.WriteFile gives its mode to a new file only).
+fn write_private(p: &str, b: &[u8]) -> Result<(), String> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(perm)
+        .mode(0o600)
         .open(p)
         .map_err(|e| sys::go_path_error("open", p, &e))?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| sys::go_path_error("chmod", p, &e))?;
     f.write_all(b).map_err(|e| sys::go_path_error("write", p, &e))
+}
+
+/// The reused private host key stays owner-only (ssh-keygen makes it 0600). A plain file other accounts could read is
+/// made 0600 with a note, as they may have read the key already; a link or anything else is left as it is.
+fn keep_private(p: &str, dir: &str, io: &mut Io) -> Result<(), Fail> {
+    let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p) else {
+        return Ok(());
+    };
+    let md = f.metadata().map_err(|e| Fail::Msg(sys::go_path_error("stat", p, &e)))?;
+    let mode = md.permissions().mode() & 0o777;
+    if !md.is_file() || mode & 0o077 == 0 {
+        return Ok(());
+    }
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| {
+        Fail::Msg(format!("seed: {p} is readable by other accounts (mode {mode:04o}) and could not be made 0600: {}", sys::go_err(&e)))
+    })?;
+    let _ = writeln!(
+        io.err,
+        "note: {p} was readable by other accounts (mode {mode:04o}); it is 0600 now. If another account could have read it, \
+         delete the key pair in {dir} to make a new one (then update the pin)"
+    );
+    Ok(())
 }
 
 /// strings.Fields on bytes: split around runs of Unicode white space (a byte that is not UTF-8 is not a space).
@@ -108,6 +134,7 @@ fn guest_host_key(m: &Manifest, dir: &str, io: &mut Io) -> Result<Option<(Vec<u8
              pair in {dir} to make a new one (then update the pin)"
         )));
     }
+    keep_private(&private_path, dir, io)?;
     Ok(Some((pb, public)))
 }
 
@@ -118,20 +145,45 @@ pub fn seed(m: &Manifest, dir: &str, iso: &str, io: &mut Io) -> Result<(), Fail>
         return seed_windows(m, dir, iso, hk, io);
     }
     let s = provision::build_with_host_key(m, hk.as_ref().map(|(p, u)| (p.as_slice(), u.as_slice())))?;
+    let mut files = vec![];
     for (name, body) in [("user-data", &s.user_data), ("meta-data", &s.meta_data)] {
-        write_file(&sys::join(&[dir, name]), body.as_bytes(), 0o600)?;
+        let p = sys::join(&[dir, name]);
+        write_private(&p, body.as_bytes())?;
+        files.push(p);
     }
     if iso.is_empty() {
         let _ = writeln!(io.out, "wrote {dir}/{{user-data,meta-data}}; add --iso PATH to build the seed disk");
         return Ok(());
     }
-    xorriso(iso, "cidata", dir)?;
+    seed_cd(iso, &files, |f| xorriso(iso, "cidata", f))?;
     let _ = writeln!(io.out, "wrote seed disk {iso}");
     Ok(())
 }
 
-fn xorriso(iso: &str, label: &str, dir: &str) -> Result<(), Fail> {
-    let args: Vec<String> = ["-as", "mkisofs", "-o", iso, "-V", label, "-J", "-r", dir].iter().map(|s| s.to_string()).collect();
+/// The seed CD at `iso` with exactly `files` on it, built by `pack`, owner-only from its first byte: it carries the
+/// guest's private host key (and a Windows guest's password). The file is made new with mode 0600 and xorriso writes
+/// into it, keeping its mode; an older file or link at the path is removed first, so neither its mode nor a handle
+/// open on it carries over to the new CD. A failed build leaves no CD behind.
+fn seed_cd(iso: &str, files: &[String], pack: impl FnOnce(&[String]) -> Result<(), Fail>) -> Result<(), Fail> {
+    if std::fs::symlink_metadata(iso).is_ok_and(|m| !m.is_dir()) {
+        std::fs::remove_file(iso).map_err(|e| Fail::Msg(sys::go_path_error("remove", iso, &e)))?;
+    }
+    // create_new: O_EXCL, so a link put there meanwhile is refused, never followed
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(iso)
+        .map_err(|e| Fail::Msg(sys::go_path_error("open", iso, &e)))?;
+    pack(files).inspect_err(|_| {
+        let _ = std::fs::remove_file(iso);
+    })
+}
+
+/// xorriso as mkisofs: each of `files` at the CD's root under its own name, and nothing else.
+fn xorriso(iso: &str, label: &str, files: &[String]) -> Result<(), Fail> {
+    let mut args: Vec<String> = ["-as", "mkisofs", "-o", iso, "-V", label, "-J", "-r"].iter().map(|s| s.to_string()).collect();
+    args.extend(files.iter().cloned());
     let (out, r) = goexec::combined_output("xorriso", &args);
     r.map_err(|e| Fail::Msg(format!("xorriso: {e}: {}", gotext::lossy(&out))))
 }
@@ -142,7 +194,7 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
         Ok(b) => b,
         Err((std::io::ErrorKind::NotFound, _)) => {
             let pw = new_password().into_bytes();
-            write_file(&pw_path, &[pw.as_slice(), b"\n"].concat(), 0o600)?;
+            write_private(&pw_path, &[pw.as_slice(), b"\n"].concat())?;
             pw
         }
         Err((_, e)) => return Err(Fail::Msg(e)),
@@ -163,8 +215,11 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
     files.sort_by(|a, b| a.0.cmp(&b.0)); // Go writes them sorted by name since 2026-11-11 (a map's order before)
     let cd = sys::join(&[dir, "cd"]);
     sys::go_mkdir_all(&cd, 0o700)?;
+    let mut on_cd = vec![];
     for (name, body) in &files {
-        write_file(&sys::join(&[&cd, name]), body, 0o600)?;
+        let p = sys::join(&[&cd, name]);
+        write_private(&p, body)?;
+        on_cd.push(p);
     }
     if !key.is_empty() {
         let _ = writeln!(io.out, "the license assigned to this guest goes into its answer file");
@@ -177,8 +232,7 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
         let _ = writeln!(io.out, "wrote {cd}; add --iso PATH to build the seed CD");
         return Ok(());
     }
-    xorriso(iso, "LIMBOSEED", &cd)?;
-    let _ = sys::chmod(iso, 0o600); // it holds the password and the guest's host key
+    seed_cd(iso, &on_cd, |f| xorriso(iso, "LIMBOSEED", f))?;
     let _ = writeln!(io.out, "wrote seed CD {iso} (Windows Setup finds autounattend.xml on it)");
     Ok(())
 }
@@ -196,4 +250,109 @@ fn new_password() -> String {
     out[1] = UPPER[b[1] as usize % UPPER.len()];
     out[2] = DIGITS[b[2] as usize % DIGITS.len()];
     String::from_utf8(out).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn scratch(name: &str) -> String {
+        let d = std::env::temp_dir().join(format!("limbo-seed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.to_string_lossy().into_owned()
+    }
+
+    fn mode(p: &str) -> u32 {
+        std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// LIM-34: the CD is a new file, owner-only before the first byte goes in (an older CD at the path, here 0644, is
+    /// replaced, not reused; a link there is removed, not followed), gets exactly the files it is given, and a failed
+    /// build leaves nothing.
+    #[test]
+    fn the_seed_cd_is_owner_only_from_its_first_byte() {
+        let d = scratch("cd");
+        let iso = format!("{d}/seed.iso");
+        std::fs::write(&iso, "the old CD").unwrap();
+        std::fs::set_permissions(&iso, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let old = std::fs::metadata(&iso).unwrap().ino();
+        let files = vec![format!("{d}/user-data"), format!("{d}/meta-data")];
+        let mut given = vec![];
+        seed_cd(&iso, &files, |f| {
+            let md = std::fs::symlink_metadata(&iso).unwrap();
+            assert!(md.is_file() && md.len() == 0 && md.ino() != old, "a new, empty file");
+            assert_eq!(md.permissions().mode() & 0o777, 0o600);
+            given = f.to_vec();
+            // what xorriso does with the file it is given
+            std::fs::OpenOptions::new().write(true).open(&iso).unwrap().write_all(b"the new CD").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(given, files);
+        assert_eq!((mode(&iso), std::fs::read(&iso).unwrap()), (0o600, b"the new CD".to_vec()));
+
+        let target = format!("{d}/elsewhere");
+        std::fs::write(&target, "not to be touched").unwrap();
+        std::fs::remove_file(&iso).unwrap();
+        std::os::unix::fs::symlink(&target, &iso).unwrap();
+        let err = seed_cd(&iso, &files, |_| Err(Fail::Msg("xorriso: exit status 5".into()))).unwrap_err();
+        assert!(matches!(err, Fail::Msg(ref m) if m == "xorriso: exit status 5"));
+        assert!(std::fs::symlink_metadata(&iso).is_err(), "no CD is left after a failed build");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "not to be touched");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// LIM-34 with the real xorriso (skipped where it is not installed): a Linux guest's CD holds user-data and
+    /// meta-data only, never the key pair beside them, and is 0600; so are user-data (it holds the private key) and a
+    /// reused private key that other accounts could read, with a note.
+    #[test]
+    fn the_linux_seed_cd_holds_only_the_cloud_init_files() {
+        let Ok(xorriso) = goexec::look_path("xorriso") else {
+            eprintln!("skipped: xorriso is not installed");
+            return;
+        };
+        let d = scratch("linux");
+        let out = format!("{d}/out");
+        std::fs::create_dir_all(&out).unwrap();
+        let public = format!("ssh-ed25519 {}", "A".repeat(68));
+        let key = format!("{out}/{HOST_KEY_FILE}");
+        std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nstand-in\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(format!("{key}.pub"), format!("{public} limbo-lab\n")).unwrap();
+        let m = manifest::parse(
+            format!(
+                r#"{{"name":"lab","os":"linux","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey me@host","host_key":"{public}"}}}}"#,
+                "a".repeat(64)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let iso = format!("{d}/seed.iso");
+        let (mut stdout, mut stderr) = (vec![], vec![]);
+        let mut io = Io {
+            env: &|_| String::new(),
+            euid: 1000,
+            stdin: &mut std::io::empty(),
+            stdin_is_char_device: false,
+            out: &mut stdout,
+            err: &mut stderr,
+        };
+        seed(&m, &out, &iso, &mut io).unwrap();
+        assert_eq!(String::from_utf8_lossy(&stdout), format!("wrote seed disk {iso}\n"));
+        let err = String::from_utf8_lossy(&stderr).into_owned();
+        assert!(err.starts_with(&format!("note: {key} was readable by other accounts (mode 0644); it is 0600 now.")), "{err}");
+        for p in [&iso, &key, &format!("{out}/user-data"), &format!("{out}/meta-data")] {
+            assert_eq!(mode(p), 0o600, "{p}");
+        }
+        let listed =
+            std::process::Command::new(&xorriso).args(["-indev", &iso, "-lsl", "/"]).stderr(std::process::Stdio::null()).output().unwrap();
+        let names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|l| l.rsplit_once(" '").map(|(_, n)| n.trim_end_matches('\'').to_string()))
+            .collect();
+        assert_eq!(names, ["meta-data", "user-data"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
