@@ -58,7 +58,12 @@ pub fn sentence(e: &Event) -> Option<String> {
         "link.down" => format!("The network cable of {guest} was pulled ({}).", or("interface", "its link")),
         "link.up" => format!("The network cable of {guest} was plugged back in ({}).", or("interface", "its link")),
         // validation runs
-        "run.start" => format!("A test run ({}) started with the profile {}.", e.guest, or("profile", "(none)")),
+        "run.start" => format!(
+            "A test run ({}) started with the profile {}{}.",
+            e.guest,
+            or("profile", "(none)"),
+            if d("share_dir").is_empty() { String::new() } else { format!(" and the host folder {} read-only", d("share_dir")) }
+        ),
         "run.end" => format!(
             "The test run {} ended: {}{}{}{}.",
             e.guest,
@@ -268,6 +273,17 @@ mod tests {
         assert_eq!(
             req(&[("action", "start"), ("network", "none"), ("password", "not asked: no network"), ("user", "ada")]),
             "ada asked to start guest lab without network (password not asked: no network)."
+        );
+    }
+
+    /// LIM-28: a run that shares a host folder names it.
+    #[test]
+    fn a_shared_folder_in_words() {
+        let start = |kv: &[(&str, &str)]| sentence(&ev("run.start", "r1234abcd", kv)).unwrap();
+        assert_eq!(start(&[("profile", "repos")]), "A test run (r1234abcd) started with the profile repos.");
+        assert_eq!(
+            start(&[("profile", "repos"), ("share_dir", "/srv/limbo/repos/foo")]),
+            "A test run (r1234abcd) started with the profile repos and the host folder /srv/limbo/repos/foo read-only."
         );
     }
 
