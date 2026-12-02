@@ -114,7 +114,13 @@ pub fn sentence(e: &Event) -> Option<String> {
             or("udp", "0")
         ),
         // instances, settings, licenses (Settings' Limbo page)
-        "instance.request" => format!("Someone asked to {} {guest}.", or("action", "change")),
+        "instance.request" => format!(
+            "{} asked to {} {guest}{}{}.",
+            if d("user").is_empty() { "Someone" } else { d("user") },
+            or("action", "change"),
+            if d("network") == "none" { " without network" } else { "" },
+            if d("password").is_empty() { String::new() } else { format!(" (password {})", d("password")) }
+        ),
         "instance.change" if d("changed") == "free_space" => format!("The disk of {guest} was emptied back to its base image."),
         "instance.change" => format!("The settings of {guest} were changed ({}).", or("changed", "something")),
         "instance.add" => {
@@ -252,6 +258,17 @@ mod tests {
             assert!(sentence(&Event { detail: None, ..ev(k, "", &[]) }).is_some(), "{k} with no details");
         }
         assert!(sentence(&ev("made.up", "lab", &[])).is_none());
+    }
+
+    /// LIM-37: a start without network says so, and who asked when no password was.
+    #[test]
+    fn a_start_without_network_in_words() {
+        let req = |kv: &[(&str, &str)]| sentence(&ev("instance.request", "lab", kv)).unwrap();
+        assert_eq!(req(&[("action", "start")]), "Someone asked to start guest lab.");
+        assert_eq!(
+            req(&[("action", "start"), ("network", "none"), ("password", "not asked: no network"), ("user", "ada")]),
+            "ada asked to start guest lab without network (password not asked: no network)."
+        );
     }
 
     /// LIM-9's events in plain words.
