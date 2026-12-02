@@ -1387,7 +1387,9 @@ esac
 FAKE_WINE = "#!/bin/sh\necho \"$0 must never run here: $*\" >> {W}/calls.log\nexit 99\n"
 
 # LIM-13's user-mode networks: a fake pasta and nft that only write down what they were given (the filter on standard
-# input) into net.log, which Go never makes; nothing is connected anywhere.
+# input) into net.log, which Go never makes; nothing is connected anywhere. /usr/bin/pasta is a link to the fake, not the
+# fake itself: where AppArmor has a profile for pasta (Ubuntu, with passt installed) it attaches to whatever runs from
+# that path and would not let the shell read a script there; through the link, the file that runs is the case's own.
 FAKE_PASTA = "#!/bin/sh\necho \"pasta $*\" >> {W}/net.log\nexit 0\n"
 FAKE_NFT = "#!/bin/sh\necho \"nft $*\" >> {W}/net.log\n/usr/bin/cat >> {W}/net.log\nexit 0\n"
 
@@ -1411,7 +1413,7 @@ def wine_cases():
     drm = "sys/devices/pci0000:00/0000:00:02.0/drm/"
     base = {
         "nsrun": NSRUN_WINE, "fakebin/bwrap*": FAKE_BWRAP, "fakebin/wine*": FAKE_WINE, "fakebin/wineserver*": FAKE_WINE,
-        "fakebin/pasta*": FAKE_PASTA, "fakebin/nft*": FAKE_NFT,
+        "fakebin/pasta@": "{W}/fakepasta", "fakepasta*": FAKE_PASTA, "fakebin/nft*": FAKE_NFT,
         **{f"dev/{n}": "" for n in ("null", "zero", "full", "random", "urandom", "tty", "nvidia0", "nvidiactl",
                                     "nvidia-modeset", "nvidia-uvm", "ntsync", "nvidiafoo")},
         "dev/fd@": "/proc/self/fd", "dev/dri/card1": "", "dev/dri/renderD128": "", "dev/dri/by-path/": "", "dev/nvidia-caps/": "",
