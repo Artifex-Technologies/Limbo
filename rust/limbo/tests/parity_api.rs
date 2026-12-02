@@ -111,7 +111,7 @@ impl RunService for PRuns {
     fn skipped_json(&self) -> String {
         r#"[{"code":"profile_invalid","name":"broken","reason":"the profile file is not valid JSON or has unknown fields","remedy":"ask the operator to fix the profile file"}]"#.into()
     }
-    fn start(&self, profile: &str, _: &str, _: i64, _: Option<Vec<u8>>) -> Result<String, Refusal> {
+    fn start(&self, profile: &str, _: &str, _: i64, _: Option<Vec<u8>>, _: &str) -> Result<String, Refusal> {
         self.start_any(profile)
     }
     fn get_json(&self, id: &str) -> Option<String> {

@@ -242,7 +242,8 @@ pub trait RunService: Send + Sync {
     fn profiles(&self) -> Vec<String>;
     fn details_json(&self) -> String;
     fn skipped_json(&self) -> String;
-    fn start(&self, profile: &str, command: &str, timeout: i64, bundle: Option<Vec<u8>>) -> Result<String, Refusal>;
+    /// `share`: a host folder from the profile's `share_dirs` to share read-only (LIM-28), "" for none.
+    fn start(&self, profile: &str, command: &str, timeout: i64, bundle: Option<Vec<u8>>, share: &str) -> Result<String, Refusal>;
     fn get_json(&self, id: &str) -> Option<String>;
     fn bundles(&self) -> bool;
     fn samples(&self) -> bool;
@@ -292,11 +293,8 @@ impl RunService for crate::runs::Manager {
     fn skipped_json(&self) -> String {
         gojson::list(&self.skipped().iter().map(|s| s.json()).collect::<Vec<_>>())
     }
-    fn start(&self, profile: &str, command: &str, timeout: i64, bundle: Option<Vec<u8>>) -> Result<String, Refusal> {
-        match bundle {
-            Some(b) => self.start_bundle(profile, command, b, timeout),
-            None => crate::runs::Manager::start(self, profile, command, timeout),
-        }
+    fn start(&self, profile: &str, command: &str, timeout: i64, bundle: Option<Vec<u8>>, share: &str) -> Result<String, Refusal> {
+        self.start_agent(profile, command, bundle, share, timeout)
     }
     fn get_json(&self, id: &str) -> Option<String> {
         self.get(id).map(|r| r.json())
@@ -572,8 +570,10 @@ struct RunReq {
     command: String,
     timeout_seconds: i64,
     bundle: String,
+    /// LIM-28: a host folder the profile lists, shared read-only (Go had no such field and refused it as unknown)
+    share_dir: String,
 }
-go_struct!(RunReq as "" { profile: "profile" => "string", command: "command" => "string", timeout_seconds: "timeout_seconds" => "int", bundle: "bundle" => "string" });
+go_struct!(RunReq as "" { profile: "profile" => "string", command: "command" => "string", timeout_seconds: "timeout_seconds" => "int", bundle: "bundle" => "string", share_dir: "share_dir" => "string" });
 
 #[derive(Default)]
 struct SampleReq {
@@ -994,7 +994,7 @@ impl Server {
                 }
             }
         };
-        let id = runs.start(&r.profile, &r.command, r.timeout_seconds, bundle).map_err(Self::run_fail)?;
+        let id = runs.start(&r.profile, &r.command, r.timeout_seconds, bundle, &r.share_dir).map_err(Self::run_fail)?;
         Ok((202, Obj::new().str("id", &id).end()))
     }
 

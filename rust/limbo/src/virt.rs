@@ -230,6 +230,9 @@ fn disk_el(d: &Disk) -> El {
     e
 }
 
+/// The virtiofs tag of a guest's shared folder (the guest mounts it by this name).
+pub const SHARE_TAG: &str = "limbo-exchange";
+
 /// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image.
 pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
     let win = m.os == manifest::OS_WINDOWS;
@@ -302,7 +305,7 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             .at("accessmode", "passthrough")
             .kid(el("driver").ao("type", "virtiofs"))
             .kid(el("source").ao("dir", &m.exchange_dir))
-            .kid(el("target").ao("dir", "limbo-exchange"));
+            .kid(el("target").ao("dir", SHARE_TAG));
         if !m.exchange_writable {
             fs = fs.kid(el("readonly"));
         }

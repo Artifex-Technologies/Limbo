@@ -7,7 +7,7 @@
 //! shows it), the host commands per run, the executor's calls, the events per run and the files left in the state
 //! folder. Run ids are read in the order the runs started (r00000001, ...), with the MACs derived from them, and a
 //! result's times as 2000-01-01. What needs a caller's context (a boot budget ended through it, a caller that goes away)
-//! is left to the daemon differential: `Manager::start` takes none.
+//! is left to the daemon differential: `Manager::start_agent` takes none.
 
 mod common;
 use common::{fixture, s, Diffs};
@@ -377,13 +377,13 @@ fn runs_match_go() {
             let timeout = num("timeout");
             let run_id = |ids: &Vec<String>| ids[num("run") as usize - 1].clone();
             let out = match s(&st["op"]).as_str() {
-                "start" => started(&mut ids, m.start(&profile, &command, timeout)),
-                "bundle" => started(&mut ids, m.start_bundle(&profile, &command, bundle, timeout)),
+                "start" => started(&mut ids, m.start_agent(&profile, &command, None, "", timeout)),
+                "bundle" => started(&mut ids, m.start_agent(&profile, &command, Some(bundle), "", timeout)),
                 "sample" => started(&mut ids, m.start_sample(&profile, &command, &s(&st["sample"]), timeout)),
                 "many" => {
                     let mut n = 0;
                     for _ in 0..num("n") {
-                        let id = m.start(&profile, &command, timeout).unwrap_or_else(|e| panic!("{name}: {e}"));
+                        let id = m.start_agent(&profile, &command, None, "", timeout).unwrap_or_else(|e| panic!("{name}: {e}"));
                         ids.push(id.clone());
                         if settle(&m, &name, &id).status == "done" {
                             n += 1;

@@ -13,7 +13,7 @@ use crate::{detail, go_struct, gotext, provision, sys, virt, Refusal};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,6 +34,11 @@ const READY_WAIT_SECONDS: u64 = 180;
 const BOOT_BUDGET_SECONDS: u64 = 300;
 const TEARDOWN_TIMEOUT_MS: u64 = 60_000;
 const MAX_SKIPPED: usize = 20;
+/// LIM-28: the most host folders a profile lists in `share_dirs`, and the longest path a run may name.
+const MAX_SHARE_DIRS: usize = 32;
+const MAX_SHARE_PATH: usize = 1024;
+/// Where a run's guest finds its read-only shared folder (cloud-init mounts it before the command runs).
+pub const SHARE_MOUNT: &str = "/mnt/limbo-share";
 
 pub const CODE_BAD_REQUEST: &str = "bad_request";
 pub const CODE_PROFILE_INVALID: &str = "profile_invalid";
@@ -100,11 +105,14 @@ pub struct Profile {
     pub allow_sample: bool,
     /// the largest bundle this profile takes (0: MAX_BUNDLE); at most MAX_BUNDLE_CEILING
     pub max_bundle_bytes: i64,
+    /// LIM-28: host folders a run may name to share read-only into its guest (each, or a folder inside one); only root
+    /// writes profiles, so an agent cannot add one
+    pub share_dirs: Option<Vec<String>>,
 }
 go_struct!(Profile as "runs.Profile" {
     manifest: "manifest" => "manifest.Manifest", ssh_identity: "ssh_identity" => "string", max_seconds: "max_seconds" => "int",
     max_output_bytes: "max_output_bytes" => "int", allow_bundle: "allow_bundle" => "bool", allow_sample: "allow_sample" => "bool",
-    max_bundle_bytes: "max_bundle_bytes" => "int",
+    max_bundle_bytes: "max_bundle_bytes" => "int", share_dirs: "share_dirs" => "[]string",
 });
 
 impl Profile {
@@ -118,12 +126,77 @@ impl Profile {
     }
 }
 
-/// A profile's own limits checked: a bundle cap above the ceiling or below zero is a broken profile, not a smaller one.
+/// A profile's own limits checked: a bundle cap above the ceiling or below zero is a broken profile, not a smaller one;
+/// so is a share_dirs entry that is not an absolute, clean folder path other than `/`, or one beside a shared folder of
+/// the profile's own manifest (a guest has one).
 fn check_limits(p: &Profile, q: &str) -> Result<(), Refusal> {
     if p.max_bundle_bytes < 0 || p.max_bundle_bytes as u64 > MAX_BUNDLE_CEILING as u64 {
         return Err(bad_profile(
             "the profile's max_bundle_bytes is not from 0 to 1048576",
             format!("profile {q}: max_bundle_bytes must be from 0 to {MAX_BUNDLE_CEILING}"),
+        ));
+    }
+    let dirs = p.share_dirs.as_deref().unwrap_or_default();
+    if dirs.len() > MAX_SHARE_DIRS || dirs.iter().any(|d| !share_path_ok(d) || d == "/") {
+        return Err(bad_profile(
+            "the profile's share_dirs are not absolute, clean folder paths",
+            format!("profile {q}: share_dirs must be at most {MAX_SHARE_DIRS} absolute, clean paths, not /"),
+        ));
+    }
+    if !dirs.is_empty() && !p.manifest.exchange_dir.is_empty() {
+        return Err(bad_profile(
+            "the profile has share_dirs and a shared folder of its own",
+            format!("profile {q}: share_dirs and the manifest's exchange_dir do not go together (a guest has one shared folder)"),
+        ));
+    }
+    Ok(())
+}
+
+/// An absolute, clean path (no empty, `.` or `..` part, no trailing slash, no control character), not too long.
+fn share_path_ok(p: &str) -> bool {
+    p.starts_with('/') && sys::clean(p) == p && p.len() <= MAX_SHARE_PATH && !p.chars().any(char::is_control)
+}
+
+/// LIM-28: the host folder a run names (`dir`), checked before its guest is made: on the profile's list (a listed folder or one
+/// inside it), and every part of its path, `/` included, a folder (never a link) that is root's and that nobody else may
+/// change (not writable by group or others, or sticky as /tmp is), so nobody but root can put something else in its place
+/// before the guest's virtiofs opens it.
+pub fn check_share(p: &Profile, profile: &str, dir: &str) -> Result<(), Refusal> {
+    let q = gotext::quote(profile);
+    let refuse = |msg: String| {
+        new_err(CODE_BAD_REQUEST, "name a folder the profile lists in share_dirs (limbo_profiles shows them), or one inside it", msg)
+    };
+    if !share_path_ok(dir) {
+        return Err(refuse("share_dir must be an absolute, clean path".into()));
+    }
+    let listed = p.share_dirs.iter().flatten().any(|l| dir == l || dir.starts_with(&format!("{l}/")));
+    if !listed {
+        return Err(refuse(format!("profile {q} does not list that folder in share_dirs")));
+    }
+    let mut at = String::from("/");
+    for part in std::iter::once("").chain(dir.split('/').skip(1)) {
+        if !part.is_empty() {
+            at = sys::join(&[&at, part]);
+        }
+        let m = std::fs::symlink_metadata(&at).map_err(|_| refuse("share_dir does not exist".into()))?;
+        // writable by group or others: only with the sticky bit, where nobody may rename or remove what root owns
+        let open = m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0;
+        let why = if m.file_type().is_symlink() {
+            "is a link"
+        } else if !m.is_dir() {
+            "is not a folder"
+        } else if m.uid() != 0 {
+            "is not root's"
+        } else if open {
+            "may be changed by others than root"
+        } else {
+            continue;
+        };
+        return Err(new_err(
+            CODE_PROFILE_INVALID,
+            "ask the operator to share a folder whose path is root's alone (no links, not writable by others)",
+            // the agent's own path is not repeated (messages carry no host paths); the folder is what it sent
+            format!("share_dir, or a folder above it, {why}, so it is not shared"),
         ));
     }
     Ok(())
@@ -238,7 +311,7 @@ const SAMPLE: &str = "sample";
 
 /// The real seed: user-data and meta-data packed by xorriso.
 pub fn seed_iso(engine: &Engine, ctx: &Ctx, m: &Manifest, work_dir: &str, iso: &str) -> Result<(), EngineErr> {
-    let s = provision::build(m).map_err(EngineErr::Other)?;
+    let s = run_seed(m).map_err(EngineErr::Other)?;
     sys::mkdir_all(work_dir, 0o700).map_err(|e| EngineErr::Other(sys::go_path_error("mkdir", work_dir, &e)))?;
     for (name, body) in [("user-data", &s.user_data), ("meta-data", &s.meta_data)] {
         let p = sys::join(&[work_dir, name]);
@@ -314,13 +387,10 @@ impl Manager {
         Ok(p)
     }
 
-    pub fn start(&self, profile: &str, command: &str, timeout: i64) -> Result<String, Refusal> {
-        self.start_logged(profile, command, None, None, AGENT, timeout)
-    }
-
-    pub fn start_bundle(&self, profile: &str, command: &str, bundle: Vec<u8>, timeout: i64) -> Result<String, Refusal> {
-        let b = if bundle.is_empty() { None } else { Some(bundle) };
-        self.start_logged(profile, command, b, None, AGENT, timeout)
+    /// An agent's run (agent.sock): a command, with a bundle of files (an empty one is none) and, since LIM-28, a host
+    /// folder from the profile's `share_dirs` shared read-only ("" for none).
+    pub fn start_agent(&self, profile: &str, command: &str, bundle: Option<Vec<u8>>, share: &str, timeout: i64) -> Result<String, Refusal> {
+        self.start_logged(profile, command, bundle.filter(|b| !b.is_empty()), None, share, AGENT, timeout)
     }
 
     /// One file from root's inbox analysed in a sealed guest (admin socket only).
@@ -352,7 +422,7 @@ impl Manager {
                 format!("the sample is empty, unreadable or larger than {MAX_SAMPLE} bytes"),
             ));
         }
-        self.start_logged(profile, command, None, Some(b), SAMPLE, timeout)
+        self.start_logged(profile, command, None, Some(b), "", SAMPLE, timeout)
     }
 
     /// Ends every agent run now (Heimdall contained Sarina). Sample runs go on.
@@ -370,16 +440,18 @@ impl Manager {
         n
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_logged(
         &self,
         profile: &str,
         command: &str,
         bundle: Option<Vec<u8>>,
         sample: Option<Vec<u8>>,
+        share: &str,
         kind: &'static str,
         timeout: i64,
     ) -> Result<String, Refusal> {
-        let r = self.start_inner(profile, command, bundle, sample, kind, timeout);
+        let r = self.start_inner(profile, command, bundle, sample, share, kind, timeout);
         if let Err(e) = &r {
             let guest = if profile_name_ok(profile) { profile } else { "" };
             let _ = self.events.emit(events::RUN_ERROR, guest, detail([("code", &e.code)]));
@@ -387,12 +459,14 @@ impl Manager {
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_inner(
         &self,
         profile: &str,
         command: &str,
         bundle: Option<Vec<u8>>,
         sample: Option<Vec<u8>>,
+        share: &str,
         kind: &'static str,
         timeout: i64,
     ) -> Result<String, Refusal> {
@@ -409,7 +483,9 @@ impl Manager {
             let mf = &p.manifest;
             // sealed: no route out (none, or sinkhole since 2026-11-18: the guest's calls reach a log on this computer)
             let sealed_net = mf.network.mode == manifest::NET_NONE || mf.network.mode == manifest::NET_SINKHOLE;
-            if !p.allow_sample || !sealed_net || mf.access.sudo || !mf.exchange_dir.is_empty() || mf.devices.any() {
+            // a profile that lists host folders to share (LIM-28) is no sealed one either
+            let shares = p.share_dirs.as_ref().is_some_and(|d| !d.is_empty());
+            if !p.allow_sample || !sealed_net || mf.access.sudo || !mf.exchange_dir.is_empty() || shares || mf.devices.any() {
                 return Err(new_err(
                     CODE_PROFILE_INVALID,
                     "use a sealed profile with allow_sample (network none or sinkhole, no sudo, no shared folder, no devices)",
@@ -446,6 +522,9 @@ impl Manager {
                     "bundles are not supported here".into(),
                 ));
             }
+        }
+        if !share.is_empty() {
+            check_share(&p, profile, share)?;
         }
         if p.manifest.network.mode == manifest::NET_SINKHOLE {
             let ready = match &self.engine.sinkhole {
@@ -539,6 +618,11 @@ impl Manager {
         let id2 = id.clone();
         let cmd = command.to_string();
         let limit = Duration::from_secs(timeout as u64);
+        let mut p = p;
+        if !share.is_empty() {
+            // LIM-28: the folder, read-only, the way an instance's read-only shared folder is (virtiofs, <readonly/>)
+            (p.manifest.exchange_dir, p.manifest.exchange_writable) = (share.to_string(), false);
+        }
         let spawned = std::thread::Builder::new().name(format!("run-{id}")).stack_size(256 << 10).spawn(move || {
             if let Some(m) = me.upgrade() {
                 m.execute(&ctx, &id2, &p, &cmd, stdin, limit);
@@ -602,6 +686,9 @@ impl Manager {
             }
             None => {}
         }
+        if shared(&mf) {
+            start.insert("share_dir".into(), mf.exchange_dir.clone());
+        }
         let _ = self.events.emit(events::RUN_START, id, start);
         let boot = ctx.with_timeout(Duration::from_secs(BOOT_BUDGET_SECONDS));
         let mut out: Output = (String::new(), String::new(), 0, false);
@@ -632,7 +719,7 @@ impl Manager {
                     return;
                 }
                 let cctx = ctx.with_timeout(limit);
-                let wrapped = wrap(command, stdin.as_ref());
+                let wrapped = wrap(command, stdin.as_ref(), shared(&mf));
                 let (o, err) = self.exec.run(
                     &cctx,
                     &ip,
@@ -827,13 +914,17 @@ impl Manager {
             .0
             .iter()
             .map(|(n, p)| {
-                Obj::new()
+                let mut o = Obj::new()
                     .str("name", n)
                     .str("network", &p.manifest.network.mode)
                     .bool("sudo", p.manifest.access.sudo)
                     .bool("passthrough", p.manifest.devices.any())
-                    .int("max_seconds", p.max_seconds)
-                    .end()
+                    .int("max_seconds", p.max_seconds);
+                // LIM-28: the host folders a run may name (only when the profile lists some: Go's answer otherwise)
+                if let Some(d) = p.share_dirs.as_ref().filter(|d| !d.is_empty()) {
+                    o = o.strs("share_dirs", d);
+                }
+                o.end()
             })
             .collect();
         gojson::list(&items)
@@ -1212,12 +1303,39 @@ fn end_detail(status: &str, out: &Output, code: Option<&str>, leaked: bool, samp
 }
 
 /// The run's command for the executor: a bundle is unpacked first, a sample stored read-only first.
-pub fn wrap(command: &str, stdin: Option<&(Vec<u8>, bool)>) -> String {
-    match stdin {
+pub fn wrap(command: &str, stdin: Option<&(Vec<u8>, bool)>, shared: bool) -> String {
+    let inner = match stdin {
         Some((_, true)) => sample_wrap(command),
         Some((_, false)) => bundle_wrap(command),
         None => command.to_string(),
+    };
+    if !shared {
+        return inner;
     }
+    // LIM-28: the command runs only when the shared folder is there, read-only; it finds it in LIMBO_SHARE_DIR
+    format!(
+        "{{ grep -q ' {SHARE_MOUNT} virtiofs ro,' /proc/mounts || {{ echo 'limbo: the shared folder is not mounted read-only at {SHARE_MOUNT}' >&2; exit 125; }}; }} && export LIMBO_SHARE_DIR={SHARE_MOUNT} && {inner}"
+    )
+}
+
+/// A run's guest shares a folder read-only (the profile's own, or one the run named; LIM-28).
+fn shared(m: &Manifest) -> bool {
+    !m.exchange_dir.is_empty() && !m.exchange_writable
+}
+
+/// A run's cloud-init seed: provision's, and for a guest that shares a folder read-only, the mount that puts it at
+/// SHARE_MOUNT before the command (read-only in the guest too; `nofail`, so the command's own check says it is missing).
+pub fn run_seed(m: &Manifest) -> Result<provision::Seed, String> {
+    let mut s = provision::build(m)?;
+    if shared(m) {
+        let q = crate::gojson::str_json;
+        s.user_data.push_str(&format!(
+            "mounts:\n  - [{}, {}, \"virtiofs\", \"ro,nosuid,nodev,nofail\", \"0\", \"0\"]\n",
+            q(virt::SHARE_TAG),
+            q(SHARE_MOUNT)
+        ));
+    }
+    Ok(s)
 }
 
 #[cfg(test)]

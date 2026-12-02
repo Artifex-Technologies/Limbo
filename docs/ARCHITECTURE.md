@@ -237,7 +237,8 @@ configured to preserve it. Defaults, all deny-first:
   LAN by default. The host's own services must be unreachable from the guest.
 - **Filesystem**: no shared folders by default. File exchange goes through a
   broker: the user drops files into an explicit per-app exchange directory;
-  nothing in `$HOME` is visible. Avoid broad virtiofs/9p/SMB shares — they are
+  nothing in `$HOME` is visible. A validation run may share a host folder
+  read-only only when its root-written profile lists it (LIM-28, docs/QUARANTINE.md). Avoid broad virtiofs/9p/SMB shares — they are
   the most common VM-escape-adjacent convenience and the usual way malware
   reaches the host.
 - **Clipboard / drag-drop / USB / audio / camera**: individually toggled,

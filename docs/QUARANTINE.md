@@ -182,3 +182,36 @@ a profile whose human author set `"allow_bundle": true`
 no permissions that were not asked for, paths that climb out are refused by tar) and runs the command from inside that folder. The
 run's audit entry records the bundle's size and sha256. What comes back is the command's output, capped, as for every run; the
 image must already contain the interpreters the agents need, because the guest has no network to install them.
+
+## Runs that share a host folder (LIM-28, 2026-12-02)
+
+A bundle carries at most 1 MiB of files Sarina sends; reproducing a whole repository someone else wrote needs the
+repository itself. A run may therefore name a host folder to share into its guest **read-only**, when the profile lists
+it. The list is the profile's `"share_dirs"` (absolute, clean paths, not `/`, at most 32), and profiles live in the
+root-only `/etc/limbo/validation`, so only root decides which folders can be shared; Sarina's agents cannot add one.
+
+```json
+{"manifest": {...}, "ssh_identity": "/etc/limbo/keys/agent", "max_seconds": 300, "share_dirs": ["/srv/limbo/repos"]}
+```
+
+The request names the folder in `"share_dir"`: `{"profile": "repos", "command": "make -C \"$LIMBO_SHARE_DIR\" test",
+"share_dir": "/srv/limbo/repos/foo"}`. Limbo shares it only when:
+
+- it is a listed folder or a folder inside one (root lists a folder of repositories once; a run picks one of them);
+- it is an absolute, clean path (no `.` or `..` part, no doubled or trailing slash, no control character, at most 1024
+  bytes);
+- every part of its path, `/` included, is a folder (never a link) owned by root that nobody else may change (not writable
+  by group or others, or sticky as `/tmp` is). So nobody but root can put another folder or a link in its place between
+  the check and the moment the guest's virtiofs opens it. The files inside may be anyone's; virtiofs keeps the guest
+  inside the folder.
+
+The folder is shared the way an instance's read-only shared folder is: a virtiofs share with libvirt's `<readonly/>`
+(tag `limbo-exchange`). cloud-init mounts it at `/mnt/limbo-share` (read-only, nosuid, nodev) before the command runs,
+and the command finds the path in `LIMBO_SHARE_DIR`; when it is not mounted read-only, the command does not run (exit
+status 125, saying so on stderr). The guest's user reads what the host's file modes let others read. With a bundle, the
+bundle is unpacked as before, in the guest's own `~/agent`; the shared folder stays read-only, so a build copies what it
+needs out of it first. `run.start` names the folder (`share_dir`). A profile that lists folders cannot shape a
+sample run (it is no sealed profile), and one whose manifest has a shared folder of its own cannot list any (a guest
+has one shared folder). A refusal never repeats the path: `bad_request` when the folder is not listed, not a clean
+path or does not exist; `profile_invalid` when a part of its path is a link, not root's, or writable by others.
+`GET /v1/profiles` shows each profile's `share_dirs` (only when it lists some).

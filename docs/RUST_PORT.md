@@ -371,6 +371,15 @@ an answer) needs no entry when no fixture or case reaches it.
   The Rust teardown takes exactly that answer (virsh's last line) as nothing to stop and goes on; every other failure
   still fails. No fixture or differential case has that answer (the daemon differential's fake virsh words it
   differently), so nothing there changes; `engine.rs`'s and `instances.rs`'s tests check it.
+- 2026-12-02, a validation run may share a host folder read-only (LIM-28, docs/QUARANTINE.md): a run's `share_dir`, a
+  profile's `share_dirs` (Go refused both as unknown fields), `run.start`'s `share_dir`, the profiles' `share_dirs` in
+  `details` (only when a profile lists some), and a run whose guest shares a folder read-only gets cloud-init's mount
+  and the command's check of it (also for a profile whose manifest has a read-only shared folder of its own: Go shared it
+  but nothing mounted it). The request's type in decode errors is still Go's, so those texts stay Go's. Go never had
+  any of it and no fixture or case sends it; `runs.json`'s sample-run refusals and every other answer are unchanged;
+  `Manager::start` and `start_bundle` are one `start_agent`. `tests/run_share.rs` checks it against stand-ins (the
+  domain XML, the seed, the command, the log, the refusals); `scripts/integration-quarantine.sh` has the real guest's
+  part (read, and a write refused even from root in the guest).
 - 2026-12-02, `limbo wine --dxvk` and `--vkd3d-proton`, and `limbo wine-tools fetch` (LIM-9, docs/ARCHITECTURE.md
   section 13): the pinned DXVK and VKD3D-Proton releases, fetched only by the new command and put into a prefix in a setup
   step of its own; a profile may say `"dxvk"` or `"vkd3d_proton"` (Go refuses both), the prefix's record gets `dxvk` and

@@ -242,6 +242,36 @@ R=$(run_cmd 'yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | head -c 300000')
 CAP=$(echo "$R" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(len(d["stdout"])<=65536 and d.get("truncated"))')
 [ "$CAP" = True ] && ok "huge output is capped and flagged" || bad "output cap: $(echo "$R" | head -c 200)"
 
+echo "== a read-only host folder in a run (LIM-28)"
+# root's folder (every part of its path root's alone), listed in the profiles; one with sudo in the guest, so the test
+# also tries to remount it writable: libvirt's <readonly/> has to hold, not only the guest's own mount
+install -d -m 0755 "$WORK/share"
+echo shared-ok > "$WORK/share/hello.txt"; chmod 0644 "$WORK/share/hello.txt"; rm -f "$WORK/share/x"
+python3 - <<PY
+import json
+p=json.load(open("$PROFILES/it-validate.json")); p["share_dirs"]=["$WORK/share"]
+json.dump(p,open("$PROFILES/it-share.json","w"))
+p["manifest"]["access"]["sudo"]=True
+json.dump(p,open("$PROFILES/it-share-sudo.json","w"))
+PY
+run_share() { # run_share <profile> <command> <folder>
+  body=$(python3 -c 'import json,sys; print(json.dumps({"profile":sys.argv[1],"command":sys.argv[2],"share_dir":sys.argv[3],"timeout_seconds":90}))' "$1" "$2" "$3")
+  rid=$(sock itq-agent agent.sock POST /v1/runs "$body" | jget "['id']")
+  for _ in $(seq 1 120); do
+    r=$(sock itq-agent agent.sock GET /v1/runs/$rid)
+    [ "$(echo "$r" | jget "['status']")" != running ] && { echo "$r"; return; }
+    sleep 3
+  done
+  echo "$r"
+}
+R=$(run_share it-share 'cat "$LIMBO_SHARE_DIR/hello.txt"; touch "$LIMBO_SHARE_DIR/x" 2>/dev/null && echo WROTE || echo write-refused' "$WORK/share")
+echo "$R" | jget "['stdout']" | grep -q shared-ok && ok "a listed host folder is readable in the run's guest" || bad "shared folder: $(echo "$R" | head -c 300)"
+echo "$R" | jget "['stdout']" | grep -q write-refused && ok "the run's user cannot write to it" || bad "shared folder written: $R"
+R=$(run_share it-share-sudo 'sudo -n mount -o remount,rw /mnt/limbo-share 2>/dev/null; sudo -n touch /mnt/limbo-share/x 2>/dev/null && echo WROTE || echo write-refused' "$WORK/share")
+echo "$R" | jget "['stdout']" | grep -q write-refused && [ ! -e "$WORK/share/x" ] && ok "root in the guest cannot write to it either (libvirt's read-only share)" || bad "shared folder written by the guest's root: $(echo "$R" | head -c 300)"
+[ "$(code itq-agent agent.sock POST /v1/runs '{"profile":"it-share","command":"true","share_dir":"/etc"}')" = 400 ] && ok "a folder the profile does not list is refused" || bad "an unlisted folder was shared"
+grep -q '"share_dir":"'"$WORK/share"'"' "$LIMBO_STATE_DIR/events.jsonl" && ok "the shared folder is in the audit log" || bad "share_dir not audited"
+
 grep -q '"kind":"run.start"' "$LIMBO_STATE_DIR/events.jsonl" && grep -q '"kind":"run.end"' "$LIMBO_STATE_DIR/events.jsonl" && ok "runs are in the audit log" || bad "runs not audited"
 grep -q 'uid=' "$LIMBO_STATE_DIR/events.jsonl" && ok "the peer's uid/pid are recorded in the audit log" || bad "no peer credentials in the audit log"
 
