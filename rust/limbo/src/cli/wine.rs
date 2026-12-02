@@ -148,6 +148,12 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         false,
         "record what the program changed in its prefix (files added, removed, changed; registry keys and values) in the run's folder",
     );
+    fs.bool("dxvk", false, "DXVK (Direct3D 8 to 11 through Vulkan) in the prefix, from the release limbo wine-tools fetch keeps");
+    fs.bool(
+        "vkd3d-proton",
+        false,
+        "VKD3D-Proton (Direct3D 12 through Vulkan) in the prefix, from the release limbo wine-tools fetch keeps",
+    );
     fs.bool("dry-run", false, "print the sandbox and the steps; change nothing");
     fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log and the run folders");
     fs.bool("shim", false, "for Limbo's wine command on PATH: the prefix comes from WINEPREFIX");
@@ -171,6 +177,8 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         evidence: fs.is_true("evidence"),
         internet: fs.is_true("internet"),
         allow: fs.strs("allow"),
+        dxvk: fs.is_true("dxvk"),
+        vkd3d_proton: fs.is_true("vkd3d-proton"),
     };
     let (dry, shim, state) = (fs.is_true("dry-run"), fs.is_true("shim"), fs.str("state-dir"));
 
@@ -264,6 +272,79 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
     }
     if code != 0 {
         return Err(Fail::Exit(code));
+    }
+    Ok(())
+}
+
+const TOOLS_USAGE: &str =
+    "usage: limbo wine-tools fetch [dxvk] [vkd3d-proton]   (the pinned DXVK and VKD3D-Proton releases for limbo wine --dxvk and --vkd3d-proton)";
+
+/// The event of a fetch (LIM-9), in the person's own log.
+pub const WINE_FETCH: &str = "wine.fetch";
+
+/// `limbo wine-tools fetch [NAME...]` (LIM-9): the pinned DXVK and VKD3D-Proton archives (both when none is named) into
+/// Limbo's folder in the person's cache, downloaded by curl as the person, outside every sandbox, and kept only when
+/// their size and SHA-256 are the pinned ones. The only command of `limbo wine`'s that fetches anything; each fetch is
+/// said on the terminal and logged (`wine.fetch`).
+pub fn tools(args: &[String], io: &mut Io) -> Result<(), Fail> {
+    let mut fs = FlagSet::new("wine-tools");
+    fs.usage_header(TOOLS_USAGE);
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log");
+    let mut stderr = vec![];
+    let r = fs.parse(args, &mut stderr);
+    let _ = io.err.write_all(&stderr);
+    let rest = r.map_err(Fail::Msg)?;
+    let Some(("fetch", names)) = rest.split_first().map(|(a, b)| (a.as_str(), b)) else { return Err(TOOLS_USAGE.into()) };
+    let mut rels: Vec<&wine::dx::Release> = vec![];
+    for n in names {
+        let rel = wine::dx::by_name(n).ok_or_else(|| format!("wine-tools: {} is not dxvk or vkd3d-proton", crate::gotext::quote(n)))?;
+        if !rels.iter().any(|r| r.name == rel.name) {
+            rels.push(rel);
+        }
+    }
+    if rels.is_empty() {
+        rels = wine::dx::RELEASES.to_vec();
+    }
+    if io.euid == 0 {
+        return Err("wine-tools: refusing to fetch as root; run it as yourself, as limbo wine runs".into());
+    }
+    let home = (io.env)("HOME");
+    if !home.starts_with('/') || home == "/" {
+        return Err("wine-tools: no home folder ($HOME), so no cache to keep the archives in".into());
+    }
+    let state = fs.str("state-dir");
+    let dirs = Dirs::default_dirs(io.env, &home, &state);
+    let log_path = sys::join(&[&state, "events.jsonl"]);
+    let log = events::Logger::open_go(&log_path)
+        .map_err(|e| format!("wine-tools: the event log could not be opened, so nothing was fetched: {e}"))?;
+    let mut failed = false;
+    for rel in rels {
+        let curl = wine::dx::curl(rel);
+        let say = |url: &str, f: &std::fs::File| {
+            eprintln!("limbo wine-tools: fetching {} {} from {url} ({} bytes)...", rel.title, rel.version, rel.size);
+            curl(url, f)
+        };
+        let r = wine::dx::fetch(rel, &dirs, &say);
+        let path = wine::dx::archive(&dirs, rel);
+        let mut d: Detail =
+            crate::detail([("name", rel.name), ("version", rel.version), ("url", rel.url), ("sha256", rel.sha256), ("path", &path)]);
+        match &r {
+            Ok(how) => {
+                let what = if *how == wine::dx::Fetched::Present { "already here" } else { "fetched" };
+                d.insert("result".into(), what.replace(' ', "_"));
+                let _ = writeln!(io.out, "{} {}: {what}, SHA-256 {} as pinned: {path}", rel.title, rel.version, rel.sha256);
+            }
+            Err(e) => {
+                d.insert("result".into(), "refused".into());
+                d.insert("reason".into(), wine::record::clean(e.as_bytes(), 300));
+                let _ = writeln!(io.err, "limbo wine-tools: {e}");
+                failed = true;
+            }
+        }
+        log.emit(WINE_FETCH, "", d).map_err(|e| format!("write {log_path}: {}", sys::go_err(&e)))?;
+    }
+    if failed {
+        return Err(Fail::Silent);
     }
     Ok(())
 }

@@ -152,11 +152,21 @@ pub fn sentence(e: &Event) -> Option<String> {
             format!("A file in {guest}'s outbox could not be scanned, so it stayed there ({}).", or("reason", "no reason given"))
         }
         // Windows programs on the desktop
+        "wine.setup" if d("step") == "dxvk" || d("step") == "vkd3d-proton" => {
+            format!("{} {} was put into a Windows prefix ({}).", dx_title(d("step")), or("version", "?"), or("run", "?"))
+        }
         "wine.setup" => format!(
             "A Windows prefix was {} ({}).",
             if d("step") == "windows" { "set to another Windows version" } else { "made" },
             or("run", "?")
         ),
+        "wine.fetch" => match d("result") {
+            "refused" => {
+                format!("A download of {} {} was refused: {}.", dx_title(d("name")), or("version", "?"), or("reason", "no reason given"))
+            }
+            "already_here" => format!("{} {} was already fetched, its SHA-256 as pinned.", dx_title(d("name")), or("version", "?")),
+            _ => format!("{} {} was fetched for limbo wine, its SHA-256 as pinned.", dx_title(d("name")), or("version", "?")),
+        },
         "wine.start" => format!(
             "A Windows program started in its sandbox (network {}, graphics card {}){}.",
             or("network", "?"),
@@ -181,6 +191,11 @@ fn cap(s: &str) -> String {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// A DXVK or VKD3D-Proton release by its name in the log (LIM-9).
+fn dx_title(name: &str) -> &str {
+    crate::wine::dx::by_name(name).map_or("A Direct3D translation", |r| r.title)
 }
 
 fn level(l: &str) -> &str {
@@ -237,6 +252,22 @@ mod tests {
             assert!(sentence(&Event { detail: None, ..ev(k, "", &[]) }).is_some(), "{k} with no details");
         }
         assert!(sentence(&ev("made.up", "lab", &[])).is_none());
+    }
+
+    /// LIM-9's events in plain words.
+    #[test]
+    fn the_direct3d_releases_in_words() {
+        let fetch = |kv: &[(&str, &str)]| sentence(&ev("wine.fetch", "", kv)).unwrap();
+        assert_eq!(
+            fetch(&[("name", "dxvk"), ("version", "3.2"), ("result", "fetched")]),
+            "DXVK 3.2 was fetched for limbo wine, its SHA-256 as pinned."
+        );
+        assert_eq!(
+            fetch(&[("name", "vkd3d-proton"), ("version", "3.1"), ("result", "refused"), ("reason", "the download failed")]),
+            "A download of VKD3D-Proton 3.1 was refused: the download failed."
+        );
+        let setup = sentence(&ev("wine.setup", "wine:game", &[("step", "dxvk"), ("version", "3.2"), ("run", "r1")])).unwrap();
+        assert_eq!(setup, "DXVK 3.2 was put into a Windows prefix (r1).");
     }
 
     #[test]

@@ -2176,6 +2176,15 @@ INTENDED = [
     ('network must be \\"none\\" or \\"host\\" (finer network rules are not built yet)',
      'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
     ('network must be \\"none\\" or \\"host\\"', 'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
+    # limbo wine --dxvk and --vkd3d-proton, and limbo wine-tools (LIM-9, 2026-12-02, docs/RUST_PORT.md): the wine command's
+    # flag list names them, and limbo's usage the fetch
+    ("    \tprint the sandbox and the steps; change nothing\n  -env value\n",
+     "    \tprint the sandbox and the steps; change nothing\n  -dxvk\n    \tDXVK (Direct3D 8 to 11 through Vulkan) in the prefix, "
+     "from the release limbo wine-tools fetch keeps\n  -env value\n"),
+    ("(processes, DLLs, network use, services) in the run's folder\n  -windows string\n",
+     "(processes, DLLs, network use, services) in the run's folder\n  -vkd3d-proton\n    \tVKD3D-Proton (Direct3D 12 through "
+     "Vulkan) in the prefix, from the release limbo wine-tools fetch keeps\n  -windows string\n"),
+    ("| limbo wine [options] -- PROGRAM [ARGS]\n", "| limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]\n"),
 ]
 # limbo doctor reports pasta and nft (LIM-13, 2026-12-02, docs/RUST_PORT.md): two lines after bubblewrap's, which Go's
 # output does not have, so the pairs are keyed on bubblewrap's line and the one after it (wine's): the doctor and setup

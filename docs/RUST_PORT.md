@@ -371,6 +371,14 @@ an answer) needs no entry when no fixture or case reaches it.
   The Rust teardown takes exactly that answer (virsh's last line) as nothing to stop and goes on; every other failure
   still fails. No fixture or differential case has that answer (the daemon differential's fake virsh words it
   differently), so nothing there changes; `engine.rs`'s and `instances.rs`'s tests check it.
+- 2026-12-02, `limbo wine --dxvk` and `--vkd3d-proton`, and `limbo wine-tools fetch` (LIM-9, docs/ARCHITECTURE.md
+  section 13): the pinned DXVK and VKD3D-Proton releases, fetched only by the new command and put into a prefix in a setup
+  step of its own; a profile may say `"dxvk"` or `"vkd3d_proton"` (Go refuses both), the prefix's record gets `dxvk` and
+  `vkd3d_proton` when set, `wine.setup` gets the steps `dxvk` and `vkd3d-proton`, the new `wine.fetch` event. The wine
+  command's flag list and limbo's usage name them, so those texts are read with the new parts. Go never had them and no
+  case gives them, so nothing else changes; `tests/wine_dx.rs` checks the fetch (only the pinned archive kept), the
+  unpacking (only folders and regular files inside the release's folder), the setup step's copies and overrides, and
+  the dry run.
 - 2026-12-02, a start without network needs no password (LIM-37, docs/SETTINGS_PAGE.md): the start route reads its body,
   `{}` (as every fixture and differential case sends it, and as Go read it: not at all) or `{"network": "none"}`; any other
   body is a 400 `bad_request`, where Go ignored it. With `{"network": "none"}` the instance starts in network mode none

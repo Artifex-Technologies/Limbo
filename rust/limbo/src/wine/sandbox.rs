@@ -322,6 +322,14 @@ pub fn build(o: &Options, h: &Host, d: &Dirs) -> Result<Sandbox, String> {
 }
 
 impl Sandbox {
+    /// LIM-9: a copy with one more folder, read-only, before the start folder (the DLLs of one setup step).
+    pub fn with_ro_bind(&self, src: &str, dest: &str) -> Sandbox {
+        let mut s = self.clone();
+        let at = s.args.iter().rposition(|x| x == "--chdir").unwrap_or(s.args.len());
+        s.args.splice(at..at, ["--ro-bind".to_string(), src.to_string(), dest.to_string()]);
+        s
+    }
+
     /// SetChdir: start the program in dir instead of the private home.
     pub fn set_chdir(&mut self, dir: &str) {
         let mut i = 0;

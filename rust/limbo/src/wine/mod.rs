@@ -9,6 +9,7 @@
 //! Go binary by rust/parity/cli-differential.py. `evidence` (the prefix before and after a run, LIM-13), `net` (the
 //! `internet` and `allow` networks through pasta, LIM-13) and `wayland` (LIM-12) are new since the Go build.
 
+pub mod dx;
 pub mod evidence;
 pub mod net;
 pub mod paths;
@@ -170,6 +171,9 @@ pub struct Options {
     pub allow: Vec<String>,
     /// those entries with their addresses: a name's resolved when the run starts (empty until then, and in a dry run)
     pub resolved: Vec<net::Dest>,
+    /// LIM-9: DXVK and VKD3D-Proton in the prefix, from the archives `limbo wine-tools fetch` keeps
+    pub dxvk: bool,
+    pub vkd3d_proton: bool,
 }
 
 /// The command line's settings, which go on top of a profile's.
@@ -192,6 +196,9 @@ pub struct Flags {
     pub internet: bool,
     /// LIM-13: network `allow` with these entries (each may hold several, comma-separated)
     pub allow: Vec<String>,
+    /// LIM-9
+    pub dxvk: bool,
+    pub vkd3d_proton: bool,
 }
 
 /// maxShares bounds how many folders one run may be given.
@@ -218,6 +225,7 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
             o.env.insert(k.clone(), v.clone());
         }
         (o.windows, o.arch, o.trace, o.evidence) = (p.windows.clone(), p.arch.clone(), p.trace, p.evidence);
+        (o.dxvk, o.vkd3d_proton) = (p.dxvk, p.vkd3d_proton);
         for (list, out) in [(&p.share, &mut ro), (&p.share_rw, &mut rw)] {
             for s in list.iter().flatten() {
                 let s = match s.strip_prefix("~/") {
@@ -269,6 +277,8 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
     }
     o.trace = o.trace || f.trace;
     o.evidence = o.evidence || f.evidence;
+    o.dxvk = o.dxvk || f.dxvk;
+    o.vkd3d_proton = o.vkd3d_proton || f.vkd3d_proton;
     for kv in &f.env {
         let Some((k, v)) = kv.split_once('=') else {
             return Err(format!("wine: --env {} is not NAME=VALUE", quote(kv)));

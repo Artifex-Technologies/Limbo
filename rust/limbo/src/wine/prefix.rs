@@ -15,19 +15,39 @@ pub struct PrefixRecord {
     pub arch: String,
     pub windows: String,
     pub updated: Time,
+    /// LIM-9: the DXVK and VKD3D-Proton versions Limbo put into it ("" for none; Go's records never had them)
+    pub dxvk: String,
+    pub vkd3d_proton: String,
 }
 
 crate::go_struct!(PrefixRecord as "wine.prefixRecord" {
     arch: "arch" => "string",
     windows: "windows" => "string",
     updated: "updated" => "time.Time",
+    dxvk: "dxvk" => "string",
+    vkd3d_proton: "vkd3d_proton" => "string",
 });
 
 impl PrefixRecord {
     /// json.MarshalIndent(r, "", "  ") and a newline, as writePrefixRecord writes it.
     pub fn to_json(&self) -> String {
-        let compact = Obj::new().str("arch", &self.arch).str("windows", &self.windows).str("updated", &self.updated.rfc3339_nano()).end();
+        let compact = Obj::new()
+            .str("arch", &self.arch)
+            .str("windows", &self.windows)
+            .str("updated", &self.updated.rfc3339_nano())
+            .str_omit("dxvk", &self.dxvk)
+            .str_omit("vkd3d_proton", &self.vkd3d_proton)
+            .end();
         gojson::indent(&compact, "  ") + "\n"
+    }
+
+    /// LIM-9: the version of a release Limbo put into the prefix ("" for none).
+    pub fn dx(&mut self, name: &str) -> &mut String {
+        if name == super::dx::DXVK.name {
+            &mut self.dxvk
+        } else {
+            &mut self.vkd3d_proton
+        }
     }
 }
 

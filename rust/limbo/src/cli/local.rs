@@ -13,12 +13,12 @@ pub const VERSION: &str = crate::api::VERSION;
 /// limbo.service's state folder.
 pub const DAEMON_STATE_DIR: &str = "/var/lib/limbo/state";
 
-const USAGE: &str = "usage: limbo <validate|plan|seed|up|launch|down|address|export|screenshot|capture|version> <manifest> [args] | limbo serve | limbo quarantine ... | limbo report | limbo doctor | limbo setup | limbo passthrough ... | limbo analyze FILE | limbo settings|instance|license|exchange ... | limbo image list|verify | limbo wine [options] -- PROGRAM [ARGS]";
+const USAGE: &str = "usage: limbo <validate|plan|seed|up|launch|down|address|export|screenshot|capture|version> <manifest> [args] | limbo serve | limbo quarantine ... | limbo report | limbo doctor | limbo setup | limbo passthrough ... | limbo analyze FILE | limbo settings|instance|license|exchange ... | limbo image list|verify | limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]";
 
 /// The commands main.go's `run` handled before its manifest flag set that main.rs and commands.rs run.
 const OWN_SWITCH: [&str; 6] = ["serve", "quarantine", "settings", "instance", "license", "exchange"];
 
-/// `limbo` with no command, `version`, `validate`, `plan`, `seed`, `address`, `report`, `analyze`, `image`, `doctor`, `setup`, `passthrough`, `wine` and any command Go does not know; None
+/// `limbo` with no command, `version`, `validate`, `plan`, `seed`, `address`, `report`, `analyze`, `image`, `doctor`, `setup`, `passthrough`, `wine`, `wine-tools` (LIM-9) and any command Go does not know; None
 /// for the rest.
 pub fn run(cmd: Option<&str>, args: &[String], io: &mut Io) -> Option<Result<(), Fail>> {
     let Some(cmd) = cmd else { return Some(Err(Fail::Msg(USAGE.into()))) };
@@ -46,6 +46,9 @@ pub fn run(cmd: Option<&str>, args: &[String], io: &mut Io) -> Option<Result<(),
     }
     if cmd == "wine" {
         return Some(super::wine::run(args, io));
+    }
+    if cmd == "wine-tools" {
+        return Some(super::wine::tools(args, io));
     }
     if cmd == "net" {
         return Some(super::net::run(args, io));

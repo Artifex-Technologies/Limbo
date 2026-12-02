@@ -80,6 +80,19 @@ pub const INTENDED: &[(&str, &str)] = &[
         r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#,
     ),
     (r#"network must be \"none\" or \"host\""#, r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#),
+    // limbo wine --dxvk and --vkd3d-proton, and limbo wine-tools (LIM-9, 2026-12-02): the wine command's flag list names
+    // them, and limbo's usage the fetch
+    (
+        "    \tprint the sandbox and the steps; change nothing\n  -env value\n",
+        "    \tprint the sandbox and the steps; change nothing\n  -dxvk\n    \tDXVK (Direct3D 8 to 11 through Vulkan) in the prefix, \
+         from the release limbo wine-tools fetch keeps\n  -env value\n",
+    ),
+    (
+        "(processes, DLLs, network use, services) in the run's folder\n  -windows string\n",
+        "(processes, DLLs, network use, services) in the run's folder\n  -vkd3d-proton\n    \tVKD3D-Proton (Direct3D 12 through \
+         Vulkan) in the prefix, from the release limbo wine-tools fetch keeps\n  -windows string\n",
+    ),
+    ("| limbo wine [options] -- PROGRAM [ARGS]\n", "| limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]\n"),
     // limbo doctor reports pasta and nft (LIM-13, 2026-12-02): two lines after bubblewrap's, keyed on bubblewrap's line
     // and wine's after it (the CLI differential's doctor hosts have bubblewrap, pasta and nft, or none of the three)
     (

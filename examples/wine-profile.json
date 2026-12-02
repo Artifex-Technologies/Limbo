@@ -9,6 +9,8 @@
   "share": ["~/Downloads/Installers"],
   "share_rw": ["~/Games/Example"],
   "env": { "DXVK_HUD": "fps" },
+  "dxvk": true,
+  "vkd3d_proton": false,
   "trace": false,
   "evidence": false,
   "program": "C:\\Program Files\\Example\\Example.exe",

@@ -81,6 +81,8 @@ fn options(v: &Value) -> Options {
         evidence: false,
         allow: vec![],
         resolved: vec![],
+        dxvk: false,
+        vkd3d_proton: false,
     }
 }
 
@@ -115,6 +117,8 @@ fn flags(v: &Value, root: &str) -> Flags {
         evidence: false,
         internet: false,
         allow: vec![],
+        dxvk: false,
+        vkd3d_proton: false,
     }
 }
 
@@ -365,6 +369,7 @@ fn wine_matches_go() {
                     arch: s(&i["arch"]),
                     windows: s(&i["windows"]),
                     updated: limbo::gotime::parse_go_rfc3339(&s(&i["updated"])).unwrap(),
+                    ..Default::default()
                 };
                 d.eq(&what, &r.to_json(), &s(o));
             }

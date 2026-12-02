@@ -77,6 +77,8 @@ limbo wine --prefix game --share-rw ~/Games/Foo --network -- 'C:\Program Files\F
 limbo wine --headless --trace --prefix tools --share ~/Tools -- ~/Tools/scan.exe   # no display or sound; a behaviour trace
 limbo wine --evidence --prefix game --share ~/Downloads/Installers -- ~/Downloads/Installers/setup.exe   # what it changed
 limbo wine --windows win7 --prefix old -- 'C:\Old\old.exe'   # new prefixes are 64-bit and report Windows 10
+limbo wine-tools fetch                                   # the pinned DXVK and VKD3D-Proton releases, checked by SHA-256
+limbo wine --prefix game --dxvk --vkd3d-proton -- 'C:\Games\Foo\Foo.exe'   # Direct3D through Vulkan in that prefix
 limbo wine --dry-run -- notepad                          # the whole sandbox, changing nothing
 sudo ln -s /usr/lib/limbo/bin/wine /usr/local/bin/wine   # then anything that runs `wine` lands in the sandbox
 ```
@@ -165,6 +167,7 @@ MPL-2.0, so nothing may be copied from them). What is adopted is recorded here.
 | [Prism Launcher](https://github.com/PrismLauncher/PrismLauncher) | Minecraft launcher | UX model: one isolated instance per app, library-style GUI |
 | [Wine](https://github.com/wine-mirror/wine) | Windows API layer | The backend for Windows programs on the desktop (`limbo wine`), always inside bubblewrap; run as a separate program |
 | [bubblewrap](https://github.com/containers/bubblewrap) | Unprivileged sandbox | The Wine backend's sandbox, run as a separate program (LGPL-2.0-or-later; nothing copied) |
+| [DXVK](https://github.com/doitsujin/dxvk) and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) | Direct3D 8 to 11 and 12 through Vulkan, for Wine | Their release archives, pinned by version and SHA-256 and fetched only by `limbo wine-tools fetch`; their DLLs are put into a prefix as their setup instructions and script say (system32, syswow64, `native` overrides); Limbo's own steps, their script is not run (zlib/libpng and LGPL-2.1; nothing copied into Limbo) |
 | [passt/pasta](https://passt.top) | User-mode networking for network namespaces | The `internet` and `allow` networks of `limbo wine`: pasta gives the sandbox's own namespace its connection, Limbo's nftables filter inside decides; run as a separate program (GPL-2.0-or-later; nothing copied) |
 | [Flatpak](https://github.com/flatpak/flatpak) | Desktop app sandbox on bubblewrap | Ideas only: how a desktop app's sandbox reaches the display, sound and graphics card (Wayland/X11/PulseAudio sockets, a rewritten X authority) |
 | [macos-parallels-build-vms](https://github.com/paullalonde/macos-parallels-build-vms) | Scripted macOS VM builds on Parallels | How unattended guest builds are structured; translated to Windows/Linux on libvirt, nothing macOS- or Parallels-specific |

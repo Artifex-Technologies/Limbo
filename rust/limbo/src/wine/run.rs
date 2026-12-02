@@ -6,6 +6,7 @@
 //! default in the child. A first SIGINT, SIGTERM or SIGHUP asks the sandbox to stop (a line on the stop pipe); a second
 //! one, or the stop grace without an end, kills the process group.
 
+use super::dx;
 use super::evidence;
 use super::net;
 use super::prefix::{self, PrefixRecord};
@@ -171,6 +172,9 @@ impl Run<'_> {
             return refuse(self, format!("wine: Wine is not installed ({WINE_PATH}): sudo pacman -S wine (or wine-staging)"));
         }
         if let Err(e) = self.check() {
+            return refuse(self, e);
+        }
+        if let Err(e) = self.check_dx() {
             return refuse(self, e);
         }
         // LIM-13: a user-mode network needs pasta and nft, and an allowlist's names their addresses, before anything runs
@@ -369,6 +373,31 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// LIM-9: the releases this run puts into the prefix (asked for, and not there at their pinned version).
+    fn dx_due(&self) -> Vec<&'static dx::Release> {
+        let mut rec = prefix::read_prefix_record(&self.dirs.record_file(&self.options.prefix)).unwrap_or_default();
+        let fresh = !prefix::prefix_exists(&self.dirs.prefix(&self.options.prefix));
+        dx::RELEASES
+            .into_iter()
+            .filter(|r| if r.name == dx::DXVK.name { self.options.dxvk } else { self.options.vkd3d_proton })
+            .filter(|r| fresh || rec.dx(r.name) != r.version)
+            .collect()
+    }
+
+    /// LIM-9: each release the run puts into the prefix was fetched (its SHA-256 is checked when it is used): a run never
+    /// fetches anything itself.
+    fn check_dx(&self) -> Result<(), String> {
+        for rel in self.dx_due() {
+            if !prefix::exists(&dx::archive(&self.dirs, rel)) {
+                return Err(format!(
+                    "wine: {} {} is not on this computer yet, and a run fetches nothing: limbo wine-tools fetch {}",
+                    rel.title, rel.version, rel.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// prepare_net: pasta and nft are there (never another network instead), and an allowlist's names have their
     /// addresses, resolved now through the host's resolver and checked against this computer's own networks.
     fn prepare_net(&mut self) -> Result<(), String> {
@@ -462,12 +491,12 @@ impl Run<'_> {
             }
             prefix::write_prefix_record(
                 &self.dirs.record_file(name),
-                &PrefixRecord { arch: arch.clone(), windows: win.clone(), updated: Time::now().utc() },
+                &PrefixRecord { arch: arch.clone(), windows: win.clone(), updated: Time::now().utc(), ..PrefixRecord::default() },
             )
             .map_err(|e| (1, e))?;
             std::fs::remove_file(&creating).map_err(|e| (1, sys::go_path_error("remove", &creating, &e)))?;
             (rec.arch, rec.windows) = (arch, win);
-            return Ok(());
+            return self.setup_dx(s, rec, &fail);
         }
         let arch = prefix::prefix_arch(&pfx);
         if !self.options.arch.is_empty() && !arch.is_empty() && self.options.arch != arch {
@@ -490,10 +519,59 @@ impl Run<'_> {
             }
             prefix::write_prefix_record(
                 &self.dirs.record_file(name),
-                &PrefixRecord { arch, windows: want.clone(), updated: Time::now().utc() },
+                &PrefixRecord { arch, windows: want.clone(), updated: Time::now().utc(), ..last },
             )
             .map_err(|e| (1, e))?;
             rec.windows = want.clone();
+        }
+        self.setup_dx(s, rec, &fail)
+    }
+
+    /// LIM-9: DXVK and VKD3D-Proton into the prefix, each from its archive checked against its pinned SHA-256 again,
+    /// unpacked into a new folder of Limbo's that only this step's sandbox sees (read-only), then gone.
+    fn setup_dx(&self, s: &Sandbox, rec: &Record, fail: &dyn Fn(&str, ExecResult, &str) -> (i32, String)) -> Result<(), (i32, String)> {
+        let name = &self.options.prefix;
+        let g = guest(name);
+        for rel in self.dx_due() {
+            let id = rec.id.as_str();
+            self.emit(WINE_SETUP, &g, crate::detail([("run", id), ("step", rel.name), ("version", rel.version), ("sha256", rel.sha256)]))
+                .map_err(|e| (1, format!("wine: the event log could not be written, so nothing was run: {e}")))?;
+            let _ = writeln!(
+                std::io::stderr(),
+                "limbo wine: putting {} {} ({}) into prefix {}...",
+                rel.title,
+                rel.version,
+                rel.what,
+                quote(name)
+            );
+            let unpacked = dx::verify(rel, &dx::archive(&self.dirs, rel))
+                .map_err(|e| format!("wine: {e}: fetch it again (limbo wine-tools fetch {})", rel.name))
+                .and_then(|f| {
+                    let dir = dx::unpack_dir(&self.dirs).map_err(|e| format!("wine: {e}"))?;
+                    match dx::unpack(rel, &f, &dir) {
+                        Ok(()) => Ok(dir),
+                        Err(e) => {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            Err(format!("wine: {e}"))
+                        }
+                    }
+                });
+            let dir = match unpacked {
+                Ok(d) => d,
+                Err(e) => return Err(fail(rel.name, ExecResult { err: Some(e), ..ExecResult::default() }, "")),
+            };
+            let arch = rec.arch.clone();
+            let res =
+                self.exec(&s.with_ro_bind(&dir, dx::MOUNT), &script(&dx::body(rel, &arch)), &[], &s.env, Stdio::Null, Stdio::Fd(2), None);
+            let _ = std::fs::remove_dir_all(&dir);
+            if res.err.is_some() || res.code != 0 || !res.stopped.is_empty() || !res.started {
+                return Err(fail(rel.name, res, ""));
+            }
+            let path = self.dirs.record_file(name);
+            let mut cur = prefix::read_prefix_record(&path).unwrap_or_default();
+            *cur.dx(rel.name) = rel.version.to_string();
+            cur.updated = Time::now().utc();
+            prefix::write_prefix_record(&path, &cur).map_err(|e| (1, e))?;
         }
         Ok(())
     }
@@ -760,6 +838,20 @@ impl Run<'_> {
                 l.listed,
                 l.hash_file >> 20
             ));
+        }
+        for rel in self.dx_due() {
+            let a = dx::archive(&self.dirs, rel);
+            if prefix::exists(&a) {
+                out.push_str(&format!(
+                    "# {} {} ({}) would be put into the prefix from {a}, checked against its pinned SHA-256 {} first\n",
+                    rel.title, rel.version, rel.what, rel.sha256
+                ));
+            } else {
+                out.push_str(&format!(
+                    "# {} {} ({}) is not fetched yet, so the run would refuse: limbo wine-tools fetch {}\n",
+                    rel.title, rel.version, rel.what, rel.name
+                ));
+            }
         }
         out.push_str("# environment:\n");
         for kv in &s.env {

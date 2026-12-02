@@ -587,7 +587,7 @@ Wine with its own container and stays outside on purpose.
 
 **Why on the host and not in a VM.** A game needs the graphics card, and a VM does not get one (section 4: passthrough
 needs a second card, paravirtual 3D for Windows guests is unproven). Wine on the host uses the host's own driver
-directly (Vulkan; DXVK and VKD3D are not set up by Limbo), the system's Vulkan layers (Kairos frame generation included),
+directly (Vulkan; DXVK and VKD3D-Proton in a prefix when asked for, below), the system's Vulkan layers (Kairos frame generation included),
 and its windows are ordinary host windows. The price is a weaker boundary: a process sandbox (bubblewrap), not a
 hypervisor. So this is for programs the person chose to run on the desktop. A file nobody trusts goes to
 `limbo analyze` (a sealed VM, docs/SAMPLES.md), never into this sandbox; there is no Wine inside that guest.
@@ -616,6 +616,8 @@ limbo wine [options] [--] PROGRAM [ARGS]
 | `--arch win64\|win32` | `win64` | a new prefix's architecture (fixed once made) |
 | `--trace` | off | Wine's behaviour trace into the run's folder (below) |
 | `--evidence` | off | what the program changed in its prefix (files, registry) into the run's folder (below) |
+| `--dxvk` | off | DXVK (Direct3D 8 to 11 through Vulkan) in the prefix, from the release `limbo wine-tools fetch` keeps (below) |
+| `--vkd3d-proton` | off | VKD3D-Proton (Direct3D 12 through Vulkan) in the prefix, the same way |
 | `--dry-run` | | prints the checks, the steps and the whole bwrap command; changes nothing |
 | `--state-dir DIR` | `~/.local/state/limbo` | the event log and the run folders |
 | `--shim` | | used by Limbo's `wine` on PATH: the prefix comes from `WINEPREFIX` |
@@ -626,7 +628,7 @@ refusal is logged. Its exit status is the Windows program's.
 **Profiles** (`~/.config/limbo/wine/NAME.json`, `examples/wine-profile.json`) hold a prefix's own settings, one file per
 app, as manifests do for guests: `network` (`none`, `internet`, `allow` or `host`), `allow` (network `allow`'s list of
 `HOST[:PORT]`, required with it and refused without it), `gpu`, `audio`, `display`, `x11`, `share`, `share_rw`
-(absolute or `~/`), `env`, `windows`, `arch`, `trace`, `evidence`, and `program`/`args` (what `limbo wine --prefix NAME` runs when
+(absolute or `~/`), `env`, `windows`, `arch`, `trace`, `evidence`, `dxvk`, `vkd3d_proton`, and `program`/`args` (what `limbo wine --prefix NAME` runs when
 no program is given). Unknown fields are refused, so a typo cannot fall back to a default. The command line adds to a
 profile (shares, environment, the network) and can switch things off, but cannot switch back on what the profile
 switched off. Of `--network`, `--internet` and `--allow` one at most is given, and it sets the network mode; `--allow` on
@@ -786,6 +788,42 @@ No game controllers yet (input devices are not shared). No portals: file dialogs
 `limbo wine`. A prefix is the program's own and holds whatever it wrote (symlinks included): host tools working on it
 should treat it as untrusted. The account's login name is visible inside (as `USERNAME`).
 
+### DirectX through Vulkan: DXVK and VKD3D-Proton (LIM-9, 2026-12-02)
+
+Most games need Direct3D, which Wine's own wined3d translates to OpenGL slowly; DXVK (Direct3D 8 to 11) and VKD3D-Proton
+(Direct3D 12) translate it to Vulkan. Limbo takes them from the two projects' own releases on GitHub, never from anywhere
+else, and pins each in its code (`rust/limbo/src/wine/dx.rs`): version, address, size and SHA-256. Today: DXVK 3.2
+(`dxvk-3.2.tar.gz`, SHA-256 `17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692`) and VKD3D-Proton 3.1
+(`vkd3d-proton-3.1.tar.zst`, `b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b`), each sum computed from the
+downloaded archive and equal to the digest GitHub lists for it. A newer release is taken by changing those lines.
+
+```bash
+limbo wine-tools fetch                      # both (or name one: dxvk, vkd3d-proton)
+limbo wine --prefix game --dxvk --vkd3d-proton -- 'C:\Games\Foo\Foo.exe'
+```
+
+- **Fetched only when asked**, by `limbo wine-tools fetch`, the one command of the Wine backend that downloads anything:
+  curl, as the person, outside every sandbox, HTTPS only (redirects too), no more than the pinned size, its own settings
+  file ignored. The archive is kept in `~/.cache/limbo/wine/.tools/` (0700; a prefix's name cannot start with a dot, so no
+  sandbox sees it, and no share may overlap it) only when its size and SHA-256 are the pinned ones; anything else is
+  deleted and refused. Each fetch is said on the terminal and logged (`wine.fetch`). A run never fetches: `--dxvk` without
+  the archive is refused with the fetch command to run. The network rules of a run (`--internet`, `--allow`) are not
+  touched by it.
+- **Checked again when used.** A run that puts one into a prefix opens the archive without following a link and checks
+  its size and SHA-256 again, then reads it through gzip or zstd as a stream with Limbo's own tar reader: only folders and
+  regular files are taken, every name relative, without an empty, `.` or `..` part and inside the release's own folder;
+  a link, a device, a long-name or extended header, or any other name refuses the whole archive. Only the DLLs the
+  release needs are written, as new files in a new folder of Limbo's (never through a link, never over another file).
+- **Put in the way their setup scripts do it**, inside the prefix's own sandbox (a setup step, `wine.setup` with the
+  step's name): that folder is bound read-only at `/run/limbo-dx` for that step alone; the 64-bit DLLs are copied into
+  `C:\windows\system32` and the 32-bit ones into `syswow64` (a 32-bit prefix: its `system32`), each replacing what is
+  there (a link a program left in a DLL's place is replaced, not written through), and `wine reg add` sets a `native`
+  override for each in `HKEY_CURRENT_USER\Software\Wine\DllOverrides`. The folder is deleted afterwards. Nothing of
+  this is done outside the sandbox, so a prefix a program changed cannot turn the copy against the host.
+- **Once per prefix and version.** The prefix's record (`.NAME.json`) keeps the versions put in (`dxvk`,
+  `vkd3d_proton`); a run asks again only for a newer pinned version or a new prefix. A prefix keeps them when later runs
+  do not ask; for a prefix without them, make another.
+
 ### Limbo's `wine` on PATH
 
 The package installs `/usr/lib/limbo/bin/wine` (with Wine's other command names, the ones Wine itself installs as links
@@ -810,7 +848,7 @@ own (Lutris's Wine-GE runners, Bottles). Nothing on this machine used the system
 ### Events, run records, trace, evidence
 
 Every run is in the person's own log, `~/.local/state/limbo/events.jsonl` (docs/EVENTS.md "The Wine backend"):
-`wine.setup` (a prefix made, or its Windows version set), `wine.start` (written before the sandbox starts; a run that
+`wine.setup` (a prefix made, its Windows version set, DXVK or VKD3D-Proton put in), `wine.start` (written before the sandbox starts; a run that
 cannot be logged does not happen), `wine.stop`, `wine.refused`. The guest field is `wine:NAME`, which no virtual machine
 can be called. Heimdall sees Wine use by reading that log (its `limbo_event_log` is a path; it does not watch user logs
 by default).
@@ -880,7 +918,7 @@ Xwayland has none), a third-party Windows program, a game.
 
 ### Not in this backend
 
-DirectX through DXVK or VKD3D-Proton, Proton for non-Steam games, the Steam client in a sandbox, IPv6 in the sandbox's own networks, game controllers, a seccomp filter,
+Proton for non-Steam games, the Steam client in a sandbox, IPv6 in the sandbox's own networks, game controllers, a seccomp filter,
 a second program joining a running prefix's sandbox, runner management, portals, and a route for Sarina's agents or
 Heimdall: none of these is built. Suspicious `.exe` files go to the sealed
 `limbo analyze` guest, never to this sandbox.

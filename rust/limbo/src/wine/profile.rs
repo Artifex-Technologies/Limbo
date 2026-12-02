@@ -27,6 +27,9 @@ pub struct Profile {
     pub evidence: bool,
     /// LIM-13: network `allow`'s destinations, `HOST[:PORT]` (Go's profiles never had it either)
     pub allow: Option<Vec<String>>,
+    /// LIM-9: DXVK and VKD3D-Proton in the prefix (nor these)
+    pub dxvk: bool,
+    pub vkd3d_proton: bool,
     pub program: String,
     pub args: Option<Vec<String>>,
 }
@@ -45,6 +48,8 @@ crate::go_struct!(Profile as "wine.Profile" {
     trace: "trace" => "bool",
     evidence: "evidence" => "bool",
     allow: "allow" => "[]string",
+    dxvk: "dxvk" => "bool",
+    vkd3d_proton: "vkd3d_proton" => "bool",
     program: "program" => "string",
     args: "args" => "[]string",
 });
