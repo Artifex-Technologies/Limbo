@@ -16,6 +16,7 @@ pub mod record;
 pub mod run;
 pub mod sandbox;
 pub mod trace;
+pub mod wayland;
 pub mod xauth;
 
 use crate::gotext::quote;

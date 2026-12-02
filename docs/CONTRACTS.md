@@ -86,3 +86,12 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   new ones.
 - **Who:** provided by Heimdall (its docs/CONTRACTS.md, "Containment").
 - **Where:** `rust/limbo/src/serve.rs`.
+
+## The sandbox's Wayland socket (Limbo asks the compositor)
+
+- **What:** before a `limbo wine` run, limbo asks the compositor for a socket of the run's own through
+  wp_security_context_v1. The engine is `io.github.artifex_technologies.limbo`, the app id is the profile's name (else the
+  prefix's), and the instance id is the run's id. The compositor offers that socket's clients no privileged protocol. A
+  compositor without the protocol keeps its own socket bound, as before.
+- **Who:** provided by the compositor; Yggdrasil's in its docs/CONTRACTS.md, "Sandboxes' own Wayland sockets".
+- **Where:** `rust/limbo/src/wine/wayland.rs`, `run.rs` (`secure_wayland`).

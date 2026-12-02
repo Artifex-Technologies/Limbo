@@ -687,11 +687,28 @@ Ctrl+C (SIGINT, SIGTERM, SIGHUP) asks the sandbox to stop: the script ends every
 the wineserver (`wineserver -k`); a second one, or ten seconds, kills the sandbox. bwrap runs in its own process group,
 so the terminal's Ctrl+C reaches limbo alone.
 
-**Known limits.** The Wayland socket is the compositor's own, so a program may use every protocol the compositor offers
-all clients; on wlroots-style compositors such as Hyprland that includes screen capture, a virtual keyboard and pointer
-and the clipboard managers' protocol, unless the compositor's own permission rules restrict them (Hyprland:
-`ecosystem:enforce_permissions`). Flatpak avoids this with Wayland's security-context protocol, which tells the
-compositor a client is sandboxed; Limbo should do the same (phase 2). X11 has no isolation between its clients (a
+**The sandbox's own Wayland socket** (2026-12-01, `rust/limbo/src/wine/wayland.rs`). Before a run, limbo asks the
+desktop's compositor for a socket of the run's own through Wayland's security-context protocol (wp_security_context_v1),
+the way Flatpak does. It sends the engine `io.github.artifex_technologies.limbo`, the profile's name (else the prefix's) as
+the app id, and the run's id as the instance id. That socket, made at `limbo-wine/<run id>/wayland-0` in the compositor's
+runtime folder (mode 0700), is bound into the sandbox in place of the compositor's own. When the run ends, limbo closes the
+descriptor that tells the compositor to stop listening and removes the socket. A compositor that honours the context offers
+such a client no privileged protocol. Yggdrasil's offers no screen capture, window list, workspace, output or colour
+control, layers, lock, or a security context of its own (its README, "Sandboxed programs"). The run's record lists the
+display as `wayland (security context)`.
+
+If the compositor has no security context, or refuses one, the run keeps the compositor's own socket and says so on
+standard error. If there is no socket to connect to, nothing is said, as before. The dry run shows the compositor's socket:
+the run's own socket exists only while the run does.
+
+Proof: `src/wine/wayland.rs`'s tests against a made-up compositor (the requests in order, the strings, the two descriptors,
+a listening socket the compositor's copy accepts on, cleanup, no manager, an error answer, no socket), the bind's swap in
+`sandbox.rs`, and `a_real_compositor_hides_screen_capture_from_the_sandboxs_socket` (ignored by default; run it with
+`LIMBO_TEST_WAYLAND` naming a headless Yggdrasil compositor's socket). It passed on 2026-12-01.
+
+**Known limits.** Without a security context (see above), a program may use every protocol the compositor offers all
+clients; on wlroots-style compositors that includes screen capture, a virtual keyboard and pointer and the clipboard
+managers' protocol, unless the compositor's own permission rules restrict them. X11 has no isolation between its clients (a
 program could read other X11 programs' windows and keys, not Wayland ones: `--no-x11` for programs that work with Wine's
 Wayland driver). The sound socket records as well as plays (the microphone): `--no-audio` drops it. A new IPC namespace
 means X11's SysV shared memory with the X server does not work; Wine falls back, Wayland and Vulkan are unaffected. No
@@ -763,8 +780,7 @@ Xwayland has none), a third-party Windows program, a game.
 
 ### Not in this backend
 
-DirectX through DXVK or VKD3D-Proton, Proton for non-Steam games, the Steam client in a sandbox, Wayland's security
-context for the sandbox's display connection, finer networks than none or the host's, game controllers, a seccomp filter,
+DirectX through DXVK or VKD3D-Proton, Proton for non-Steam games, the Steam client in a sandbox, finer networks than none or the host's, game controllers, a seccomp filter,
 a second program joining a running prefix's sandbox, runner management, portals, the prefix before and after a run as
 evidence, and a route for Sarina's agents or Heimdall: none of these is built. Suspicious `.exe` files go to the sealed
 `limbo analyze` guest, never to this sandbox.

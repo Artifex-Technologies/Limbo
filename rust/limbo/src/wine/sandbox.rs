@@ -142,6 +142,20 @@ pub fn valid_env_name(name: &str) -> Result<(), String> {
 }
 
 /// Build: a run's options to bwrap's options. What is not added here is not in the sandbox.
+impl Sandbox {
+    /// The sandbox's Wayland socket becomes `socket` (a security-context one the compositor made for this run, LIM-12):
+    /// the bind of `from` takes it as its source, and the record says so. False when no Wayland socket is bound.
+    pub fn use_wayland_socket(&mut self, from: &str, socket: &str) -> bool {
+        let at = self.args.windows(2).position(|w| w[0] == "--ro-bind" && w[1] == from);
+        let Some(i) = at.filter(|_| self.display.iter().any(|d| d == "wayland")) else { return false };
+        self.args[i + 1] = socket.to_string();
+        for d in self.display.iter_mut().filter(|d| *d == "wayland") {
+            *d = "wayland (security context)".into();
+        }
+        true
+    }
+}
+
 pub fn build(o: &Options, h: &Host, d: &Dirs) -> Result<Sandbox, String> {
     valid_name(&o.prefix)?;
     if o.network != NET_NONE && o.network != NET_HOST {
@@ -323,4 +337,30 @@ impl Sandbox {
 
 fn depth(p: &str) -> usize {
     sys::clean(p).matches('/').count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIM-12: the compositor's socket is swapped for the run's security-context one in the bind, nowhere else, and the
+    /// record says so; a sandbox without Wayland is left alone.
+    #[test]
+    fn the_wayland_bind_takes_the_runs_own_socket() {
+        let args = |src: &str| -> Vec<String> {
+            ["--ro-bind", "/usr", "/usr", "--ro-bind", src, "/run/user/1000/wayland-1", "--setenv", "A", "/run/user/1000/wayland-1"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let mut s = Sandbox { args: args("/run/user/1000/wayland-1"), display: vec!["wayland".into(), "x11".into()], ..Sandbox::default() };
+        assert!(s.use_wayland_socket("/run/user/1000/wayland-1", "/run/user/1000/limbo-wine/r1/wayland-0"));
+        assert_eq!(s.args, args("/run/user/1000/limbo-wine/r1/wayland-0"));
+        assert_eq!(s.display, ["wayland (security context)", "x11"]);
+
+        let mut x11 = Sandbox { args: args("/tmp/.X11-unix/X0"), display: vec!["x11".into()], ..Sandbox::default() };
+        let before = x11.clone();
+        assert!(!x11.use_wayland_socket("/run/user/1000/wayland-1", "/elsewhere"));
+        assert_eq!(x11, before);
+    }
 }

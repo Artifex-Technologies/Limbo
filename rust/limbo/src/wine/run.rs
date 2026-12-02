@@ -104,6 +104,43 @@ impl Run<'_> {
         d
     }
 
+    /// LIM-12: asks the desktop's compositor for a security-context socket for this run and binds it into the sandbox in
+    /// place of the compositor's own, so a compositor that honours it keeps screen capture, window lists, virtual input,
+    /// layers and the lock from the program. A compositor without it, or one that refuses it, keeps the old socket, said on
+    /// standard error; when there is nothing to connect to (no socket there), the run goes on silently, as before.
+    fn secure_wayland(&self, s: &mut Sandbox, id: &str) -> Option<super::wayland::Context> {
+        use super::wayland::{make, Outcome};
+        if self.host.wayland.is_empty() || !s.display.iter().any(|d| d == "wayland") {
+            return None;
+        }
+        let compositor = std::path::Path::new(&self.host.wayland);
+        let dir = compositor.parent()?.join("limbo-wine").join(id);
+        let app = if self.profile.is_empty() { &self.options.prefix } else { &self.profile };
+        match make(compositor, &dir, app, id) {
+            Outcome::Made(ctx) => {
+                let socket = ctx.socket.to_str()?.to_string();
+                s.use_wayland_socket(&self.host.wayland, &socket).then_some(ctx)
+            }
+            Outcome::NoManager => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "limbo wine: this desktop offers no Wayland security context, so it cannot keep screen capture and other \
+                     windows from the program"
+                );
+                None
+            }
+            // nothing to connect to: Wayland would not work in the sandbox either, nothing to say
+            Outcome::Unreachable(why) if why.starts_with("connect:") => None,
+            Outcome::Unreachable(why) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "limbo wine: no Wayland security context for this run ({why}); the desktop's own socket is used"
+                );
+                None
+            }
+        }
+    }
+
     /// Do: runs the program; the exit status and limbo's own error. Every run is recorded: wine.start before the
     /// sandbox starts, wine.stop after, each refusal as wine.refused.
     pub fn run(&mut self) -> (i32, Option<String>) {
@@ -162,6 +199,8 @@ impl Run<'_> {
             Ok(x) => x,
             Err(e) => return refuse(self, format!("wine: the run folder: {e}")),
         };
+        // the sandbox's own Wayland socket when the compositor offers one (LIM-12); it closes when the run ends
+        let _wayland = self.secure_wayland(&mut s, &id);
         let record_path = sys::join(&[&dir, "run.json"]);
         let mut rec = Record {
             id: id.clone(),
