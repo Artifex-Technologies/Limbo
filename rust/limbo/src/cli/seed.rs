@@ -277,12 +277,13 @@ mod tests {
         let iso = format!("{d}/seed.iso");
         std::fs::write(&iso, "the old CD").unwrap();
         std::fs::set_permissions(&iso, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let old = std::fs::metadata(&iso).unwrap().ino();
+        // a reader who opened the old CD earlier
+        let mut held = std::fs::File::open(&iso).unwrap();
         let files = vec![format!("{d}/user-data"), format!("{d}/meta-data")];
         let mut given = vec![];
         seed_cd(&iso, &files, |f| {
             let md = std::fs::symlink_metadata(&iso).unwrap();
-            assert!(md.is_file() && md.len() == 0 && md.ino() != old, "a new, empty file");
+            assert!(md.is_file() && md.len() == 0, "an empty file");
             assert_eq!(md.permissions().mode() & 0o777, 0o600);
             given = f.to_vec();
             // what xorriso does with the file it is given
@@ -292,6 +293,10 @@ mod tests {
         .unwrap();
         assert_eq!(given, files);
         assert_eq!((mode(&iso), std::fs::read(&iso).unwrap()), (0o600, b"the new CD".to_vec()));
+        // the new CD is another file: the old handle reads the old one, which is in no folder any more
+        let mut was = String::new();
+        std::io::Read::read_to_string(&mut held, &mut was).unwrap();
+        assert_eq!((was.as_str(), held.metadata().unwrap().nlink()), ("the old CD", 0));
 
         let target = format!("{d}/elsewhere");
         std::fs::write(&target, "not to be touched").unwrap();
