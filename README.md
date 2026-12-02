@@ -82,8 +82,8 @@ sudo ln -s /usr/lib/limbo/bin/wine /usr/local/bin/wine   # then anything that ru
 
 Per-prefix settings live in `~/.config/limbo/wine/NAME.json` ([`examples/wine-profile.json`](examples/wine-profile.json)).
 `--internet` and `--allow` give the sandbox a network of its own through pasta (passt) with Limbo's own filter: the
-internet but not this computer's networks or its local services, or only the listed destinations; without pasta those
-runs are refused. Every run is logged (`wine.start`/`wine.stop` in `~/.local/state/limbo/events.jsonl`) with a `run.json` record;
+internet but not this computer's networks or its local services, or only the listed destinations; without pasta or nft
+those runs are refused (`limbo doctor` says whether both are there). Every run is logged (`wine.start`/`wine.stop` in `~/.local/state/limbo/events.jsonl`) with a `run.json` record;
 `--evidence` adds what the program changed in its prefix (files added, removed and changed, registry keys and values). Files
 nobody trusts go to `limbo analyze` (a sealed VM), not here.
 

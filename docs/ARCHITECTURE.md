@@ -750,7 +750,8 @@ How it is put together, and what is enforced where:
   (a name or an IPv4 address; no wildcards, ranges or IPv6), 64 at most, checked when the profile or command line is read.
 - **Fail closed.** Without pasta (`/usr/bin/pasta`) or nft (`/usr/bin/nft`) these runs are refused and logged
   (`wine.refused`); a name that does not resolve, a filter that does not load or a pasta that does not start refuse the
-  run too. None of them ever falls back to another network.
+  run too. None of them ever falls back to another network. `limbo doctor`'s Wine section says whether each of the two
+  is there (a note when one is missing, never a failure: `none` and `host` need neither).
 - The sandbox's `/etc/resolv.conf` and `/etc/hosts` are its own (for `internet`: the name server 10.0.2.3 and localhost);
   of the host's network files it gets `host.conf`, `gai.conf`, `services` and `protocols`. The run's record says
   `allowed.network` and, for `allow`, each entry with its addresses (`allowed.allow`); `wine.start` carries `network` and
@@ -904,7 +905,8 @@ rest are `optdepends`. So the ISO carries Limbo "packaged and ready" and adds
 about 3 MB instead of 34 MiB, and a system that never runs a guest never carries a
 hypervisor stack.
 
-- `limbo doctor` reports what is installed and what is missing; it changes nothing.
+- `limbo doctor` reports what is installed and what is missing; it changes nothing. Its optional Wine section
+  names bubblewrap, pasta and nft (`limbo wine --internet` and `--allow`), Wine, and whether `wine` on PATH is Limbo's.
 - `sudo limbo setup` shows its plan, asks (unless `--yes`), installs only what is
   missing with `pacman -S --needed`, enables libvirt's socket-activated daemons
   and creates the `limbo-heimdall` / `limbo-agent` groups. `--upgrade` does a full

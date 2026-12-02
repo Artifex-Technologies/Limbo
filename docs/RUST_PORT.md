@@ -347,6 +347,13 @@ an answer) needs no entry when no fixture or case reaches it.
   `wine.start`'s `allow` and the record's `allow` taken out of both outputs, everything must be Go's; the case's check
   reads what the Rust limbo did (the filter it loaded, pasta's options, the record). The fake host has a fake `pasta`
   and `nft` that only log.
+- 2026-12-02, `limbo doctor` reports pasta and nft (LIM-13): two lines after bubblewrap's in its Wine section, ok or a
+  note (never a failure) for `/usr/bin/pasta` and `/usr/bin/nft`, which `--internet` and `--allow` refuse to run
+  without. Go's output never had them, so the pairs are keyed on bubblewrap's line and wine's after it (the left side
+  spans the place the lines go, so it never occurs in the Rust output). The CLI differential's doctor and setup cases
+  now put a fakebin over `/usr/bin` (the wine cases' fake pasta and nft, and a bwrap that must never run), or for the
+  cases without them whiteouts that hide the host's own, so both binaries see bubblewrap, pasta and nft, or none of
+  the three, whatever the host has; `setup.rs`'s test checks each line found and not found.
 
 ## The switch: why not a week of shadow mode
 

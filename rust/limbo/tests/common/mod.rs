@@ -73,6 +73,30 @@ pub const INTENDED: &[(&str, &str)] = &[
         r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#,
     ),
     (r#"network must be \"none\" or \"host\""#, r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#),
+    // limbo doctor reports pasta and nft (LIM-13, 2026-12-02): two lines after bubblewrap's, keyed on bubblewrap's line
+    // and wine's after it (the CLI differential's doctor hosts have bubblewrap, pasta and nft, or none of the three)
+    (
+        "Wine run is in)\n  ok       wine\n",
+        "Wine run is in)\n  ok       pasta (passt; the network of the sandbox's own for --internet and --allow)\n  ok       nft (the filter of \
+         that network)\n  ok       wine\n",
+    ),
+    (
+        "Wine run is in)\n  NOTE     Wine is not installed",
+        "Wine run is in)\n  ok       pasta (passt; the network of the sandbox's own for --internet and --allow)\n  ok       nft (the filter of \
+         that network)\n  NOTE     Wine is not installed",
+    ),
+    (
+        "(sudo pacman -S bubblewrap)\n  ok       wine\n",
+        "(sudo pacman -S bubblewrap)\n  NOTE     pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it (sudo \
+         pacman -S passt)\n  NOTE     nft is not installed: limbo wine --internet and --allow refuse to run without it (sudo \
+         pacman -S nftables)\n  ok       wine\n",
+    ),
+    (
+        "(sudo pacman -S bubblewrap)\n  NOTE     Wine is not installed",
+        "(sudo pacman -S bubblewrap)\n  NOTE     pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it (sudo \
+         pacman -S passt)\n  NOTE     nft is not installed: limbo wine --internet and --allow refuse to run without it (sudo \
+         pacman -S nftables)\n  NOTE     Wine is not installed",
+    ),
 ];
 
 impl Diffs {

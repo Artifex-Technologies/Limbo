@@ -893,11 +893,14 @@ def image_cases():
 
 
 # The mount namespace doctor and setup run in: Limbo's folders and the sysusers folder replaced by the case's own (an
-# empty /etc/limbo here when the host has one), so neither binary reads this computer's profiles or images.
+# empty /etc/limbo here when the host has one), so neither binary reads this computer's profiles or images; and the
+# case's fakebin over /usr/bin (an overlay, nothing of the host changed), whose bwrap, pasta and nft doctor looks for
+# there: the case's fakes, or whiteouts that hide the host's own.
 NSRUN = r"""#!/bin/sh
 if [ -d /etc/limbo ]; then /usr/bin/mount --bind "$NS_ETC" /etc/limbo || exit 97; fi
 if [ -d /var/lib/limbo ]; then /usr/bin/mount --bind "$NS_VAR" /var/lib/limbo || exit 97; fi
 /usr/bin/mount --bind "$NS_SYSUSERS" /usr/lib/sysusers.d || exit 97
+/usr/bin/mount -t overlay overlay -o lowerdir="$NS_FAKEBIN:/usr/bin" /usr/bin || exit 97
 exec "$@"
 """
 
@@ -932,7 +935,13 @@ def setup_cases():
     full["bin/getent*"] = GETENT
     some = {f"bin/{d}*": fake(d) for d in ["virsh", "nft", "ssh"] + admin}
     some["bin/getent*"] = GETENT
-    base = {"nsrun": NSRUN, "etc/": "", "var/": "", "sysusers/": "", "img/image.qcow2": "image\n", "img/other.qcow2": "other\n"}
+    # the wine cases' fake pasta and nft (LIM-13) and a bwrap that must never run, over /usr/bin: doctor finds all three
+    sandbox = {"fakebin/bwrap*": FAKE_WINE, "fakebin/pasta@": "{W}/fakepasta", "fakepasta*": FAKE_PASTA, "fakebin/nft*": FAKE_NFT}
+    # none of the three: whiteouts in fakebin hide the host's own
+    no_sandbox = {"fakebin/bwrap*": None, "fakebin/pasta@": None, "fakepasta*": None, "fakebin/nft*": None,
+                  "fakebin/bwrap~": "", "fakebin/pasta~": "", "fakebin/nft~": ""}
+    base = {"nsrun": NSRUN, "etc/": "", "var/": "", "sysusers/": "", "img/image.qcow2": "image\n", "img/other.qcow2": "other\n",
+            **sandbox}
     profiles = {
         "etc/validation/good.json": profile("good", "image.qcow2"),
         "etc/validation/wrong-sum.json": profile("wrong-sum", "other.qcow2"),
@@ -950,10 +959,10 @@ def setup_cases():
 
     def D(name, cmd, args, files, env=None, stdin=b"", ns=True):
         e = {"PATH": "{W}/bin", "FAKE_LOG": "{W}/calls.log", "NS_ETC": "{W}/etc", "NS_VAR": "{W}/var",
-             "NS_SYSUSERS": "{W}/sysusers", "FAKE_GROUPS": groups}
+             "NS_SYSUSERS": "{W}/sysusers", "NS_FAKEBIN": "{W}/fakebin", "FAKE_GROUPS": groups}
         e.update(env or {})
         cs.append({"name": name, "cmd": cmd, "args": list(args), "answers": [], "env": e, "stdin": stdin,
-                   "files": dict(base, **files), "nsrun": ns})
+                   "files": {k: v for k, v in dict(base, **files).items() if v is not None}, "nsrun": ns})
 
     D("doctor all present", "doctor", [], full)
     D("doctor some missing", "doctor", [], some)
@@ -963,6 +972,8 @@ def setup_cases():
     D("doctor profiles", "doctor", [], dict(full, **profiles))
     D("doctor profiles some missing", "doctor", [], dict(some, **profiles))
     D("doctor wine on path", "doctor", [], dict(full, **{"bin/wine*": fake("wine")}))
+    D("doctor no bwrap pasta nft", "doctor", [], dict(full, **no_sandbox))
+    D("doctor some missing no bwrap pasta nft", "doctor", [], dict(some, **no_sandbox))
     D("doctor wine shim link", "doctor", [], dict(full, **{"bin/wine@": "/usr/lib/limbo/bin/wine"}))
     D("doctor wine relative path", "doctor", [], dict(full, **{"bin/wine*": fake("wine")}), {"PATH": "{W}/bin:bin"})
     D("doctor args", "doctor", ["extra", "words"], full)
@@ -2067,10 +2078,13 @@ def capture_cases():
 
 def make_files(work, files):
     for name, content in files.items():
-        p = os.path.join(work, name.rstrip("/@*="))
+        p = os.path.join(work, name.rstrip("/@*=~"))
         os.makedirs(os.path.dirname(p), exist_ok=True)
         if name.endswith("/"):
             os.makedirs(p, exist_ok=True)
+        elif name.endswith("~"):
+            # an overlay whiteout (a 0/0 character device, which an ordinary user may make): hides the lower layers' file
+            os.mknod(p, stat.S_IFCHR, os.makedev(0, 0))
         elif name.endswith("@"):
             os.symlink(content.replace("{W}", work), p)
         elif name.endswith("="):
@@ -2121,6 +2135,18 @@ INTENDED = [
      'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
     ('network must be \\"none\\" or \\"host\\"', 'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
 ]
+# limbo doctor reports pasta and nft (LIM-13, 2026-12-02, docs/RUST_PORT.md): two lines after bubblewrap's, which Go's
+# output does not have, so the pairs are keyed on bubblewrap's line and the one after it (wine's): the doctor and setup
+# cases' made-up hosts have bubblewrap, pasta and nft, or none of the three
+DOCTOR_NET_FOUND = ("  ok       pasta (passt; the network of the sandbox's own for --internet and --allow)\n"
+                    "  ok       nft (the filter of that network)\n")
+DOCTOR_NET_MISSING = ("  NOTE     pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it "
+                      "(sudo pacman -S passt)\n"
+                      "  NOTE     nft is not installed: limbo wine --internet and --allow refuse to run without it "
+                      "(sudo pacman -S nftables)\n")
+INTENDED += [(bw + wine, bw + net + wine)
+             for bw, net in (("Wine run is in)\n", DOCTOR_NET_FOUND), ("(sudo pacman -S bubblewrap)\n", DOCTOR_NET_MISSING))
+             for wine in ("  ok       wine\n", "  NOTE     Wine is not installed")]
 
 
 def normalize(data, norm):
@@ -2151,6 +2177,8 @@ def snapshot(work, norm=()):
                 out[rel] = "dir %o" % (st.st_mode & 0o7777)
             elif stat.S_ISSOCK(st.st_mode):
                 out[rel] = "socket"
+            elif stat.S_ISCHR(st.st_mode):
+                out[rel] = "char %d" % st.st_rdev
             else:
                 with open(p, "rb") as f:
                     out[rel] = "file %o %s" % (st.st_mode & 0o7777, hashlib.sha256(normalize(f.read(), norm)).hexdigest()[:16])

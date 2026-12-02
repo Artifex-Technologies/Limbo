@@ -72,14 +72,33 @@ fn skipped_profiles() -> Vec<runs::Skipped> {
     m.skipped_all()
 }
 
+/// One line of the Wine section: ok, or a note (never a failure: the Wine backend is optional).
+fn wine_line(good: bool, ok: &str, note: &str) -> String {
+    if good {
+        format!("  ok       {ok}\n")
+    } else {
+        format!("  NOTE     {note}\n")
+    }
+}
+
+/// The lines for LIM-13's networks of the sandbox's own: `limbo wine --internet` and `--allow` refuse to run without
+/// /usr/bin/pasta or /usr/bin/nft. A note, never a failure: the default network (none) and host need neither.
+fn wine_net_lines(has_pasta: bool, has_nft: bool) -> String {
+    wine_line(
+        has_pasta,
+        "pasta (passt; the network of the sandbox's own for --internet and --allow)",
+        "pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it (sudo pacman -S passt)",
+    ) + &wine_line(
+        has_nft,
+        "nft (the filter of that network)",
+        "nft is not installed: limbo wine --internet and --allow refuse to run without it (sudo pacman -S nftables)",
+    )
+}
+
 fn doctor_wine(io: &mut Io) {
     let _ = writeln!(io.out, "\nWine backend (limbo wine; optional):");
     let line = |io: &mut Io, good: bool, ok: &str, note: &str| {
-        if good {
-            let _ = writeln!(io.out, "  ok       {ok}");
-        } else {
-            let _ = writeln!(io.out, "  NOTE     {note}");
-        }
+        let _ = io.out.write_all(wine_line(good, ok, note).as_bytes());
     };
     line(
         io,
@@ -87,6 +106,8 @@ fn doctor_wine(io: &mut Io) {
         "bubblewrap (the sandbox every Wine run is in)",
         "bubblewrap is not installed: limbo wine refuses to run without it (sudo pacman -S bubblewrap)",
     );
+    let net = wine_net_lines(exists(crate::wine::net::PASTA_PATH), exists(crate::wine::net::NFT_PATH));
+    let _ = io.out.write_all(net.as_bytes());
     let has_wine = exists("/usr/bin/wine");
     line(io, has_wine, "wine", "Wine is not installed (sudo pacman -S wine, or wine-staging)");
     if !has_wine {
@@ -291,5 +312,31 @@ mod tests {
         assert!(is_limbos_wine(WINE_SHIM, limbo));
         assert!(!is_limbos_wine("/usr/bin/wine", limbo));
         assert!(!is_limbos_wine("/usr/bin/limbo", None));
+    }
+
+    /// LIM-13: pasta and nft, each found or not, as an ok line or a note (doctor's result does not depend on them).
+    #[test]
+    fn doctor_reports_pasta_and_nft_for_the_finer_networks() {
+        assert_eq!(
+            wine_net_lines(true, true),
+            "  ok       pasta (passt; the network of the sandbox's own for --internet and --allow)\n  \
+             ok       nft (the filter of that network)\n"
+        );
+        assert_eq!(
+            wine_net_lines(false, false),
+            "  NOTE     pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it \
+             (sudo pacman -S passt)\n  NOTE     nft is not installed: limbo wine --internet and --allow refuse to run \
+             without it (sudo pacman -S nftables)\n"
+        );
+        assert_eq!(
+            wine_net_lines(true, false),
+            "  ok       pasta (passt; the network of the sandbox's own for --internet and --allow)\n  NOTE     nft is not \
+             installed: limbo wine --internet and --allow refuse to run without it (sudo pacman -S nftables)\n"
+        );
+        assert_eq!(
+            wine_net_lines(false, true),
+            "  NOTE     pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it \
+             (sudo pacman -S passt)\n  ok       nft (the filter of that network)\n"
+        );
     }
 }
