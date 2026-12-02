@@ -782,8 +782,9 @@ the file, a count for each list, what could not be compared), and `wine.start` c
   or changed value, the new value as Wine writes it (`"text"`, `dword:...`, `hex:...`, `str(2):"..."`). `@` is a key's
   default value. Never the whole hive; a key's time stamps (`[Key] stamp`, `#time=`) are not changes.
 
-Its limits: a prefix of more than 100,000 entries is not compared file by file (the evidence says so, and the registry
-still is); when it grows past that during the run, the first 100,000 are compared and the evidence says so. Each list
+Its limits: no scan reads more than 100,000 entries, not even inside one folder. A prefix holding more before the run is
+not compared file by file (the evidence says so, and the registry still is); one that grows past it during the run is
+compared as far as the scan read, and the evidence says so. Each list
 shows 256 entries and counts the rest. A file is hashed only up to 64 MiB, and one run hashes 512 MiB at most; an
 entry that was not hashed says why. A hive over 64 MiB is not compared. A path, key, name or link target is cut at
 512 bytes, a value at 256 (its full length is given). Nothing is read through a link: a hive or file the program

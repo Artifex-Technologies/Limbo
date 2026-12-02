@@ -133,12 +133,17 @@ fn path_order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
 #[derive(Default)]
 struct Walked {
     unreadable: usize,
+    /// entries read so far (each folder's are read before its first one is given)
+    read: usize,
+    /// the prefix holds more than the walk's limit: it stopped there
+    over: bool,
 }
 
 /// walk: every entry under root, depth first with each folder's names in byte order (so in `path_order`), never
 /// through a link and never into another filesystem; `f` gets each entry's path relative to root and returns false to
-/// stop.
-fn walk(root: &Path, f: &mut dyn FnMut(&[u8], Meta) -> bool) -> std::io::Result<Walked> {
+/// stop. At most `max` entries are ever read: past that the walk stops (`over`), in the middle of a folder too, so a
+/// folder of millions of files costs no more than the limit.
+fn walk(root: &Path, max: usize, f: &mut dyn FnMut(&[u8], Meta) -> bool) -> std::io::Result<Walked> {
     let top = std::fs::symlink_metadata(root)?;
     if !top.is_dir() {
         return Err(std::io::Error::from_raw_os_error(libc::ENOTDIR));
@@ -158,6 +163,11 @@ fn walk(root: &Path, f: &mut dyn FnMut(&[u8], Meta) -> bool) -> std::io::Result<
                 w.unreadable += 1;
                 break;
             };
+            if w.read >= max {
+                w.over = true;
+                return;
+            }
+            w.read += 1;
             let name = e.file_name().into_vec();
             let p = dir.join(OsStr::from_bytes(&name));
             match std::fs::symlink_metadata(&p) {
@@ -178,7 +188,7 @@ fn walk(root: &Path, f: &mut dyn FnMut(&[u8], Meta) -> bool) -> std::io::Result<
     };
     read(b"", &mut w, &mut stack);
     while let Some((rel, m, down)) = stack.pop() {
-        if !f(&rel, m) {
+        if w.over || !f(&rel, m) {
             return Ok(w);
         }
         if down {
@@ -371,18 +381,13 @@ impl Before {
 
     fn take_with(prefix: &str, limits: Limits) -> Before {
         let mut entries: Vec<(Box<[u8]>, Meta)> = Vec::new();
-        let mut over = false;
-        let walked = walk(Path::new(prefix), &mut |rel, m| {
-            if entries.len() >= limits.entries {
-                over = true;
-                return false;
-            }
+        let walked = walk(Path::new(prefix), limits.entries, &mut |rel, m| {
             entries.push((rel.into(), m));
             true
         });
         let files = match walked {
             Err(e) => Err(format!("the prefix could not be read before the run: {}", sys::go_err(&e))),
-            Ok(_) if over => {
+            Ok(w) if w.over => {
                 Err(format!("the prefix held more than {} entries before the run, so its files are not compared", limits.entries))
             }
             Ok(_) => {
@@ -563,13 +568,9 @@ impl Report {
     /// compare_files: the prefix walked again, merged with the note from before (both in `path_order`).
     fn compare_files(&mut self, before: &[(Box<[u8]>, Meta)]) {
         let lim = self.limits.entries;
-        let (mut i, mut n, mut over) = (0usize, 0usize, false);
+        let (mut i, mut n) = (0usize, 0usize);
         let (added, removed, changed) = (&mut self.added, &mut self.removed, &mut self.changed);
-        let walked = walk(Path::new(&self.prefix), &mut |rel, m| {
-            if n >= lim {
-                over = true;
-                return false;
-            }
+        let walked = walk(Path::new(&self.prefix), lim, &mut |rel, m| {
             n += 1;
             while i < before.len() && path_order(&before[i].0, rel).is_lt() {
                 removed.push(|| FileEntry::new(&before[i].0, before[i].1.clone()));
@@ -587,18 +588,22 @@ impl Report {
             }
             true
         });
-        match walked {
+        let over = match walked {
             Err(e) => {
                 self.files_note = format!("the prefix could not be read after the run: {}", sys::go_err(&e));
                 return;
             }
-            Ok(w) => self.unreadable = w.unreadable,
-        }
+            Ok(w) => {
+                self.unreadable = w.unreadable;
+                w.over
+            }
+        };
         self.files_compared = true;
         self.entries_after = n;
         if over {
             self.files_note = format!(
-                "the prefix held more than {lim} entries after the run: only the first {lim} were compared, so later ones and removals are not listed"
+                "the prefix held more than {lim} entries after the run: the comparison stopped after the first {n}, so later \
+                 entries and removals are not listed"
             );
             return;
         }
@@ -1053,7 +1058,7 @@ mod tests {
         std::fs::write(root.join("a/x/f"), b"").unwrap();
         symlink("/", root.join("a/root")).unwrap();
         let mut seen: Vec<Vec<u8>> = vec![];
-        walk(&root, &mut |rel, _| {
+        walk(&root, usize::MAX, &mut |rel, _| {
             seen.push(rel.to_vec());
             true
         })
@@ -1069,29 +1074,51 @@ mod tests {
         let root = tmp("large");
         prefix(&root);
         let mut entries = 0; // the made-up prefix's own entries
-        walk(&root, &mut |_, _| {
+        let w = walk(&root, usize::MAX, &mut |_, _| {
             entries += 1;
             true
         })
         .unwrap();
-        assert_eq!(entries, 16);
+        assert_eq!((entries, w.read, w.over), (16, 16, false));
         // over the scan limit before the run: files not compared, the registry still is
         let r = Before::take_with(root.to_str().unwrap(), Limits { entries: entries - 1, ..LIMITS }).compare();
         assert!(!r.files_compared);
         assert!(r.files_note.contains("more than 15 entries before the run"), "{}", r.files_note);
         assert_eq!(r.hives.iter().filter(|h| h.state == "compared").count(), 3);
         assert!(r.summary("/e").incomplete.starts_with("files: the prefix held more than 15"));
-        // at the limit before, over it after: compared up to the limit, said so
-        let before = Before::take_with(root.to_str().unwrap(), Limits { entries, listed: 2, ..LIMITS });
+        // under the limit before, over it after: compared as far as the walk read, said so. The walk reads each folder
+        // whole before giving its first entry: the root's 5, dosdevices' 2, drive_c's 10 (5 new), gone's 1 make 18; users'
+        // would be the 19th
+        let before = Before::take_with(root.to_str().unwrap(), Limits { entries: entries + 2, listed: 2, ..LIMITS });
         for i in 0..5 {
             std::fs::write(root.join(format!("drive_c/new{i}")), b"n").unwrap();
         }
         let r = before.compare();
         assert!(r.files_compared);
-        assert_eq!(r.entries_after, entries);
-        assert!(r.files_note.contains("only the first 16 were compared"), "{}", r.files_note);
+        assert_eq!(r.entries_after, 14, "dosdevices (3), drive_c, gone (2), keep.txt, the 5 new, old.txt, users");
+        assert!(r.files_note.contains("the comparison stopped after the first 14"), "{}", r.files_note);
         assert_eq!((r.added.count, r.added.list.len()), (5, 2), "listed up to the cap, all counted");
-        assert!(r.summary("/e").incomplete.starts_with("files: the prefix held more than 16 entries after the run"));
+        assert_eq!(r.removed.count, 0, "nothing past the stop is called removed");
+        assert!(r.summary("/e").incomplete.starts_with("files: the prefix held more than 18 entries after the run"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_of_many_files_is_never_read_past_the_limit() {
+        let root = tmp("many");
+        std::fs::create_dir_all(root.join("a/many")).unwrap();
+        for i in 0..500 {
+            std::fs::write(root.join(format!("a/many/{i:04}")), b"").unwrap();
+        }
+        let mut given = 0;
+        let w = walk(&root, 50, &mut |_, _| {
+            given += 1;
+            true
+        })
+        .unwrap();
+        assert!(w.over);
+        assert_eq!(w.read, 50, "the reading stopped inside the big folder");
+        assert_eq!(given, 2, "a and a/many; none of a folder read only in part");
         let _ = std::fs::remove_dir_all(&root);
     }
 
