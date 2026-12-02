@@ -52,6 +52,17 @@ With the switch **off**, members of a new group `limbo-users` may, through a new
 The reason: any program running as you can use a socket you can use, including a hostile one. If verdicts did not need the
 password, malware in a browser could declare its own sample safe or free a guest Heimdall locked.
 
+**A start without network needs no password** (LIM-37, my decision 2026-12-02), so a prepared guest can be tried before
+I am there. With the switch **on**, a member of `limbo-users` may still start a registered instance they may change (their
+own, or one without an owner, and not held) when the start asks for no network: `{"network": "none"}`, `limbo instance
+start NAME --no-network`. That start uses network mode `none` (an isolated network: the guest reaches nothing, not even
+DNS), whatever the manifest or root's override says; the instance's settings stay as they are, so its next ordinary start
+has its own network again. It is refused with `password_required` when the guest would get devices (USB or PCI
+passthrough) or a shared folder it can write to; a read-only shared folder stays. Everything else still asks: a start with
+network, stop, changes, registering, export and `limbo up`. The worst a hostile program running as me can do with it is
+boot one of my registered guests with no way out. Each such start is logged as `instance.request` with `network`,
+`password` and `user` (docs/EVENTS.md).
+
 ## Windows licenses
 
 My addition (2026-11-04): license key management on the same page, for programs that need more of Windows than Wine can give.
@@ -211,6 +222,9 @@ registered instances kept elsewhere; the other figures are parts of it.
   see "Files from a guest").
 - `mine`: the caller may change it (ownership only; the switch is separate). `owner` is empty when any member may.
 - `pending`: changed while running; the change applies at the next start.
+- `started_network`: only while running, and only when the guest was started with another network than `network` says
+  (a start without network, LIM-37; or root changed the network while it ran): the mode it runs with now. Show "no
+  network now" or the like; `network` is what it gets at its next start. Absent otherwise.
 - `license`: the id of the Windows license assigned to it, or `""`.
 - `overrides`: what was changed from the manifest (keys absent when unchanged).
 
@@ -221,11 +235,11 @@ registered instances kept elsewhere; the other figures are parts of it.
 "unlisted": 0}`. `path` comes from the guest: **untrusted text**; show it as data (no markup, no links). `unlisted` counts entries not
 shown (not plain files, names with control or invisible characters, or past 1000).
 
-### Changes (user.sock only while the switch is off; admin.sock always)
+### Changes (user.sock only while the switch is off, but for a start without network; admin.sock always)
 
 | Route | Body | Answer | CLI |
 | --- | --- | --- | --- |
-| `POST /v1/instances/{name}/start` | none | Instance | `limbo instance start NAME` |
+| `POST /v1/instances/{name}/start` | none or `{}`; `{"network": "none"}` for this start without network (allowed with the switch on, see above) | Instance | `limbo instance start NAME [--no-network]` |
 | `POST /v1/instances/{name}/stop` | none | Instance | `limbo instance stop NAME` |
 | `POST /v1/instances/{name}/settings` | any of `{"cpus": N, "memory_mb": N, "disk_gb": N, "shared_folder": "on"\|"off", "clipboard": "off"\|"text", "devices": ["0000:03:00.0"]}` | Instance | `limbo instance set NAME --cpus N --memory-mb N --disk-gb N --shared-folder on\|off --clipboard off\|text --devices A,B` |
 | `POST /v1/instances/{name}/free-space` | `{"confirm": true}` | `{"freed_bytes": N}` | `limbo instance free-space NAME --yes` |

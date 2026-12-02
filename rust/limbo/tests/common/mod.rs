@@ -45,6 +45,13 @@ pub const INTENDED: &[(&str, &str)] = &[
         "| free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST",
     ),
     ("free-space: do not ask", "free-space, restore, forget-snapshot: do not ask"),
+    // limbo instance start --no-network (LIM-37, 2026-12-02): the instance command's usage and flag list name it
+    ("| start NAME | stop NAME |", "| start NAME [--no-network] | stop NAME |"),
+    (
+        "(with --allow); from the guest's next start\n  -owner string",
+        "(with --allow); from the guest's next start\n  -no-network\n    \tstart: this start only, with no network at all (a member of \
+         limbo-users needs no password for it, unless the guest gets devices or a shared folder it can write to)\n  -owner string",
+    ),
     // a profile's own bundle cap (LIM-29, 2026-12-01): an oversized bundle's remedy names max_bundle_bytes
     (
         "send less: only source files, no data or binaries",

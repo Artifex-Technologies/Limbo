@@ -64,6 +64,18 @@ pub const EVENT_REMOVE: &str = "instance.remove";
 
 const HOST_RESERVE_MB: i64 = 2048;
 
+/// How an instance starts (LIM-37).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Start {
+    /// as its manifest and settings say
+    AsSet,
+    /// this once in network mode none, whatever the manifest and settings say
+    NoNetwork,
+    /// network mode none, asked on user.sock while the password switch is on: only for a guest that gets no devices and
+    /// no shared folder it can write to (those still need the password)
+    NoNetworkNoPassword,
+}
+
 /// Who asked: root (admin socket) or a member of limbo-users (user.sock).
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
@@ -162,6 +174,9 @@ pub struct View {
     pub network: String,
     /// The effective allow list (manifest or override; LIM-33): empty unless `network` is allowlist.
     pub allow: Vec<Allow>,
+    /// The network mode the running guest was started with, when it is not `network` (LIM-37: a start without network;
+    /// or root changed the network while it ran): empty otherwise.
+    pub started_network: String,
     pub disk: DiskFig,
     pub shared_folder: String,
     pub clipboard: String,
@@ -208,6 +223,7 @@ impl View {
                         .collect::<Vec<_>>(),
                 ),
             )
+            .str_omit("started_network", &self.started_network)
             .raw(
                 "disk",
                 &Obj::new()
@@ -454,6 +470,7 @@ impl Service {
             memory_mb: m.memory_mb,
             network: m.network.mode.clone(),
             allow: if m.network.mode == manifest::NET_ALLOWLIST { m.network.allow.clone().unwrap_or_default() } else { vec![] },
+            started_network: String::new(),
             disk: DiskFig::default(),
             shared_folder: shared(m).into(),
             clipboard: m.clipboard.clone(),
@@ -473,6 +490,9 @@ impl Service {
         if let Ok(cur) = self.started_from(&m.name) {
             if cur.subnet > 0 && (v.running || self.guests.defined(&Ctx::background(), &cur)) {
                 v.address = virt::ip4(virt::addr(&cur).guest);
+            }
+            if v.running && cur.network.mode != m.network.mode {
+                v.started_network = cur.network.mode.clone();
             }
         }
         if let Some(h) = self.hold(&m.name) {
@@ -618,12 +638,43 @@ impl Service {
         ev.emit(kind, guest, d).map_err(|e| Refusal::new(Some(500), "internal", "", sys::go_err(&e)))
     }
 
-    pub fn start(&self, name: &str, c: &Caller) -> Result<View, Refusal> {
+    /// LIM-37: the guest as it starts without network: mode none for this start only (the settings keep their own), and
+    /// without the password only when it gets no devices and no shared folder it can write to.
+    fn without_network(name: &str, mut m: Manifest, how: Start) -> Result<Manifest, Refusal> {
+        let q = gotext::quote(name);
+        if how == Start::NoNetworkNoPassword {
+            let needs = if m.devices.any() {
+                "gets devices (USB or PCI passthrough)"
+            } else if !m.exchange_dir.is_empty() && m.exchange_writable {
+                "has a shared folder it can write to"
+            } else {
+                ""
+            };
+            if !needs.is_empty() {
+                return Err(refuse(
+                    403,
+                    "password_required",
+                    "use the password: run the same action with pkexec or sudo (limbo ...)",
+                    format!("instance {q} {needs}, so starting it needs the password, with network or without"),
+                ));
+            }
+        }
+        m.network = Network { mode: manifest::NET_NONE.into(), allow: None };
+        m.validate().map_err(|e| {
+            refuse(400, CODE_OUT_OF_RANGE, "start it with its own network", format!("instance {q} cannot start without network: {e}"))
+        })?;
+        Ok(m)
+    }
+
+    pub fn start(&self, name: &str, c: &Caller, how: Start) -> Result<View, Refusal> {
         let e = self.may_change(name, c)?;
         let l = self.lock(name);
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
         let o = self.overrides(name);
         let mut m = self.effective(&e, &o)?;
+        if how != Start::AsSet {
+            m = Self::without_network(name, m, how)?;
+        }
         if self.running().contains(&virt::domain_name(&m)) {
             return Err(refuse(
                 409,
@@ -632,7 +683,16 @@ impl Service {
                 format!("instance {} is already running", gotext::quote(name)),
             ));
         }
-        self.audit(EVENT_REQUEST, name, c, detail([("action", "start")]))?;
+        let mut d = detail([("action", "start")]);
+        if how != Start::AsSet {
+            d.insert("network".into(), manifest::NET_NONE.into());
+        }
+        if how == Start::NoNetworkNoPassword {
+            // who started what without the password: the account by name beside the peer's uid
+            d.insert("password".into(), "not asked: no network".into());
+            d.insert("user".into(), c.user.clone());
+        }
+        self.audit(EVENT_REQUEST, name, c, d)?;
         let ctx = Ctx::background();
         if self.guests.defined(&ctx, &m) {
             let prev = self.started_from(name).unwrap_or_else(|_| m.clone());

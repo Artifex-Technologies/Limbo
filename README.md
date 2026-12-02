@@ -52,6 +52,7 @@ limbo report --since 7d --out report.md      # Markdown evidence report
 
 limbo settings show                          # the Settings page's figures (members of limbo-users; docs/SETTINGS_PAGE.md)
 limbo instance start|stop|set NAME ...       # needs the password unless "Ask for my password" is off
+limbo instance start NAME --no-network       # never needs it: no network this start (not with devices or a writable share)
 sudo limbo settings password on|off          # that switch
 limbo exchange take GUEST FILE DEST          # a file out of a guest's outbox, scanned by ClamAV first
 sudo limbo net watch                         # guests' connections and refusals, live (serve logs them as net.* events)

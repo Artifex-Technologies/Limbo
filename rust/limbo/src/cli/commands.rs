@@ -438,6 +438,7 @@ struct ViewRow {
     cpus: i64,
     memory_mb: i64,
     network: String,
+    started_network: String,
     disk: Disk,
     held_by_heimdall: bool,
     owner: String,
@@ -446,6 +447,7 @@ struct ViewRow {
 crate::go_struct!(ViewRow as "main.viewRow" {
     name: "name" => "string", kind: "kind" => "string", os: "os" => "string", state: "state" => "string",
     cpus: "cpus" => "int", memory_mb: "memory_mb" => "int", network: "network" => "string",
+    started_network: "started_network" => "string",
     disk: "disk" => "struct { OwnBytes int64 \"json:\\\"own_bytes\\\"\"; BaseBytes int64 \"json:\\\"base_bytes\\\"\" }",
     held_by_heimdall: "held_by_heimdall" => "bool", owner: "owner" => "string", pending: "pending" => "bool",
 });
@@ -471,6 +473,11 @@ fn print_instances(out: &mut dyn Write, raw: &[u8]) -> Result<(), Fail> {
         if r.pending {
             st.push_str(" (changes at next start)");
         }
+        // LIM-37: a guest started without network says so, and what it gets at its next start
+        let network = match r.started_network.as_str() {
+            "" => r.network.clone(),
+            now => format!("{now} now ({} from the next start)", r.network),
+        };
         t.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\t{} MiB\t{}\t{}\t{}\t{}\n",
             r.name,
@@ -479,7 +486,7 @@ fn print_instances(out: &mut dyn Write, raw: &[u8]) -> Result<(), Fail> {
             st,
             r.cpus,
             r.memory_mb,
-            r.network,
+            network,
             text::size(r.disk.own_bytes),
             text::size(r.disk.base_bytes),
             r.owner
@@ -599,7 +606,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
 }
 
-const I_USAGE: &str = "usage: limbo instance list | show NAME | start NAME | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
+const I_USAGE: &str = "usage: limbo instance list | show NAME | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
 fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
@@ -655,6 +662,11 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     );
     fs.string("network", "", "set (root): none, internet-only, sinkhole, or allowlist (with --allow); from the guest's next start");
     fs.string("allow", "", "set --network allowlist: comma-separated ADDRESS[/BITS]:tcp|udp:PORT, e.g. 1.2.3.4:tcp:443");
+    fs.bool(
+        "no-network",
+        false,
+        "start: this start only, with no network at all (a member of limbo-users needs no password for it, unless the guest gets devices or a shared folder it can write to)",
+    );
     fs.string("owner", "", "add: the account that may change it without the password (default: the sudo user)");
     fs.bool("delete-disk", false, "remove: also delete the guest's own disk");
     fs.bool("yes", false, "free-space, restore, forget-snapshot: do not ask");
@@ -664,6 +676,9 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
         return Err(I_USAGE.into());
     }
     let need = |n: usize| if pos.len() != n { Err(Fail::from(I_USAGE)) } else { Ok(()) };
+    if fs.is_true("no-network") && pos[0] != "start" {
+        return Err("--no-network goes with start".into());
+    }
     let r = match pos[0].as_str() {
         "list" => {
             let raw = match c.do_("GET", "/v1/instances", None) {
@@ -682,7 +697,8 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "start" | "stop" => {
             need(2)?;
-            c.do_("POST", &format!("/v1/instances/{}/{}", pos[1], pos[0]), None)
+            let body = fs.is_true("no-network").then(|| Obj::new().str("network", crate::manifest::NET_NONE).end());
+            c.do_("POST", &format!("/v1/instances/{}/{}", pos[1], pos[0]), body)
         }
         "set" => {
             need(2)?;

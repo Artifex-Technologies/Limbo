@@ -2156,6 +2156,11 @@ INTENDED = [
     ("| free-space NAME [--yes] | add MANIFEST",
      "| free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST"),
     ("free-space: do not ask", "free-space, restore, forget-snapshot: do not ask"),
+    # limbo instance start --no-network (LIM-37, 2026-12-02, docs/RUST_PORT.md): the instance command's usage and flag list name it
+    ("| start NAME | stop NAME |", "| start NAME [--no-network] | stop NAME |"),
+    ("(with --allow); from the guest's next start\n  -owner string",
+     "(with --allow); from the guest's next start\n  -no-network\n    \tstart: this start only, with no network at all (a member of "
+     "limbo-users needs no password for it, unless the guest gets devices or a shared folder it can write to)\n  -owner string"),
     # limbo wine --evidence (LIM-13, 2026-12-01, docs/RUST_PORT.md): the wine command's flag list names it
     ("in the program's environment (repeatable)\n  -headless\n",
      "in the program's environment (repeatable)\n  -evidence\n    \trecord what the program changed in its prefix (files added, removed, "

@@ -371,6 +371,15 @@ an answer) needs no entry when no fixture or case reaches it.
   The Rust teardown takes exactly that answer (virsh's last line) as nothing to stop and goes on; every other failure
   still fails. No fixture or differential case has that answer (the daemon differential's fake virsh words it
   differently), so nothing there changes; `engine.rs`'s and `instances.rs`'s tests check it.
+- 2026-12-02, a start without network needs no password (LIM-37, docs/SETTINGS_PAGE.md): the start route reads its body,
+  `{}` (as every fixture and differential case sends it, and as Go read it: not at all) or `{"network": "none"}`; any other
+  body is a 400 `bad_request`, where Go ignored it. With `{"network": "none"}` the instance starts in network mode none
+  this once, and with the password switch on a member of limbo-users needs no password for it unless the guest gets
+  devices or a writable shared folder; `instance.request` gets `network`, `password` and `user`; a running Instance whose
+  started network is not `network` carries `started_network` (Go never had it; no fixture or case starts one so).
+  `limbo instance` gets `--no-network`, so its usage and flag list are read with the new parts. Go has no such start, so
+  the differentials have no case of it; `tests/start_without_network.rs` checks it against stand-ins (the commands, the
+  rules fed to nft, the network and domain XML, the log).
 
 ## The switch: why not a week of shadow mode
 

@@ -135,7 +135,7 @@ requests are refused before anything is written).
 
 | kind | when | detail |
 | --- | --- | --- |
-| `instance.request` | a person asked to start or stop a registered instance (engine events follow) | `action` |
+| `instance.request` | a person asked to start or stop a registered instance (engine events follow) | `action`; a start without network (LIM-37) adds `network` (`none`), and one a member of `limbo-users` made while the password switch is on also `password` (`not asked: no network`) and `user` (the account's name, beside `peer`'s uid) |
 | `instance.change` | a person changed an instance's settings, or freed its disk | `changed` (comma-separated keys, or `free_space`) |
 | `instance.add` / `instance.remove` | root registered or removed an instance | `owner` / `delete_disk` |
 | `settings.change` | root turned the password switch on or off, or set a new instance's defaults (written before it takes effect; not saved if it cannot be written) | `ask_password`; or `default_cpus` and `default_memory_mb` (0: Limbo's own) |

@@ -584,6 +584,13 @@ struct SampleReq {
 }
 go_struct!(SampleReq as "" { profile: "profile" => "string", command: "command" => "string", sample: "sample" => "string", timeout_seconds: "timeout_seconds" => "int" });
 
+/// A start's body (LIM-37): none or `{}` starts the instance as it is set; `{"network": "none"}` this once without network.
+#[derive(Default)]
+struct StartReq {
+    network: Option<String>,
+}
+go_struct!(StartReq as "api.startReq" { network: "network" => "*string" });
+
 #[derive(Default)]
 struct AskReq {
     ask_password: Option<bool>,
@@ -744,9 +751,7 @@ impl Server {
                 Ok((200, Obj::new().raw("instances", &gojson::list(&list.iter().map(|v| v.json()).collect::<Vec<_>>())).end()))
             }
             R::GetInstance => self.inst().get(&cx.val("name"), &self.caller(&cx).0).map(|v| (200, v.json())).map_err(fail_with),
-            R::StartInstance => {
-                self.gated(&cx).and_then(|c| self.inst().start(&cx.val("name"), &c).map(|v| (200, v.json())).map_err(fail_with))
-            }
+            R::StartInstance => self.start_instance(&cx),
             R::StopInstance => {
                 self.gated(&cx).and_then(|c| self.inst().stop(&cx.val("name"), &c).map(|v| (200, v.json())).map_err(fail_with))
             }
@@ -1051,20 +1056,51 @@ impl Server {
 
     /// A changing route on user.sock: refused with the switch on (or unknown), or a caller the kernel cannot name.
     fn gated(&self, cx: &Ctx) -> Result<Caller, Fail> {
-        if cx.p != Principal::Admin {
-            if self.ask_password() {
-                return Err(coded(
-                    403,
-                    "password_required",
-                    "use the password: run the same action with pkexec or sudo (limbo ...), or turn off \"Ask for my password for Limbo changes\"",
-                    "Limbo changes need the password on this computer".into(),
-                ));
-            }
-            if !self.caller(cx).1 {
-                return Err(coded(403, "unknown_caller", "connect over the unix socket", "the caller's account could not be read".into()));
-            }
+        if cx.p != Principal::Admin && self.ask_password() {
+            return Err(coded(
+                403,
+                "password_required",
+                "use the password: run the same action with pkexec or sudo (limbo ...), or turn off \"Ask for my password for Limbo changes\"",
+                "Limbo changes need the password on this computer".into(),
+            ));
         }
-        Ok(self.caller(cx).0)
+        self.named(cx)
+    }
+
+    /// The caller, refused on user.sock when the kernel cannot name it.
+    fn named(&self, cx: &Ctx) -> Result<Caller, Fail> {
+        let (c, known) = self.caller(cx);
+        if cx.p != Principal::Admin && !known {
+            return Err(coded(403, "unknown_caller", "connect over the unix socket", "the caller's account could not be read".into()));
+        }
+        Ok(c)
+    }
+
+    /// Starting an instance. LIM-37 (my decision, 2026-12-02): a member of limbo-users may start a registered instance
+    /// without the password when it starts with no network at all (`{"network": "none"}`, this start only, whatever its
+    /// manifest says); a guest that gets devices or a shared folder it can write to still needs it, and so does every
+    /// other change and any start with network.
+    fn start_instance(&self, cx: &Ctx) -> Out {
+        const SHAPE: &str = r#"{} or {"network": "none"}"#;
+        let r = decode_strict(cx.req, StartReq::default(), "api.startReq", SHAPE)?;
+        let how = match r.network.as_deref() {
+            None => instances::Start::AsSet,
+            Some(manifest::NET_NONE) => instances::Start::NoNetwork,
+            Some(_) => {
+                return Err(coded(
+                    400,
+                    "bad_request",
+                    &format!("send {SHAPE}"),
+                    "a start takes network \"none\" only; the guest's own network is in its settings".into(),
+                ))
+            }
+        };
+        let started = if how == instances::Start::NoNetwork && cx.p != Principal::Admin && self.ask_password() {
+            self.inst().start(&cx.val("name"), &self.named(cx)?, instances::Start::NoNetworkNoPassword)
+        } else {
+            self.inst().start(&cx.val("name"), &self.gated(cx)?, how)
+        };
+        started.map(|v| (200, v.json())).map_err(fail_with)
     }
 
     fn status(&self, cx: &Ctx) -> (u16, String) {

@@ -14,7 +14,7 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   | --- | --- | --- |
   | `control.sock` | 0660, group `limbo-heimdall` | Heimdall: open a quarantine, raise its level, attach an advisory, list, `GET /v1/guests/{name}` (200 `{"name","exists":true}` or 404 `{"exists":false}`; a guest whose manifest copy is gone exists while the hypervisor has it, as for a hold, 2026-11-25). No route releases a guest, lifts a hold, lowers a level, tears a guest down or gives a verdict. |
   | `agent.sock` | 0660, group `limbo-agent` | Sarina: `GET /v1/profiles`, `POST /v1/runs`, `GET /v1/runs/{id}` (validation runs in disposable guests). Never quarantines, never a guest it did not create, never a manifest of its choosing. |
-  | `user.sock` | 0660, group `limbo-users` | the person and Yggdrasil Settings > Security > Limbo: the figures always; changes to their own guests only while the password switch is off ([SETTINGS_PAGE.md](SETTINGS_PAGE.md)) |
+  | `user.sock` | 0660, group `limbo-users` | the person and Yggdrasil Settings > Security > Limbo: the figures always; changes to their own guests only while the password switch is off, except starting one with no network (`{"network": "none"}` on the start route, 2026-12-02, LIM-37; not for a guest with devices or a writable shared folder) ([SETTINGS_PAGE.md](SETTINGS_PAGE.md)) |
   | `admin.sock` | 0600 root | `sudo limbo ...`, `pkexec limbo ...`: everything, verdicts, licences, `POST /v1/sample-runs` (Heimdall's immunity analysis, run as root), `POST /v1/agent-runs/stop` (Heimdall's containment), `POST /v1/settings/defaults` (a new instance's processors and memory, 2026-11-25; Settings through `pkexec limbo settings defaults`) |
 
 - **Who:** Heimdall (`control.sock`, `admin.sock` from its root units), Sarina (`agent.sock`), Yggdrasil Settings
@@ -24,7 +24,9 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **An Instance** (`GET /v1/instances`, `limbo settings show --json`; shape in [SETTINGS_PAGE.md](SETTINGS_PAGE.md)) carries
   `network` and, since 2026-11-25, `allow`: the effective allow list (`[{"addr","port","proto"}]`, the manifest's or root's
   override, never null; empty unless `network` is `allowlist`), so Settings edits the list without losing the manifest's
-  entries.
+  entries. Since 2026-12-02 (LIM-37) a running Instance may carry `started_network`, the mode it was started with when that
+  is not `network` (a start without network); absent otherwise. The start route takes an optional body, `{}` or
+  `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it.
 
 ## The event log: `events.jsonl`
 
