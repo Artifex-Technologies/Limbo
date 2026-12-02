@@ -157,11 +157,28 @@ fn share_path_ok(p: &str) -> bool {
     p.starts_with('/') && sys::clean(p) == p && p.len() <= MAX_SHARE_PATH && !p.chars().any(char::is_control)
 }
 
+/// What the share check reads of one part of a path, never through a link; None when it is not there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathStat {
+    pub link: bool,
+    pub dir: bool,
+    pub uid: u32,
+    pub mode: u32,
+}
+
+pub type Lstat = fn(&str) -> Option<PathStat>;
+
+/// The real one: lstat(2).
+pub fn lstat(p: &str) -> Option<PathStat> {
+    let m = std::fs::symlink_metadata(p).ok()?;
+    Some(PathStat { link: m.file_type().is_symlink(), dir: m.is_dir(), uid: m.uid(), mode: m.mode() })
+}
+
 /// LIM-28: the host folder a run names (`dir`), checked before its guest is made: on the profile's list (a listed folder or one
 /// inside it), and every part of its path, `/` included, a folder (never a link) that is root's and that nobody else may
 /// change (not writable by group or others, or sticky as /tmp is), so nobody but root can put something else in its place
 /// before the guest's virtiofs opens it.
-pub fn check_share(p: &Profile, profile: &str, dir: &str) -> Result<(), Refusal> {
+pub fn check_share(p: &Profile, profile: &str, dir: &str, stat: Lstat) -> Result<(), Refusal> {
     let q = gotext::quote(profile);
     let refuse = |msg: String| {
         new_err(CODE_BAD_REQUEST, "name a folder the profile lists in share_dirs (limbo_profiles shows them), or one inside it", msg)
@@ -178,14 +195,14 @@ pub fn check_share(p: &Profile, profile: &str, dir: &str) -> Result<(), Refusal>
         if !part.is_empty() {
             at = sys::join(&[&at, part]);
         }
-        let m = std::fs::symlink_metadata(&at).map_err(|_| refuse("share_dir does not exist".into()))?;
+        let m = stat(&at).ok_or_else(|| refuse("share_dir does not exist".into()))?;
         // writable by group or others: only with the sticky bit, where nobody may rename or remove what root owns
-        let open = m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0;
-        let why = if m.file_type().is_symlink() {
+        let open = m.mode & 0o022 != 0 && m.mode & 0o1000 == 0;
+        let why = if m.link {
             "is a link"
-        } else if !m.is_dir() {
+        } else if !m.dir {
             "is not a folder"
-        } else if m.uid() != 0 {
+        } else if m.uid != 0 {
             "is not root's"
         } else if open {
             "may be changed by others than root"
@@ -303,6 +320,8 @@ pub struct Manager {
     scan_mu: Mutex<HashMap<String, String>>,
     /// a gate each run's thread waits on before it starts (tests); None in the daemon
     pub hold_runs: Mutex<Option<Arc<AtomicBool>>>,
+    /// how a shared folder's path is read (LIM-28): lstat in the daemon, a made-up tree in tests
+    pub share_stat: Lstat,
     me: Mutex<std::sync::Weak<Manager>>,
 }
 
@@ -338,6 +357,7 @@ impl Manager {
             st: Mutex::new(State::default()),
             scan_mu: Mutex::new(HashMap::new()),
             hold_runs: Mutex::new(None),
+            share_stat: lstat,
             me: Mutex::new(std::sync::Weak::new()),
         }
     }
@@ -524,7 +544,7 @@ impl Manager {
             }
         }
         if !share.is_empty() {
-            check_share(&p, profile, share)?;
+            check_share(&p, profile, share, self.share_stat)?;
         }
         if p.manifest.network.mode == manifest::NET_SINKHOLE {
             let ready = match &self.engine.sinkhole {

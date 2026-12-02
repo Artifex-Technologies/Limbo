@@ -1,7 +1,9 @@
 //! LIM-28: a validation run may name a host folder to share read-only into its guest when its profile lists it (or a
 //! folder inside one) in `share_dirs`, which only root writes; every part of the folder's path must be root's alone and
 //! no link. Against stand-ins (no virsh, qemu-img, nft, xorriso or ssh runs): what the engine wrote (the domain XML), the
-//! seed, the command the guest was given and the log.
+//! seed, the command the guest was given and the log. The host's folders are a made-up tree (`tree`), so the rule is
+//! checked the same way on any computer (a CI runner's / or /usr may be writable by others); the real lstat is checked
+//! on files of the test's own.
 
 use limbo::api::{Actions, Peer, Principal, Server};
 use limbo::engine::{Ctx, Engine, FakeRunner};
@@ -9,7 +11,7 @@ use limbo::events::Recorder;
 use limbo::http::{Body, Request};
 use limbo::manifest::Manifest;
 use limbo::quarantine::Store;
-use limbo::runs::{self, ExecErr, Executor, Manager, Output};
+use limbo::runs::{self, ExecErr, Executor, Manager, Output, PathStat};
 use limbo::virt::Subnets;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,6 +37,22 @@ impl Executor for Exec {
             .unwrap_or_default();
         self.seen.lock().unwrap().push((command.to_string(), dom));
         ((format!("ran on {ip}\n"), String::new(), 0, false), None)
+    }
+}
+
+/// The made-up host folders: /srv, /srv/repos and /srv/repos/foo root's 0755, /srv/tmp root's and sticky 1777 (with ok,
+/// root's, inside), /srv/link a link, /srv/user someone else's, /srv/open root's but writable by everyone, /srv/file a
+/// file. Anything else is not there.
+fn tree(p: &str) -> Option<PathStat> {
+    let dir = |uid: u32, mode: u32| Some(PathStat { link: false, dir: true, uid, mode: 0o40000 | mode });
+    match p {
+        "/" | "/srv" | "/srv/repos" | "/srv/repos/foo" | "/srv/tmp/ok" => dir(0, 0o755),
+        "/srv/tmp" => dir(0, 0o1777),
+        "/srv/user" => dir(1000, 0o755),
+        "/srv/open" => dir(0, 0o777),
+        "/srv/link" => Some(PathStat { link: true, dir: false, uid: 0, mode: 0o120777 }),
+        "/srv/file" => Some(PathStat { link: false, dir: false, uid: 0, mode: 0o100644 }),
+        _ => None,
     }
 }
 
@@ -88,14 +106,13 @@ fn host() -> Host {
         );
         std::fs::write(format!("{d}/profiles/{name}.json"), body).unwrap();
     };
-    let tmp = format!("{d}/images");
-    profile("repos", "", &format!(r#","allow_bundle":true,"share_dirs":["/usr","/lib","{tmp}"]"#));
+    profile("repos", "", r#","allow_bundle":true,"share_dirs":["/srv/repos","/srv/tmp","/srv/link","/srv/user","/srv/open","/srv/file"]"#);
     profile("plain", "", "");
-    profile("sealed", "", r#","allow_sample":true,"share_dirs":["/usr"]"#);
-    profile("relative", "", r#","share_dirs":["usr"]"#);
+    profile("sealed", "", r#","allow_sample":true,"share_dirs":["/srv/repos"]"#);
+    profile("relative", "", r#","share_dirs":["srv/repos"]"#);
     profile("root", "", r#","share_dirs":["/"]"#);
-    profile("unclean", "", r#","share_dirs":["/usr/"]"#);
-    profile("both", r#","exchange_dir":"/srv/x""#, r#","share_dirs":["/usr"]"#);
+    profile("unclean", "", r#","share_dirs":["/srv/repos/"]"#);
+    profile("both", r#","exchange_dir":"/srv/x""#, r#","share_dirs":["/srv/repos"]"#);
 
     let runner = Arc::new(FakeRunner::default());
     let events = Arc::new(Recorder::default());
@@ -111,6 +128,7 @@ fn host() -> Host {
         Ok(())
     });
     m.sample_dir = format!("{d}/images");
+    m.share_stat = tree;
     Host { dir: d, m: runs::into_arc(m), exec, events, runner, seeds }
 }
 
@@ -135,8 +153,8 @@ impl Host {
 #[test]
 fn a_listed_folder_is_shared_read_only() {
     let h = host();
-    // a listed folder, and one inside a listed folder
-    for share in ["/usr", "/usr/share"] {
+    // a listed folder, one inside a listed folder, and one inside a sticky folder of root's (as /tmp is)
+    for share in ["/srv/repos", "/srv/repos/foo", "/srv/tmp/ok"] {
         h.exec.seen.lock().unwrap().clear();
         h.seeds.lock().unwrap().clear();
         let id = h.m.start_agent("repos", "ls \"$LIMBO_SHARE_DIR\"", None, share, 30).unwrap();
@@ -167,7 +185,7 @@ fn a_listed_folder_is_shared_read_only() {
     }
 
     // with a bundle too: the bundle's own unpacking comes after the check
-    let id = h.m.start_agent("repos", "true", Some(b"main.py\0".to_vec()), "/usr", 30).unwrap();
+    let id = h.m.start_agent("repos", "true", Some(b"main.py\0".to_vec()), "/srv/repos", 30).unwrap();
     h.wait(&id);
     let command = h.exec.seen.lock().unwrap().last().unwrap().0.clone();
     assert!(command.contains("&& export LIMBO_SHARE_DIR=/mnt/limbo-share && rm -rf \"$HOME/agent\""), "{command}");
@@ -189,34 +207,35 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
     h.runner.calls.lock().unwrap().clear();
     let refused = |profile: &str, share: &str| h.m.start_agent(profile, "true", None, share, 30).unwrap_err();
     // not on the list: an agent cannot add a folder
-    for (profile, share) in [("repos", "/etc"), ("repos", "/usrx"), ("plain", "/usr")] {
+    for (profile, share) in [("repos", "/etc"), ("repos", "/srv/repository"), ("repos", "/srv"), ("plain", "/srv/repos")] {
         let e = refused(profile, share);
         assert_eq!(e.code, "bad_request", "{share}");
         assert!(e.message.ends_with("does not list that folder in share_dirs") && e.remedy.contains("share_dirs"), "{share}: {e:?}");
     }
     // not an absolute, clean path
-    for share in ["usr", "/usr/", "/usr/../etc", "/usr//share", "/usr/./share", "/usr/share\n", &format!("/usr/{}", "a".repeat(1100))] {
+    let long = format!("/srv/repos/{}", "a".repeat(1100));
+    for share in ["srv/repos", "/srv/repos/", "/srv/repos/../../etc", "/srv//repos", "/srv/./repos", "/srv/repos\n", &long] {
         let e = refused("repos", share);
         assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_request", "share_dir must be an absolute, clean path"), "{share:?}");
     }
-    let e = refused("repos", "/usr/no-such-folder-for-limbo");
-    assert_eq!(e.message, "share_dir does not exist");
-    // a link anywhere in the path (merged /usr: /lib is one)
-    if std::fs::symlink_metadata("/lib").is_ok_and(|m| m.file_type().is_symlink()) {
-        let e = refused("repos", "/lib");
-        assert_eq!(
-            (e.code.as_str(), e.message.as_str()),
-            ("profile_invalid", "share_dir, or a folder above it, is a link, so it is not shared")
-        );
-    }
-    // a folder someone other than root owns (and could replace)
-    if !rustix::process::geteuid().is_root() {
-        let e = refused("repos", &format!("{}/images", h.dir));
-        assert_eq!(e.message, "share_dir, or a folder above it, is not root's, so it is not shared");
+    let e = refused("repos", "/srv/repos/missing");
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_request", "share_dir does not exist"));
+    // a link, a file, someone else's folder, one anybody may change: anywhere in the path
+    for (share, why) in [
+        ("/srv/link", "is a link"),
+        ("/srv/link/x", "is a link"),
+        ("/srv/file", "is not a folder"),
+        ("/srv/user", "is not root's"),
+        ("/srv/user/x", "is not root's"),
+        ("/srv/open", "may be changed by others than root"),
+    ] {
+        let e = refused("repos", share);
+        assert_eq!(e.code, "profile_invalid", "{share}");
+        assert_eq!(e.message, format!("share_dir, or a folder above it, {why}, so it is not shared"), "{share}");
     }
     // a profile whose list is broken is refused whole, as its other errors are
     for profile in ["relative", "root", "unclean", "both"] {
-        let e = refused(profile, "/usr");
+        let e = refused(profile, "/srv/repos");
         assert_eq!(e.code, "profile_invalid", "{profile}: {e:?}");
     }
     // a sample profile that lists folders is no sealed one
@@ -226,6 +245,25 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
     // nothing reached the stand-ins, and no run started
     assert!(h.runner.calls.lock().unwrap().is_empty());
     assert!(h.starts().is_empty());
+}
+
+/// The daemon's own lstat: never through a link, with the owner and mode as the file system has them.
+#[test]
+fn the_real_lstat_reads_links_as_links() {
+    let d = std::env::temp_dir().join(format!("limbo-lim28-lstat-{}-{}", std::process::id(), limbo::sys::rand_hex(4)));
+    std::fs::create_dir_all(d.join("dir")).unwrap();
+    std::os::unix::fs::symlink(d.join("dir"), d.join("link")).unwrap();
+    std::fs::write(d.join("file"), b"x").unwrap();
+    let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+    let me = rustix::process::getuid().as_raw();
+    let dir = runs::lstat(&p("dir")).unwrap();
+    assert!(dir.dir && !dir.link && dir.uid == me && dir.mode & 0o170000 == 0o040000, "{dir:?}");
+    let link = runs::lstat(&p("link")).unwrap();
+    assert!(link.link && !link.dir, "{link:?}");
+    let file = runs::lstat(&p("file")).unwrap();
+    assert!(!file.dir && !file.link, "{file:?}");
+    assert!(runs::lstat(&p("missing")).is_none());
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Over agent.sock: the request's `share_dir`, and the profiles' lists in limbo_profiles' answer.
@@ -254,13 +292,18 @@ fn the_agent_socket_takes_share_dir() {
     };
     let (st, b) = ask("GET", "/v1/profiles", "");
     assert_eq!(st, 200);
-    assert!(b.contains(&format!(r#""name":"repos","network":"none","sudo":false,"passthrough":false,"max_seconds":60,"share_dirs":["/usr","/lib","{}/images"]}}"#, h.dir)), "{b}");
+    assert!(
+        b.contains(
+            r#""name":"repos","network":"none","sudo":false,"passthrough":false,"max_seconds":60,"share_dirs":["/srv/repos","/srv/tmp","#
+        ),
+        "{b}"
+    );
     assert!(b.contains(r#""name":"plain","network":"none","sudo":false,"passthrough":false,"max_seconds":60}"#), "{b}");
-    let (st, b) = ask("POST", "/v1/runs", r#"{"profile":"repos","command":"true","share_dir":"/usr/share"}"#);
+    let (st, b) = ask("POST", "/v1/runs", r#"{"profile":"repos","command":"true","share_dir":"/srv/repos/foo"}"#);
     assert_eq!(st, 202, "{b}");
     let id = b.split('"').nth(3).unwrap().to_string();
     h.wait(&id);
-    assert_eq!(h.starts().pop().unwrap().get("share_dir").map(String::as_str), Some("/usr/share"));
+    assert_eq!(h.starts().pop().unwrap().get("share_dir").map(String::as_str), Some("/srv/repos/foo"));
     let (st, b) = ask("POST", "/v1/runs", r#"{"profile":"repos","command":"true","share_dir":"/etc"}"#);
     assert_eq!(st, 400, "{b}");
     assert!(b.contains(r#""code":"bad_request""#) && b.contains("does not list"), "{b}");
