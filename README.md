@@ -70,7 +70,9 @@ Details, and exactly what is shared: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.
 ```
 limbo wine -- notepad                                    # prefix "default": ~/.local/share/limbo/wine/default
 limbo wine --prefix game --share ~/Downloads/Installers -- ~/Downloads/Installers/setup.exe
-limbo wine --prefix game --share-rw ~/Games/Foo --network -- 'C:\Program Files\Foo\Foo.exe'
+limbo wine --prefix game --share-rw ~/Games/Foo --internet -- 'C:\Program Files\Foo\Foo.exe'   # the internet, not the LAN
+limbo wine --prefix tool --allow updates.example.com:443 -- 'C:\Tool\tool.exe'   # only that destination
+limbo wine --prefix game --share-rw ~/Games/Foo --network -- 'C:\Program Files\Foo\Foo.exe'   # the host's whole network
 limbo wine --headless --trace --prefix tools --share ~/Tools -- ~/Tools/scan.exe   # no display or sound; a behaviour trace
 limbo wine --evidence --prefix game --share ~/Downloads/Installers -- ~/Downloads/Installers/setup.exe   # what it changed
 limbo wine --windows win7 --prefix old -- 'C:\Old\old.exe'   # new prefixes are 64-bit and report Windows 10
@@ -79,7 +81,9 @@ sudo ln -s /usr/lib/limbo/bin/wine /usr/local/bin/wine   # then anything that ru
 ```
 
 Per-prefix settings live in `~/.config/limbo/wine/NAME.json` ([`examples/wine-profile.json`](examples/wine-profile.json)).
-Every run is logged (`wine.start`/`wine.stop` in `~/.local/state/limbo/events.jsonl`) with a `run.json` record;
+`--internet` and `--allow` give the sandbox a network of its own through pasta (passt) with Limbo's own filter: the
+internet but not this computer's networks or its local services, or only the listed destinations; without pasta those
+runs are refused. Every run is logged (`wine.start`/`wine.stop` in `~/.local/state/limbo/events.jsonl`) with a `run.json` record;
 `--evidence` adds what the program changed in its prefix (files added, removed and changed, registry keys and values). Files
 nobody trusts go to `limbo analyze` (a sealed VM), not here.
 
@@ -160,6 +164,7 @@ MPL-2.0, so nothing may be copied from them). What is adopted is recorded here.
 | [Prism Launcher](https://github.com/PrismLauncher/PrismLauncher) | Minecraft launcher | UX model: one isolated instance per app, library-style GUI |
 | [Wine](https://github.com/wine-mirror/wine) | Windows API layer | The backend for Windows programs on the desktop (`limbo wine`), always inside bubblewrap; run as a separate program |
 | [bubblewrap](https://github.com/containers/bubblewrap) | Unprivileged sandbox | The Wine backend's sandbox, run as a separate program (LGPL-2.0-or-later; nothing copied) |
+| [passt/pasta](https://passt.top) | User-mode networking for network namespaces | The `internet` and `allow` networks of `limbo wine`: pasta gives the sandbox's own namespace its connection, Limbo's nftables filter inside decides; run as a separate program (GPL-2.0-or-later; nothing copied) |
 | [Flatpak](https://github.com/flatpak/flatpak) | Desktop app sandbox on bubblewrap | Ideas only: how a desktop app's sandbox reaches the display, sound and graphics card (Wayland/X11/PulseAudio sockets, a rewritten X authority) |
 | [macos-parallels-build-vms](https://github.com/paullalonde/macos-parallels-build-vms) | Scripted macOS VM builds on Parallels | How unattended guest builds are structured; translated to Windows/Linux on libvirt, nothing macOS- or Parallels-specific |
 | [VirtualBox](https://github.com/VirtualBox/virtualbox) | Hypervisor | Compared against and not chosen; KVM/libvirt is the target |

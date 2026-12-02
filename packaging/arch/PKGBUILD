@@ -28,6 +28,7 @@ optdepends=(
 	'freerdp: seamless windows for Windows guests (RemoteApp)'
 	'bubblewrap: the sandbox of the Wine backend (limbo wine refuses to run without it)'
 	'wine: Windows programs on the desktop through limbo wine (or wine-staging)'
+	'passt: the internet and allow networks of limbo wine (pasta; those runs refuse to start without it)'
 )
 provides=('limbo')
 conflicts=('limbo')

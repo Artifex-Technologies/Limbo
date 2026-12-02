@@ -79,6 +79,8 @@ fn options(v: &Value) -> Options {
         windows: s(&v["windows"]),
         trace: v["trace"].as_bool().unwrap(),
         evidence: false,
+        allow: vec![],
+        resolved: vec![],
     }
 }
 
@@ -111,6 +113,8 @@ fn flags(v: &Value, root: &str) -> Flags {
         arch: s(&v["arch"]),
         trace: v["trace"].as_bool().unwrap(),
         evidence: false,
+        internet: false,
+        allow: vec![],
     }
 }
 
@@ -343,6 +347,7 @@ fn wine_matches_go() {
                             })
                             .collect(),
                         env: strs(&a["env"]),
+                        allow: vec![],
                     },
                     trace: i.get("trace").map(|x| Trace {
                         file: s(&x["file"]),

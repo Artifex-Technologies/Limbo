@@ -1386,6 +1386,11 @@ esac
 
 FAKE_WINE = "#!/bin/sh\necho \"$0 must never run here: $*\" >> {W}/calls.log\nexit 99\n"
 
+# LIM-13's user-mode networks: a fake pasta and nft that only write down what they were given (the filter on standard
+# input) into net.log, which Go never makes; nothing is connected anywhere.
+FAKE_PASTA = "#!/bin/sh\necho \"pasta $*\" >> {W}/net.log\nexit 0\n"
+FAKE_NFT = "#!/bin/sh\necho \"nft $*\" >> {W}/net.log\n/usr/bin/cat >> {W}/net.log\nexit 0\n"
+
 
 def xauth_entry(family, addr, num, name, data):
     b = family.to_bytes(2, "big")
@@ -1406,6 +1411,7 @@ def wine_cases():
     drm = "sys/devices/pci0000:00/0000:00:02.0/drm/"
     base = {
         "nsrun": NSRUN_WINE, "fakebin/bwrap*": FAKE_BWRAP, "fakebin/wine*": FAKE_WINE, "fakebin/wineserver*": FAKE_WINE,
+        "fakebin/pasta*": FAKE_PASTA, "fakebin/nft*": FAKE_NFT,
         **{f"dev/{n}": "" for n in ("null", "zero", "full", "random", "urandom", "tty", "nvidia0", "nvidiactl",
                                     "nvidia-modeset", "nvidia-uvm", "ntsync", "nvidiafoo")},
         "dev/fd@": "/proc/self/fd", "dev/dri/card1": "", "dev/dri/renderD128": "", "dev/dri/by-path/": "", "dev/nvidia-caps/": "",
@@ -1644,7 +1650,72 @@ def wine_cases():
            changed=["system.reg"], keys_added=None, values=None, hives={"user.reg": "made during the run"}))
     Wc("evidence setup fails", ["--", "x"], ctl="CREATE_FAIL=5\n", rs_extra=["--evidence"], extra_norm=ev_norm,
        rs_check=evidence_check(none=True))
+
+    # ---- --internet and --allow (LIM-13, 2026-12-02; docs/RUST_PORT.md "Changed since the Go build left") ----
+    # Go never had them, so the Rust limbo alone gets the option and Go runs the same case with no network: with the
+    # network's name, the namespace options (Go's --unshare-net, the Rust --uid/--gid), the Rust sandbox's own resolv.conf
+    # and hosts (its last two data files), the dry run's filter and pasta lines, wine.start's allow and the record's allow
+    # taken out of both outputs, everything must be Go's; net_check reads what the Rust limbo gave the fake pasta and nft
+    # (net.log) and wrote. Only addresses, never names: a name would be looked up on this computer's resolver.
+    hexs = lambda b: " ".join("%02x" % c for c in b[:16])
+    net_norm = [(r"# network (internet|allow): a network of the sandbox's own[^\n]*\n(#   [^\n]*\n)*# pasta: [^\n]*\n", ""),
+                (r"# network (internet|allow);", "# network none;"), (r"--unshare-net \\\n", ""), (r"--[ug]id \d+ \\\n", ""),
+                (r"--ro-bind-data \d+ /etc/(resolv\.conf|hosts) \\\n", ""),
+                (r"# descriptor \d+ becomes /etc/(resolv\.conf|hosts):\n(#   [^\n]*\n)*", ""),
+                (r" \[--unshare-net\]\n", ""), (r" \[--[ug]id\]\n \[\d+\]\n", ""),
+                (r" \[--ro-bind-data\]\n \[\d+\]\n \[/etc/(resolv\.conf|hosts)\]\n", ""),
+                (r" fd \d+:\n (%s|%s|%s)[^\n]*\n( [0-9a-f]{2}( [0-9a-f]{2})*\n)*" % (
+                    hexs(b"nameserver 10.0.2.3\n"), hexs(b"# no name server: "), hexs(b"127.0.0.1\tlocalhost\n")), ""),
+                (r'"network":( ?)"(internet|allow)"', r'"network":\1"none"'), (r'"allow":"[^"]*",', ""),
+                (r'(?s)\n    "allow": \[.*?\n    \],', "")]
+    D("internet", ["--", "x"], rs_extra=["--internet"], extra_norm=net_norm,
+      rs_check=net_check(dry=["# network internet: a network of the sandbox's own through pasta", "#       ip daddr 10.0.0.0/8 drop",
+                              "--tcp-ns none --udp-ns none", "--dns-forward 10.0.2.3", "--uid 1000 \\\n--gid 1000 \\\n",
+                              "# descriptor 9 becomes /etc/resolv.conf:\n#   nameserver 10.0.2.3\n"]))
+    D("allow", ["--", "x"], rs_extra=["--allow", "updates.example.com:443,198.51.100.7"], extra_norm=net_norm,
+      rs_check=net_check(dry=["#       # updates.example.com:443: its addresses, resolved when the run starts",
+                              "#       ip daddr 198.51.100.7 accept", "#   # no name server"]))
+    Wc("internet", ["--", "x"], made, rs_extra=["--internet"], extra_norm=net_norm, rs_check=net_check(
+        network="internet", runs=1, rules=["policy drop;", "ip daddr 10.0.2.3 udp dport 53 accept", "ip daddr 172.16.0.0/12 drop",
+                                           "ip daddr 100.64.0.0/10 drop", "meta nfproto ipv4 accept"],
+        pasta=["--tcp-ports none --udp-ports none --tcp-ns none --udp-ns none", "--no-map-gw", "--dns-forward 10.0.2.3"]))
+    Wc("allow", ["--", "x"], made, rs_extra=["--allow", "198.51.100.7:443", "--allow", "203.0.113.9"], extra_norm=net_norm,
+       rs_check=net_check(network="allow", runs=1, allow={"198.51.100.7:443": ["198.51.100.7"], "203.0.113.9": ["203.0.113.9"]},
+                          rules=["ip daddr 198.51.100.7 tcp dport 443 accept", "ip daddr 198.51.100.7 udp dport 443 accept",
+                                 "ip daddr 203.0.113.9 accept"], no_rules=["dport 53", "nfproto ipv4 accept"],
+                          pasta=["--tcp-ns none"], no_pasta=["--dns-forward"]))
+    Wc("internet prefix made", ["--", "x"], rs_extra=["--internet"], extra_norm=net_norm,
+       rs_check=net_check(network="internet", runs=2, rules=["policy drop;"]))
     return cs
+
+
+def net_check(dry=None, network=None, runs=0, rules=(), no_rules=(), pasta=(), no_pasta=(), allow=None):
+    """What the Rust limbo's --internet or --allow must have done: the dry run's lines, or the filters given to nft and
+    the options given to pasta (net.log, one of each a sandbox), the record's network and allow list and wine.start's.
+    Returns the problems."""
+    def check(work, stdout):
+        if dry is not None:
+            return [f"the dry run does not say {d!r}" for d in dry if d not in stdout]
+        bad = []
+        log = open(os.path.join(work, "net.log")).read() if os.path.exists(os.path.join(work, "net.log")) else ""
+        nfts, pastas = log.count("nft -f -\n"), [line for line in log.splitlines() if line.startswith("pasta ")]
+        if nfts != runs or len(pastas) != runs:
+            bad.append(f"{nfts} filters and {len(pastas)} pastas for {runs} sandboxes: {log}")
+        bad += [f"the filter lacks {r!r}" for r in rules if r not in log]
+        bad += [f"the filter has {r!r}" for r in no_rules if r in log]
+        bad += [f"pasta lacks {p!r}: {pastas}" for p in pasta if not all(p in x for x in pastas)]
+        bad += [f"pasta has {p!r}: {pastas}" for p in no_pasta if any(p in x for x in pastas)]
+        run = sorted(os.listdir(os.path.join(work, "st", "wine-runs")))[-1]
+        rec = json.load(open(os.path.join(work, "st", "wine-runs", run, "run.json")))
+        got = rec["allowed"].get("network"), {a["entry"]: a["addresses"] for a in rec["allowed"].get("allow", [])} or None
+        if got != (network, allow):
+            bad.append(f"run.json allowed: {got} (want {(network, allow)})")
+        starts = [json.loads(line)["detail"] for line in open(os.path.join(work, "st", "events.jsonl")) if '"wine.start"' in line]
+        want = [(network, ",".join(allow) if allow else None)]
+        if [(d.get("network"), d.get("allow")) for d in starts] != want:
+            bad.append(f"wine.start: {starts} (want {want})")
+        return bad
+    return check
 
 
 def evidence_check(dry=None, none=False, added=(), removed=(), changed=(), keys_added=(), keys_removed=(), values=(), hives=None):
@@ -2034,6 +2105,17 @@ INTENDED = [
     ("in the program's environment (repeatable)\n  -headless\n",
      "in the program's environment (repeatable)\n  -evidence\n    \trecord what the program changed in its prefix (files added, removed, "
      "changed; registry keys and values) in the run's folder\n  -headless\n"),
+    # limbo wine --internet and --allow (LIM-13, 2026-12-02, docs/RUST_PORT.md): the flag list names them, and the network
+    # errors name the four modes (a profile's and the sandbox's; raw on the terminal, escaped in the event log)
+    ("(Windows programs with Wine, inside a sandbox)\n  -arch string\n",
+     "(Windows programs with Wine, inside a sandbox)\n  -allow value\n    \tHOST[:PORT],... a network of the sandbox's own through pasta that reaches only these (repeatable)\n  -arch string\n"),
+    ("    \tno display and no sound: console programs in the background\n  -network\n",
+     "    \tno display and no sound: console programs in the background\n  -internet\n    \ta network of the sandbox's own through pasta: the internet, not this computer's networks or its local services\n  -network\n"),
+    ('network must be "none" or "host" (finer network rules are not built yet)', 'network must be "none", "internet", "allow" or "host"'),
+    ('network must be "none" or "host"', 'network must be "none", "internet", "allow" or "host"'),
+    ('network must be \\"none\\" or \\"host\\" (finer network rules are not built yet)',
+     'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
+    ('network must be \\"none\\" or \\"host\\"', 'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
 ]
 
 
@@ -2131,7 +2213,7 @@ def run_one(binary, case, base, rust=False):
     res["files"] = snapshot(work, case.get("norm", []))
     if case.get("rs_check"):
         # the Rust limbo's evidence, checked above; Go never writes it
-        res["files"] = {k: v for k, v in res["files"].items() if not k.endswith("/evidence.json")}
+        res["files"] = {k: v for k, v in res["files"].items() if not k.endswith("/evidence.json") and k != "net.log"}
     return res
 
 

@@ -602,6 +602,8 @@ limbo wine [options] [--] PROGRAM [ARGS]
 | --- | --- | --- |
 | `--prefix NAME` | `default` | the prefix `~/.local/share/limbo/wine/NAME` and its profile `~/.config/limbo/wine/NAME.json` |
 | `--network` | off: no network at all | shares the host's network namespace (everything the host reaches; see below) |
+| `--internet` | off | a network of the sandbox's own through pasta: the internet, not this computer's networks or its local services (below) |
+| `--allow HOST[:PORT],...` | none | a network of the sandbox's own through pasta that reaches only these (repeatable; below) |
 | `--share DIR` | none | a folder (or one file) the program may read, at the same path inside (repeatable) |
 | `--share-rw DIR` | none | the same, writable |
 | `--no-gpu` | graphics card on | software rendering |
@@ -622,11 +624,13 @@ limbo wine [options] [--] PROGRAM [ARGS]
 refusal is logged. Its exit status is the Windows program's.
 
 **Profiles** (`~/.config/limbo/wine/NAME.json`, `examples/wine-profile.json`) hold a prefix's own settings, one file per
-app, as manifests do for guests: `network` (`none` or `host`), `gpu`, `audio`, `display`, `x11`, `share`, `share_rw`
+app, as manifests do for guests: `network` (`none`, `internet`, `allow` or `host`), `allow` (network `allow`'s list of
+`HOST[:PORT]`, required with it and refused without it), `gpu`, `audio`, `display`, `x11`, `share`, `share_rw`
 (absolute or `~/`), `env`, `windows`, `arch`, `trace`, `evidence`, and `program`/`args` (what `limbo wine --prefix NAME` runs when
 no program is given). Unknown fields are refused, so a typo cannot fall back to a default. The command line adds to a
 profile (shares, environment, the network) and can switch things off, but cannot switch back on what the profile
-switched off. The profile is outside every sandbox (no share may overlap its folder) and must be the person's own and
+switched off. Of `--network`, `--internet` and `--allow` one at most is given, and it sets the network mode; `--allow` on
+a profile whose network is `allow` adds to its list. The profile is outside every sandbox (no share may overlap its folder) and must be the person's own and
 not group- or world-writable: whoever can write it decides what the sandbox may reach, so a program can never rewrite
 the rules it runs under.
 
@@ -663,11 +667,11 @@ sandbox's `~/.cache`, so shader caches (NVIDIA's, Mesa's) and Wine's downloads p
 | Sound | the PulseAudio socket (PipeWire's pulse server); PipeWire's own socket only when there is no PulseAudio one (Wine's ALSA driver reaches it) | PipeWire's socket otherwise (it reaches the whole media graph: cameras, screen casts) |
 | Graphics card | `/dev/dri`, NVIDIA's `/dev/nvidia*` nodes, and the sysfs the drivers read: the card's own device folder and `/sys/dev/char` (EGL), `/sys/module/nvidia*` (NVIDIA's Vulkan driver checks its kernel module there); `/etc/vulkan`, `/etc/glvnd`, `/etc/egl`, `/etc/nvidia` when present. Implicit layers in `/usr` load: Kairos verified | the rest of `/sys` (other devices, network cards' addresses), `/dev/nvidia-caps`, layers installed in the home (`~/.local/share/vulkan`) |
 | Devices | `/dev/ntsync` (Wine 11's fast synchronization), the usual `/dev/null` and friends | input devices, USB, sound devices, disks |
-| Network | none: only a loopback of its own | with `--network`: the host's whole network namespace, the LAN, services on the host's loopback (Ollama, CUPS, ...) and the host's abstract unix sockets. Finer modes (internet only, an allowlist, through a user-mode network such as pasta with its own firewall) are phase 2 |
+| Network | none: only a loopback of its own; with `internet` or `allow`, a network of its own through pasta and Limbo's filter (below) | with `--network` (`host`): the host's whole network namespace, the LAN, services on the host's loopback (Ollama, CUPS, ...) and the host's abstract unix sockets; with `internet`: this computer's own networks, the LAN and other local ranges, its loopback services, IPv6; with `allow`: everything but the listed destinations |
 | Environment | `PATH=/usr/bin`, `HOME`, `USER`, locale, time zone, the display's and sound's variables Limbo sets, Wine's debugging/tuning variables (`WINEDEBUG`, `WINEDLLOVERRIDES`, `WINE_*`, ...), the graphics stack's (`DXVK_*`, `VKD3D_*`, `VK_*`, `__GL_*`, `__NV_*`, `MESA_*`, layer switches `ENABLE_*`/`DISABLE_*`, `KAIROS_*`, `MANGOHUD*`), and `--env` | everything else: tokens and keys in the environment, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `LD_PRELOAD`, a caller's `WINEPREFIX`, `WINEARCH`, `WINESERVER` |
 
 Isolation: new user (with `--disable-userns`: nothing inside can make namespaces of its own), PID, IPC, UTS and cgroup
-namespaces, and a network namespace unless `--network`; `--cap-drop ALL`; `--new-session` (the terminal is not the
+namespaces, and a network namespace unless `--network` (for `internet` and `allow` Limbo makes it, below); `--cap-drop ALL`; `--new-session` (the terminal is not the
 program's: no TIOCSTI typing into the person's shell); `--die-with-parent`. bwrap sets no_new_privs and mounts nosuid,
 so setuid programs in `/usr` gain nothing. Checked from inside the real sandbox: `CapEff: 0`, `NoNewPrivs: 1`, host name
 `limbo`, no `/etc/machine-id`, `/etc/hostname`, `/sys/class/net` or `/run/dbus`, the home holding only `.cache` and
@@ -706,6 +710,68 @@ Proof: `src/wine/wayland.rs`'s tests against a made-up compositor (the requests 
 a listening socket the compositor's copy accepts on, cleanup, no manager, an error answer, no socket), the bind's swap in
 `sandbox.rs`, and `a_real_compositor_hides_screen_capture_from_the_sandboxs_socket` (ignored by default; run it with
 `LIMBO_TEST_WAYLAND` naming a headless Yggdrasil compositor's socket). It passed on 2026-12-01.
+
+**Networks of the sandbox's own: `internet` and `allow`** (2026-12-02, LIM-13, `rust/limbo/src/wine/net.rs`). Between no
+network and the host's whole one, a sandbox may get a user-mode network of its own through pasta (passt), with a filter
+of Limbo's own inside it. `none` stays the default, `host` stays what it was, and neither needs pasta.
+
+| Mode | Reaches | Never |
+| --- | --- | --- |
+| `none` (default) | its own loopback | anything else |
+| `internet` (`--internet`, `"network": "internet"`) | public IPv4 addresses; names through the host's resolver (DNS only, port 53) | this computer's own networks (every IPv4 network of its interfaces when the sandbox starts, the LAN among them), private, carrier-grade NAT and mesh-VPN, link-local, loopback, multicast and reserved ranges, the host's loopback services, IPv6 |
+| `allow` (`--allow HOST[:PORT],...`, `"network": "allow"` and `"allow": [...]`) | only the listed addresses, each on its port (TCP and UDP) or, without one, on any | everything else, DNS included |
+| `host` (`--network`) | everything the host reaches | (no network namespace of its own) |
+
+How it is put together, and what is enforced where:
+
+- **The namespace is Limbo's.** The child that becomes bwrap first makes a user and a network namespace of its own and
+  waits. Limbo maps the person to root in that user namespace only, loads the filter into the network namespace
+  (`nft -f`, run inside both), attaches pasta, and only then lets the child become bwrap, which runs there without
+  `--unshare-net` and with `--uid`/`--gid`, so the program is the person again in a user namespace of its own below.
+  The program holds no capability in the namespace that owns the filter and the routes: it cannot change or remove them
+  (checked: `nft flush ruleset` from inside fails, and the filter holds). There is never a moment with a connection and no filter: the filter
+  is loaded before pasta gives the namespace its interface.
+- **pasta** gives the namespace one interface, `eth0`, 10.0.2.15/24 with gateway 10.0.2.2 (not this computer's addresses,
+  which the program never learns), IPv4 only, and makes the program's connections from its own sockets on the host. It
+  forwards no port in either direction (`-t`, `-u`, `-T`, `-U none`: pasta's default would let the namespace's loopback
+  reach every port the host's loopback listens on), maps neither the gateway nor any other address to the host
+  (`--no-map-gw`, `--map-guest-addr none`), and answers no DHCP, NDP or router advertisements. For `internet` it forwards
+  DNS sent to 10.0.2.3 to the host's first name server (`--dns-forward`); for `allow` it forwards none. pasta ends when
+  the sandbox does (Limbo ends it if not; its pid file is in the state folder while it runs).
+- **The filter** (nftables, output hook, policy drop) is what decides: the namespace's own loopback passes; for `internet`
+  then DNS to 10.0.2.3 on port 53, then a drop for each local or special range and each of this computer's own networks,
+  then the rest of IPv4; for `allow` only the listed addresses (and ports). IPv6 has no rule, so it is dropped.
+- **Names in an allowlist** are resolved once, when the run starts, by Limbo through the host's resolver (getaddrinfo),
+  IPv4 only. The sandbox gets no name server: its `/etc/hosts` names exactly those addresses, so what it can look up is
+  what it may reach, and an address that changes during the run is not followed. A name that resolves to anything but
+  public addresses (a local or special range, or one of this computer's networks) is refused: a local machine is given
+  by its address. An address given as such may be a local one (my explicit choice, as a share is), never a loopback,
+  link-local, multicast or broadcast address, `0.0.0.0/8` or the sandbox's own 10.0.2.0/24. Entries are `HOST[:PORT]`
+  (a name or an IPv4 address; no wildcards, ranges or IPv6), 64 at most, checked when the profile or command line is read.
+- **Fail closed.** Without pasta (`/usr/bin/pasta`) or nft (`/usr/bin/nft`) these runs are refused and logged
+  (`wine.refused`); a name that does not resolve, a filter that does not load or a pasta that does not start refuse the
+  run too. None of them ever falls back to another network.
+- The sandbox's `/etc/resolv.conf` and `/etc/hosts` are its own (for `internet`: the name server 10.0.2.3 and localhost);
+  of the host's network files it gets `host.conf`, `gai.conf`, `services` and `protocols`. The run's record says
+  `allowed.network` and, for `allow`, each entry with its addresses (`allowed.allow`); `wine.start` carries `network` and
+  `allow`; the dry run prints the filter and pasta's command line (names are not resolved in a dry run).
+
+Proof: `net.rs`'s tests (entries, resolution with a made-up resolver, the filter, pasta's options) and
+`run.rs`'s `a_user_mode_network_reaches_only_what_it_may`, which runs itself again in a throwaway user and network
+namespace standing in for this computer (its own loopback service, a network 192.0.2.0/24 with a service on its own
+address, and a router namespace holding a machine of that network and two stand-in public servers, 198.51.100.10 and
+.20), never this computer's network, and starts real bwrap through the same steps with real pasta and nft: `allow
+198.51.100.10:8080` reaches that server alone; `internet` reaches both public ones and not the network's machine, the
+computer's own address, the gateway or the loopback port. On 2026-12-02 real Wine (`cmd /c echo`, headless) also ran
+in both modes in such a namespace, a new prefix made in each.
+
+Limits: IPv4 only. This computer's networks are read when each sandbox starts: an address it gets later (a VPN connected
+during the run) is not in the filter. A network the host reaches through a route but has no address in is not one of its
+own networks: if it is a public range (some company VPNs) `internet` reaches it. The documentation ranges
+(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) are not blocked by themselves: no real network uses them, and one that
+does is among this computer's own networks. DNS in `internet` mode goes to the host's name server, wherever that is (a
+local resolver too, port 53 only). pasta itself is a program on the host with the person's rights; the filter is
+inside the namespace, before pasta sees a packet.
 
 **Known limits.** Without a security context (see above), a program may use every protocol the compositor offers all
 clients; on wlroots-style compositors that includes screen capture, a virtual keyboard and pointer and the clipboard
@@ -753,7 +819,7 @@ machine-readable record the events point to (`record`): id, prefix, how it was s
 calling program's name), the profile and its SHA-256, the program, its arguments and, when it names a host file, that
 file's path, size and SHA-256 (up to 512 MiB), start and end times, status (`running`, `exited`, `stopped`,
 `setup_failed`, `sandbox_failed`, `not_started`), exit status, the signal it was stopped on, the prefix's architecture and Windows
-version, and what it was allowed: network, graphics card, display, sound, shares, the environment names set explicitly;
+version, and what it was allowed: network (for `allow`, each entry with its addresses), graphics card, display, sound, shares, the environment names set explicitly;
 with `--evidence`, a summary of what the program changed in its prefix (below).
 
 `--trace` (or a profile's `"trace": true`) sets `WINEDEBUG` to a channel set for behaviour evidence and writes Wine's
@@ -813,7 +879,7 @@ Xwayland has none), a third-party Windows program, a game.
 
 ### Not in this backend
 
-DirectX through DXVK or VKD3D-Proton, Proton for non-Steam games, the Steam client in a sandbox, finer networks than none or the host's, game controllers, a seccomp filter,
+DirectX through DXVK or VKD3D-Proton, Proton for non-Steam games, the Steam client in a sandbox, IPv6 in the sandbox's own networks, game controllers, a seccomp filter,
 a second program joining a running prefix's sandbox, runner management, portals, and a route for Sarina's agents or
 Heimdall: none of these is built. Suspicious `.exe` files go to the sealed
 `limbo analyze` guest, never to this sandbox.

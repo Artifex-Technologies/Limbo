@@ -6,10 +6,11 @@
 //! The port follows the Go package file by file: this module is wine.go, options.go and shares.go; `profile`, `sandbox`,
 //! `xauth`, `trace`, `prefix`, `record`, `probe` and `run` the others; `paths` holds Go's path functions the package
 //! relies on (EvalSymlinks, Rel). Pinned by testdata/parity/wine.json (internal/wine/parity_test.go) and compared with the
-//! Go binary by rust/parity/cli-differential.py. `evidence` (the prefix before and after a run, LIM-13) and `wayland`
-//! (LIM-12) are new since the Go build.
+//! Go binary by rust/parity/cli-differential.py. `evidence` (the prefix before and after a run, LIM-13), `net` (the
+//! `internet` and `allow` networks through pasta, LIM-13) and `wayland` (LIM-12) are new since the Go build.
 
 pub mod evidence;
+pub mod net;
 pub mod paths;
 pub mod prefix;
 pub mod probe;
@@ -75,6 +76,18 @@ pub fn valid_arch(a: &str) -> Result<(), String> {
 
 pub const NET_NONE: &str = "none";
 pub const NET_HOST: &str = "host";
+/// LIM-13: a user-mode network of the sandbox's own through pasta (wine/net.rs): the internet, not this computer's own
+/// networks or loopback services; or only an allowlist's destinations.
+pub const NET_INTERNET: &str = "internet";
+pub const NET_ALLOW: &str = "allow";
+
+/// valid_network: one of the four modes.
+pub fn valid_network(n: &str) -> Result<(), String> {
+    if [NET_NONE, NET_HOST, NET_INTERNET, NET_ALLOW].contains(&n) {
+        return Ok(());
+    }
+    Err(format!("wine: network must be {}, {}, {} or {}", quote(NET_NONE), quote(NET_INTERNET), quote(NET_ALLOW), quote(NET_HOST)))
+}
 
 /// Where Limbo keeps each prefix and what must never be shared into a sandbox.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -153,6 +166,10 @@ pub struct Options {
     pub trace: bool,
     /// the prefix's files and registry before and after the run, into the run folder (LIM-13)
     pub evidence: bool,
+    /// network `allow`'s entries as given (`HOST[:PORT]`, LIM-13)
+    pub allow: Vec<String>,
+    /// those entries with their addresses: a name's resolved when the run starts (empty until then, and in a dry run)
+    pub resolved: Vec<net::Dest>,
 }
 
 /// The command line's settings, which go on top of a profile's.
@@ -171,21 +188,30 @@ pub struct Flags {
     pub arch: String,
     pub trace: bool,
     pub evidence: bool,
+    /// LIM-13: network `internet`
+    pub internet: bool,
+    /// LIM-13: network `allow` with these entries (each may hold several, comma-separated)
+    pub allow: Vec<String>,
 }
 
 /// maxShares bounds how many folders one run may be given.
 pub const MAX_SHARES: usize = 32;
 
 /// Merge: the defaults, then the profile, then the command line (which may narrow what the profile allows, never widen
-/// the display, sound or graphics card back on). Shares are resolved here and checked when the run starts.
+/// the display, sound or graphics card back on). Shares are resolved here and checked when the run starts. A network
+/// option of the command line sets the mode (one at most); `--allow` on a profile's `allow` adds to its list.
 pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str) -> Result<Options, String> {
     let mut o =
         Options { prefix: prefix.into(), network: NET_NONE.into(), gpu: true, audio: true, display: true, x11: true, ..Options::default() };
     let (mut ro, mut rw): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    if [f.network, f.internet, !f.allow.is_empty()].iter().filter(|b| **b).count() > 1 {
+        return Err("wine: --network, --internet and --allow each choose the network; give one of them".into());
+    }
     if let Some(p) = p {
         if !p.network.is_empty() {
             o.network = p.network.clone();
         }
+        o.allow = p.allow.clone().unwrap_or_default();
         let on = |b: Option<bool>| b.unwrap_or(true);
         (o.gpu, o.audio, o.display, o.x11) = (on(p.gpu), on(p.audio), on(p.display), on(p.x11));
         for (k, v) in p.env.iter().flatten() {
@@ -205,8 +231,23 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
             }
         }
     }
-    if f.network {
-        o.network = NET_HOST.into();
+    if f.network || f.internet {
+        o.network = if f.network { NET_HOST } else { NET_INTERNET }.into();
+        o.allow.clear();
+    }
+    if !f.allow.is_empty() {
+        if o.network != NET_ALLOW {
+            o.allow.clear();
+        }
+        o.network = NET_ALLOW.into();
+        o.allow.extend(f.allow.iter().cloned());
+    }
+    if o.network == NET_ALLOW {
+        let entries = net::parse_list(&o.allow)?;
+        if entries.is_empty() {
+            return Err("wine: network allow needs at least one HOST[:PORT] (for no network at all, none)".into());
+        }
+        o.allow = entries.into_iter().map(|e| e.given).collect();
     }
     if f.no_gpu {
         o.gpu = false;

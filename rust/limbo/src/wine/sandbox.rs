@@ -2,7 +2,7 @@
 //! string. Mount order matters to bwrap: system, devices, /tmp, /etc, the private home, the prefix's cache and the
 //! prefix, then the shares, parents before children.
 
-use super::{valid_name, Dirs, Options, BWRAP_PATH, NET_HOST, NET_NONE, SH_PATH};
+use super::{net, valid_name, valid_network, Dirs, Options, BWRAP_PATH, NET_HOST, NET_NONE, SH_PATH};
 use crate::gotext::quote;
 use crate::sys;
 use std::collections::BTreeMap;
@@ -46,6 +46,9 @@ pub struct Sandbox {
     pub audio: String,
     pub gpu: bool,
     pub chdir: String,
+    /// LIM-13: the sandbox runs in a user and network namespace Limbo makes for it, with pasta and its filter
+    /// (wine/net.rs): never in the host's network, which is what bwrap without --unshare-net would mean
+    pub user_net: bool,
 }
 
 /// Content bwrap copies into the sandbox read-only (--ro-bind-data).
@@ -66,6 +69,8 @@ pub const ETC_BASE: [&str; 8] = ["ld.so.cache", "ld.so.conf", "ld.so.conf.d", "f
 pub const ETC_AUDIO: [&str; 3] = ["pulse", "alsa", "asound.conf"];
 pub const ETC_GPU: [&str; 6] = ["vulkan", "glvnd", "egl", "nvidia", "drirc", "drirc.d"];
 pub const ETC_NET: [&str; 6] = ["resolv.conf", "hosts", "host.conf", "gai.conf", "services", "protocols"];
+/// The host's network files a user-mode network's sandbox gets (its resolv.conf and hosts are its own).
+pub const ETC_NET_OWN: [&str; 4] = ["host.conf", "gai.conf", "services", "protocols"];
 
 /// etcAll: every /etc name Probe looks for.
 pub fn etc_all() -> Vec<&'static str> {
@@ -158,9 +163,8 @@ impl Sandbox {
 
 pub fn build(o: &Options, h: &Host, d: &Dirs) -> Result<Sandbox, String> {
     valid_name(&o.prefix)?;
-    if o.network != NET_NONE && o.network != NET_HOST {
-        return Err(format!("wine: network must be {} or {}", quote(NET_NONE), quote(NET_HOST)));
-    }
+    valid_network(&o.network)?;
+    let user_net = net::user_mode(&o.network);
     if !h.home.starts_with('/') || h.home == "/" || h.user.is_empty() {
         return Err(format!("wine: no usable home folder or user name (home {}, user {})", quote(&h.home), quote(&h.user)));
     }
@@ -183,8 +187,13 @@ pub fn build(o: &Options, h: &Host, d: &Dirs) -> Result<Sandbox, String> {
     };
 
     a(&mut s, &["--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]);
-    if o.network != NET_HOST {
+    if o.network == NET_NONE {
         a(&mut s, &["--unshare-net"]);
+    }
+    if user_net {
+        // bwrap starts as root of Limbo's own user namespace (wine/net.rs); the program is the person again
+        a(&mut s, &["--uid", &h.uid.to_string(), "--gid", &h.gid.to_string()]);
+        s.user_net = true;
     }
     a(&mut s, &["--die-with-parent", "--new-session", "--cap-drop", "ALL", "--hostname", "limbo"]);
 
@@ -231,6 +240,9 @@ pub fn build(o: &Options, h: &Host, d: &Dirs) -> Result<Sandbox, String> {
     if o.network == NET_HOST {
         etc(&mut s, &ETC_NET);
     }
+    if user_net {
+        etc(&mut s, &ETC_NET_OWN);
+    }
     let passwd = format!(
         "root:x:0:0::/root:/usr/bin/nologin\n{}:x:{}:{}::{}:/usr/bin/sh\nnobody:x:65534:65534::/:/usr/bin/nologin\n",
         h.user, h.uid, h.gid, h.home
@@ -273,6 +285,12 @@ pub fn build(o: &Options, h: &Host, d: &Dirs) -> Result<Sandbox, String> {
             a(&mut s, &["--ro-bind", &h.pipewire, &format!("{run}/pipewire-0")]);
             s.audio = "pipewire".into();
         }
+    }
+
+    if user_net {
+        // after the display's and sound's data files, so theirs keep the descriptors they have in the other modes
+        data(&mut s, "/etc/resolv.conf", net::resolv_conf(&o.network).into_bytes());
+        data(&mut s, "/etc/hosts", net::hosts(&o.resolved).into_bytes());
     }
 
     let prefix = d.prefix(&o.prefix);
@@ -342,6 +360,32 @@ fn depth(p: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LIM-13: `internet` and `allow` never share the host's network: no --unshare-net only because Limbo's own namespace
+    /// is around bwrap (user_net), the person's ids again inside, the sandbox's own resolv.conf and hosts as its last data
+    /// files; `none` and `host` are as they were.
+    #[test]
+    fn a_user_mode_network_is_never_the_hosts() {
+        let etc = ["resolv.conf", "hosts", "services"].iter().map(|k| (k.to_string(), true)).collect();
+        let h = Host { uid: 1000, gid: 1000, user: "ada".into(), group: "ada".into(), home: "/home/ada".into(), etc, ..Host::default() };
+        let d = Dirs { root: "/home/ada/.local/share/limbo/wine".into(), cache: "/home/ada/.cache/limbo/wine".into(), ..Dirs::default() };
+        let o = |n: &str| Options { prefix: "default".into(), network: n.into(), ..Options::default() };
+        for n in ["internet", "allow"] {
+            let s = build(&o(n), &h, &d).unwrap();
+            let j = s.args.join(" ");
+            assert!(s.user_net && !s.args.iter().any(|a| a == "--unshare-net"), "{n}: {j}");
+            assert!(j.contains("--uid 1000 --gid 1000") && j.contains("--ro-bind /etc/services /etc/services"), "{n}: {j}");
+            assert!(!j.contains("--ro-bind /etc/resolv.conf") && !j.contains("--ro-bind /etc/hosts"), "{n}: {j}");
+            let dests: Vec<&str> = s.data.iter().map(|x| x.dest.as_str()).collect();
+            assert_eq!(dests, ["/etc/passwd", "/etc/group", "/etc/resolv.conf", "/etc/hosts"]);
+        }
+        let none = build(&o("none"), &h, &d).unwrap();
+        assert!(!none.user_net && none.args.iter().any(|a| a == "--unshare-net") && !none.args.iter().any(|a| a == "--uid"));
+        let host = build(&o("host"), &h, &d).unwrap();
+        assert!(!host.user_net && !host.args.iter().any(|a| a == "--unshare-net" || a == "--uid"));
+        assert!(host.args.join(" ").contains("--ro-bind /etc/resolv.conf /etc/resolv.conf"));
+        assert!(build(&o("lan"), &h, &d).is_err());
+    }
 
     /// LIM-12: the compositor's socket is swapped for the run's security-context one in the bind, nowhere else, and the
     /// record says so; a sandbox without Wayland is left alone.

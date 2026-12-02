@@ -1,9 +1,8 @@
 //! A prefix's own settings (Go: internal/wine/profile.go): ~/.config/limbo/wine/NAME.json, written by the person, read
 //! strictly (unknown fields refused), only when it is theirs and nobody else may write it.
 
-use super::{sandbox, valid_arch, valid_windows, MAX_SHARES, NET_HOST, NET_NONE};
+use super::{net, sandbox, valid_arch, valid_network, valid_windows, MAX_SHARES, NET_ALLOW};
 use crate::gojson::{self, Value};
-use crate::gotext::quote;
 use crate::sys;
 use sha2::Digest;
 use std::collections::BTreeMap;
@@ -26,6 +25,8 @@ pub struct Profile {
     pub trace: bool,
     /// LIM-13 (Go's profiles never had it: Go refuses the field as unknown)
     pub evidence: bool,
+    /// LIM-13: network `allow`'s destinations, `HOST[:PORT]` (Go's profiles never had it either)
+    pub allow: Option<Vec<String>>,
     pub program: String,
     pub args: Option<Vec<String>>,
 }
@@ -43,6 +44,7 @@ crate::go_struct!(Profile as "wine.Profile" {
     arch: "arch" => "string",
     trace: "trace" => "bool",
     evidence: "evidence" => "bool",
+    allow: "allow" => "[]string",
     program: "program" => "string",
     args: "args" => "[]string",
 });
@@ -104,13 +106,17 @@ pub fn parse_profile(b: &[u8]) -> Result<Profile, String> {
     if more {
         return Err("wine profile: more than one JSON value".into());
     }
-    if !p.network.is_empty() && p.network != NET_NONE && p.network != NET_HOST {
-        return Err(format!(
-            "wine profile: network must be {} or {} (finer network rules are not built yet)",
-            quote(NET_NONE),
-            quote(NET_HOST)
-        ));
+    if !p.network.is_empty() {
+        valid_network(&p.network).map_err(|e| format!("wine profile: {}", e.trim_start_matches("wine: ")))?;
     }
+    let allow = p.allow.as_deref().unwrap_or_default();
+    if p.network == NET_ALLOW && allow.is_empty() {
+        return Err("wine profile: network \"allow\" needs an \"allow\" list (HOST[:PORT] entries)".into());
+    }
+    if p.network != NET_ALLOW && p.allow.is_some() {
+        return Err("wine profile: \"allow\" is the list of network \"allow\"; set \"network\": \"allow\" with it".into());
+    }
+    net::parse_list(allow).map_err(|e| format!("wine profile: {}", e.trim_start_matches("wine: ")))?;
     if !p.windows.is_empty() {
         valid_windows(&p.windows)?;
     }

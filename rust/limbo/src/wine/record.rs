@@ -50,6 +50,8 @@ pub struct Allowed {
     pub audio: String,
     pub shares: Vec<RecordShare>,
     pub env: Vec<String>,
+    /// network `allow`'s entries with the addresses they were resolved to (LIM-13; absent otherwise)
+    pub allow: Vec<super::net::Dest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,6 +94,7 @@ pub fn allowed(o: &Options, s: &Sandbox) -> Allowed {
         audio: if s.audio.is_empty() { "none".into() } else { s.audio.clone() },
         shares: vec![],
         env: o.env.keys().cloned().collect(),
+        allow: o.resolved.clone(),
     };
     for sh in &o.shares {
         a.shares.push(RecordShare {
@@ -112,8 +115,19 @@ impl Record {
             .iter()
             .map(|sh| Obj::new().str("path", &sh.path).str_omit("source", &sh.source).bool("writable", sh.writable).end())
             .collect();
-        let allowed = Obj::new()
-            .str("network", &a.network)
+        let allow: Vec<String> = a
+            .allow
+            .iter()
+            .map(|d| {
+                let addrs: Vec<String> = d.addrs.iter().map(|x| x.to_string()).collect();
+                Obj::new().str("entry", &d.given).strs("addresses", &addrs).end()
+            })
+            .collect();
+        let mut allowed = Obj::new().str("network", &a.network);
+        if !allow.is_empty() {
+            allowed = allowed.raw("allow", &gojson::list(&allow));
+        }
+        let allowed = allowed
             .bool("gpu", a.gpu)
             .strs("display", &a.display)
             .str("audio", &a.audio)

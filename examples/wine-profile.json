@@ -1,5 +1,6 @@
 {
-  "network": "none",
+  "network": "allow",
+  "allow": ["updates.example.com:443", "198.51.100.7"],
   "gpu": true,
   "audio": true,
   "display": true,

@@ -122,6 +122,12 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         "the prefix ~/.local/share/limbo/wine/NAME, with its profile ~/.config/limbo/wine/NAME.json (default \"default\")",
     );
     fs.bool("network", false, "share the host's network (default: no network at all)");
+    fs.bool(
+        "internet",
+        false,
+        "a network of the sandbox's own through pasta: the internet, not this computer's networks or its local services",
+    );
+    fs.list("allow", "HOST[:PORT],... a network of the sandbox's own through pasta that reaches only these (repeatable)");
     fs.list("share", "a folder (or file) the program may read, at the same path inside (repeatable)");
     fs.list("share-rw", "a folder (or file) the program may read and write (repeatable)");
     fs.list("env", "NAME=VALUE in the program's environment (repeatable)");
@@ -163,6 +169,8 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         arch: fs.str("arch"),
         trace: fs.is_true("trace"),
         evidence: fs.is_true("evidence"),
+        internet: fs.is_true("internet"),
+        allow: fs.strs("allow"),
     };
     let (dry, shim, state) = (fs.is_true("dry-run"), fs.is_true("shim"), fs.str("state-dir"));
 

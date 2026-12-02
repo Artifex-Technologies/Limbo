@@ -7,12 +7,13 @@
 //! one, or the stop grace without an end, kills the process group.
 
 use super::evidence;
+use super::net;
 use super::prefix::{self, PrefixRecord};
 use super::record::{self, allowed, clean, Record, Trace};
 use super::sandbox::{self, Sandbox};
 use super::trace::{split_trace, TRACE_CHANNELS, TRACE_LIMIT};
-use super::{check_share, guest, paths, valid_arch, valid_name, valid_windows, visible, within};
-use super::{Dirs, Options, ARCH_WIN32, ARCH_WIN64, BWRAP_PATH, DEFAULT_WINDOWS, MAX_SHARES, NET_HOST, NET_NONE};
+use super::{check_share, guest, paths, valid_arch, valid_name, valid_network, valid_windows, visible, within};
+use super::{Dirs, Options, ARCH_WIN32, ARCH_WIN64, BWRAP_PATH, DEFAULT_WINDOWS, MAX_SHARES, NET_ALLOW};
 use super::{WINESERVER_PATH, WINE_PATH};
 use crate::events::Emitter;
 use crate::gotext::quote;
@@ -172,6 +173,12 @@ impl Run<'_> {
         if let Err(e) = self.check() {
             return refuse(self, e);
         }
+        // LIM-13: a user-mode network needs pasta and nft, and an allowlist's names their addresses, before anything runs
+        if net::user_mode(&self.options.network) {
+            if let Err(e) = self.prepare_net() {
+                return refuse(self, e);
+            }
+        }
         if let Err(e) = prefix::ensure_dir(&self.dirs.root) {
             return refuse(self, e);
         }
@@ -261,6 +268,9 @@ impl Run<'_> {
         if self.options.evidence {
             start_detail.insert("evidence".into(), "on".into());
         }
+        if self.options.network == NET_ALLOW {
+            start_detail.insert("allow".into(), self.options.allow.join(","));
+        }
         if let Err(e) = rec.save(&dir) {
             return (1, Some(format!("wine: the run record could not be written, so nothing was run: {e}")));
         }
@@ -329,8 +339,9 @@ impl Run<'_> {
         if !o.arch.is_empty() {
             valid_arch(&o.arch)?;
         }
-        if o.network != NET_NONE && o.network != NET_HOST {
-            return Err(format!("wine: network must be {} or {}", quote(NET_NONE), quote(NET_HOST)));
+        valid_network(&o.network)?;
+        if o.network == NET_ALLOW && net::parse_list(&o.allow)?.is_empty() {
+            return Err("wine: network allow needs at least one HOST[:PORT] (for no network at all, none)".into());
         }
         if o.shares.len() > MAX_SHARES {
             return Err(format!("wine: more than {MAX_SHARES} shares"));
@@ -354,6 +365,18 @@ impl Run<'_> {
                     sys::join(&[&self.dirs.prefix(&o.prefix), "drive_c"])
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// prepare_net: pasta and nft are there (never another network instead), and an allowlist's names have their
+    /// addresses, resolved now through the host's resolver and checked against this computer's own networks.
+    fn prepare_net(&mut self) -> Result<(), String> {
+        let n = &self.options.network;
+        net_tools(n, net::PASTA_PATH, net::NFT_PATH)?;
+        if *n == NET_ALLOW {
+            let entries = net::parse_list(&self.options.allow)?;
+            self.options.resolved = net::resolve(&entries, &net::host_networks()?, Some(&net::lookup))?;
         }
         Ok(())
     }
@@ -570,12 +593,23 @@ impl Run<'_> {
         };
 
         let signals = Signals::block();
-        let child = spawn(&argv, env, [in_fd, out_fd, stderr_fd], extra);
+        // LIM-13: a user-mode network: the child makes its namespaces and waits until their network is set up
+        let mut pasta_pid_file = String::new();
+        let (network, dests, state) = (&self.options.network, &self.options.resolved, &self.dirs.state);
+        let mut open_net = |pid: i32| -> Result<(), String> {
+            pasta_pid_file = sys::join(&[state, &format!(".pasta-{pid}.pid")]);
+            net::open(pid, network, dests, &pasta_pid_file)
+        };
+        let gate: Option<&mut dyn FnMut(i32) -> Result<(), String>> = if s.user_net { Some(&mut open_net) } else { None };
+        let child = spawn(&argv, env, [in_fd, out_fd, stderr_fd], extra, gate);
         let pid = match child {
             Ok(pid) => pid,
             Err(e) => {
                 drop(signals);
-                res.err = Some(format!("wine: starting bwrap: {e}"));
+                if !pasta_pid_file.is_empty() {
+                    net::stop_pasta(&pasta_pid_file);
+                }
+                res.err = Some(if e.starts_with("wine: ") { e } else { format!("wine: starting bwrap: {e}") });
                 return res;
             }
         };
@@ -636,6 +670,9 @@ impl Run<'_> {
         }
         let status = waiter.join().unwrap_or(0);
         drop(signals);
+        if !pasta_pid_file.is_empty() {
+            net::stop_pasta(&pasta_pid_file);
+        }
         if let Some(t) = tracer {
             if let Ok((bytes, truncated)) = t.join() {
                 if let Some(t) = tr {
@@ -692,6 +729,25 @@ impl Run<'_> {
             or_none(&s.display.join(",")),
             or_none(&s.audio)
         ));
+        if net::user_mode(&o.network) {
+            out.push_str(&format!(
+                "# network {}: a network of the sandbox's own through pasta (IPv4 only), started before the program; its filter:\n",
+                o.network
+            ));
+            let entries = net::parse_list(&o.allow)?;
+            let dests = net::resolve(&entries, &[], None)?;
+            let mut rules = net::ruleset(&o.network, &dests, &[]);
+            if o.network != NET_ALLOW {
+                rules = rules.replace(
+                    "\t\tmeta nfproto ipv4 accept",
+                    "\t\t# and each of this computer's own networks, read when the run starts: drop\n\t\tmeta nfproto ipv4 accept",
+                );
+            }
+            for line in rules.lines() {
+                out.push_str(&format!("#   {}\n", line.replace('\t', "  ")));
+            }
+            out.push_str(&format!("# pasta: {} {}\n", net::PASTA_PATH, net::pasta_args(&o.network, "PID", "PIDFILE").join(" ")));
+        }
         if o.trace {
             out.push_str(&format!("# traced: WINEDEBUG={TRACE_CHANNELS}, into the run folder (at most {} MiB)\n", TRACE_LIMIT >> 20));
         }
@@ -748,6 +804,21 @@ impl Run<'_> {
         let _ = w.write_all(&bytes);
         Ok(())
     }
+}
+
+/// net_tools: a user-mode network's programs are there; without them the run is refused, never given another network.
+fn net_tools(network: &str, pasta: &str, nft: &str) -> Result<(), String> {
+    if !executable(pasta) {
+        return Err(format!(
+            "wine: network {network} runs through pasta, which is not installed ({pasta}): sudo pacman -S passt; the sandbox never falls back to another network"
+        ));
+    }
+    if !executable(nft) {
+        return Err(format!(
+            "wine: network {network} needs nft for the sandbox's filter, which is not installed ({nft}): sudo pacman -S nftables"
+        ));
+    }
+    Ok(())
 }
 
 /// quote: a word for the dry run's command lines, single-quoted unless it is plain.
@@ -829,7 +900,17 @@ fn wait_pid(pid: i32) -> i32 {
 /// os.StartProcess as Go does it for bwrap: fork, then in the child its own process group, the standard descriptors
 /// and the extra ones from 3, every signal's default action, an empty signal mask, and execve (an exec failure comes
 /// back through a pipe as Go's "fork/exec PATH: ..." text).
-fn spawn(argv: &[String], env: &[String], stdio: [OwnedFd; 3], extra: Vec<OwnedFd>) -> Result<i32, String> {
+///
+/// With a gate (LIM-13), the child first makes a user and a network namespace of its own, says so on a pipe and waits for
+/// a byte on another before execve: the gate (the parent) sets that namespace's network up in between. A gate that fails
+/// kills the child; the child never runs bwrap without the byte.
+fn spawn(
+    argv: &[String],
+    env: &[String],
+    stdio: [OwnedFd; 3],
+    extra: Vec<OwnedFd>,
+    gate: Option<&mut dyn FnMut(i32) -> Result<(), String>>,
+) -> Result<i32, String> {
     let path = argv[0].clone();
     let fail = |e: std::io::Error| format!("fork/exec {path}: {}", sys::go_err(&e));
     let cstr = |s: &str| CString::new(s).map_err(|_| fail(std::io::Error::from_raw_os_error(libc::EINVAL)));
@@ -858,6 +939,17 @@ fn spawn(argv: &[String], env: &[String], stdio: [OwnedFd; 3], extra: Vec<OwnedF
     drop(err_low);
     let pairs: Vec<(RawFd, RawFd)> = sources.iter().map(|(fd, t)| (fd.as_raw_fd(), *t)).collect();
     let err_fd = err_w.as_raw_fd();
+    // the gate's pipes, close-on-exec and above every target: ready (child to parent), go (parent to child)
+    let gated = gate.is_some();
+    let (ready_r, ready_w, go_r, go_w) = if gated {
+        let (rr, rw) = pipe2().map_err(fail)?;
+        let (gr, gw) = pipe2().map_err(fail)?;
+        (Some(high(&rr)?), Some(high(&rw)?), Some(high(&gr)?), Some(high(&gw)?))
+    } else {
+        (None, None, None, None)
+    };
+    let raw = |f: &Option<OwnedFd>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
+    let (ready_fd, go_fd, parent_fds) = (raw(&ready_w), raw(&go_r), [raw(&ready_r), raw(&go_w)]);
 
     // SAFETY: fork in a process whose other threads (if any) hold no locks the child needs: the child only makes
     // async-signal-safe calls (setpgid, dup2, sigaction, sigprocmask, execve, write, _exit) on memory prepared above.
@@ -892,12 +984,51 @@ fn spawn(argv: &[String], env: &[String], stdio: [OwnedFd; 3], extra: Vec<OwnedF
             let mut empty: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut empty);
             libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+            if gated {
+                // the parent's ends: without them a parent gone makes the read below end
+                for fd in parent_fds {
+                    libc::close(fd);
+                }
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) < 0 {
+                    die(err_fd);
+                }
+                let mut b: [u8; 1] = *b"r";
+                if libc::write(ready_fd, b.as_ptr().cast(), 1) != 1 || libc::read(go_fd, b.as_mut_ptr().cast(), 1) != 1 || b[0] != b'g' {
+                    *libc::__errno_location() = libc::ECANCELED;
+                    die(err_fd);
+                }
+            }
             libc::execve(c_path.as_ptr(), p_argv.as_ptr(), p_env.as_ptr());
             die(err_fd);
         }
     }
     drop(sources);
     drop(err_w);
+    drop(ready_w);
+    drop(go_r);
+    if let (Some(gate), Some(ready_r), Some(go_w)) = (gate, ready_r, go_w) {
+        // the child's namespaces exist once it says so (an end without the byte: it failed, and says why below)
+        let mut b = [0u8; 1];
+        let ready = loop {
+            match rustix::io::read(&ready_r, &mut b) {
+                Err(rustix::io::Errno::INTR) => {}
+                r => break matches!(r, Ok(1)),
+            }
+        };
+        if ready {
+            if let Err(e) = gate(pid) {
+                kill_group(pid);
+                let _ = wait_pid(pid);
+                return Err(e);
+            }
+            if rustix::io::write(&go_w, b"g") != Ok(1) {
+                kill_group(pid);
+                let _ = wait_pid(pid);
+                return Err(fail(std::io::Error::from_raw_os_error(libc::EPIPE)));
+            }
+        }
+        drop(go_w);
+    }
     let mut b = [0u8; 4];
     let mut got = 0;
     while got < 4 {
@@ -993,5 +1124,206 @@ impl Drop for Signals {
         unsafe {
             libc::pthread_sigmask(libc::SIG_UNBLOCK, &self.set, std::ptr::null_mut());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn a_user_mode_network_needs_its_programs() {
+        let e = net_tools("internet", "/nonexistent/pasta", "/usr/bin/sh").unwrap_err();
+        assert!(e.contains("pasta, which is not installed (/nonexistent/pasta)") && e.contains("never falls back"), "{e}");
+        let e = net_tools("allow", "/usr/bin/sh", "/nonexistent/nft").unwrap_err();
+        assert!(e.contains("nft") && e.contains("/nonexistent/nft"), "{e}");
+        assert!(net_tools("allow", "/usr/bin/sh", "/usr/bin/sh").is_ok());
+    }
+
+    const INNER: &str = "LIMBO_TEST_NETNS_INNER";
+    const NAME: &str = "wine::run::tests::a_user_mode_network_reaches_only_what_it_may";
+
+    fn sh(cmd: &str) -> Result<(), String> {
+        let out = std::process::Command::new("/usr/bin/sh").args(["-c", cmd]).env_clear().env("PATH", "/usr/bin").output();
+        match out {
+            Ok(o) if o.status.success() => Ok(()),
+            Ok(o) => Err(format!("{cmd}: {}", String::from_utf8_lossy(&o.stderr).trim())),
+            Err(e) => Err(format!("{cmd}: {e}")),
+        }
+    }
+
+    /// A stand-in server: answers "hello" to every connection, in the network namespace `netns` (a /proc path) or this one.
+    fn serve(addr: &str, netns: Option<String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let addr = addr.to_string();
+        std::thread::spawn(move || {
+            if let Some(p) = netns {
+                let f = std::fs::File::open(p).unwrap();
+                // SAFETY: setns of this thread alone into a network namespace of this test's own user namespace
+                assert_eq!(unsafe { libc::setns(f.as_raw_fd(), libc::CLONE_NEWNET) }, 0);
+            }
+            let l = TcpListener::bind(&addr).unwrap();
+            tx.send(()).unwrap();
+            for mut c in l.incoming().flatten() {
+                let _ = c.write_all(b"hello\n");
+            }
+        });
+        rx.recv().unwrap();
+    }
+
+    /// LIM-13's proof that the user-mode networks hold, with real pasta, nft and bwrap but never this computer's network:
+    /// the test runs itself again in a throwaway user and network namespace (`unshare -rn`) that stands in for the
+    /// computer: its own loopback with a service on it, one network of its own (192.0.2.1/24, a service on every address)
+    /// whose router (192.0.2.2, in another namespace, with a service too) leads to two stand-in public servers
+    /// (198.51.100.10 and .20). A sandbox started the way `limbo wine` starts one probes each; its exit status has a bit
+    /// for each server it reached and got the greeting from. Skipped where a tool, user namespaces or veth are missing.
+    #[test]
+    fn a_user_mode_network_reaches_only_what_it_may() {
+        if std::env::var_os(INNER).is_some() {
+            return inner();
+        }
+        for t in [
+            "/usr/bin/unshare",
+            "/usr/bin/nsenter",
+            "/usr/bin/ip",
+            net::PASTA_PATH,
+            net::NFT_PATH,
+            BWRAP_PATH,
+            "/usr/bin/bash",
+            "/usr/bin/timeout",
+        ] {
+            if !executable(t) {
+                eprintln!("skipped: {t} is missing");
+                return;
+            }
+        }
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new("/usr/bin/unshare")
+            .args(["-rn", "--"])
+            .arg(&exe)
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env(INNER, "1")
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if text.starts_with("unshare:") || text.contains("SKIPPED:") {
+            eprintln!("skipped: {text}");
+            return;
+        }
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    fn inner() {
+        if let Err(e) = sh("ip link set lo up && ip link add lim-host type veth peer name lim-peer") {
+            println!("SKIPPED: no veth here ({e})");
+            return;
+        }
+        let mut router = std::process::Command::new("/usr/bin/unshare").args(["-n", "/usr/bin/sleep", "120"]).spawn().unwrap();
+        let rpid = router.id();
+        let own = std::fs::read_link("/proc/self/ns/net").unwrap();
+        while std::fs::read_link(format!("/proc/{rpid}/ns/net")).map_or(true, |l| l == own) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        sh(&format!(
+            "ip link set lim-peer netns {rpid} && ip addr add 192.0.2.1/24 dev lim-host && ip link set lim-host up && \
+             nsenter -t {rpid} -n sh -c 'ip link set lo up && ip addr add 192.0.2.2/24 dev lim-peer && ip link set lim-peer up && \
+             ip addr add 198.51.100.10/32 dev lo && ip addr add 198.51.100.20/32 dev lo' && ip route add default via 192.0.2.2"
+        ))
+        .unwrap();
+        let router_ns = format!("/proc/{rpid}/ns/net");
+        for a in ["198.51.100.10:8080", "198.51.100.20:8080", "192.0.2.2:8080"] {
+            serve(a, Some(router_ns.clone()));
+        }
+        serve("127.0.0.1:8081", None);
+        serve("0.0.0.0:8082", None);
+        // every server answers from the stand-in computer itself: what a sandbox misses, its network kept from it
+        for a in ["198.51.100.10:8080", "198.51.100.20:8080", "192.0.2.2:8080", "192.0.2.1:8082", "127.0.0.1:8081"] {
+            let mut line = String::new();
+            let mut c = std::io::BufReader::new(std::net::TcpStream::connect(a).unwrap());
+            std::io::BufRead::read_line(&mut c, &mut line).unwrap();
+            assert_eq!(line, "hello\n", "{a}");
+        }
+
+        let state = std::env::temp_dir().join(format!("limbo-netns-{}", sys::rand_hex(4)));
+        std::fs::create_dir_all(&state).unwrap();
+        // bit 0: the allowed public server; 1: another public one; 2: a machine on the computer's network (its router);
+        // 3: the computer's own address; 4: the sandbox's gateway (pasta would map it to the computer's loopback); 5: the
+        // loopback port the computer listens on (pasta's -T would forward it)
+        // bit 6: the program flushed the filter (it must hold no capability over it)
+        let probe =
+            "s=0; if /usr/bin/nft flush ruleset 2>/dev/null; then s=64; fi; i=0; for t in 198.51.100.10/8080 198.51.100.20/8080 192.0.2.2/8080 192.0.2.1/8082 10.0.2.2/8082 127.0.0.1/8081; do \
+                     if /usr/bin/timeout 3 /usr/bin/bash -c 'exec 3<>/dev/tcp/'$t' && read -r l <&3 && [ \"$l\" = hello ]' 2>/dev/null; \
+                     then s=$((s | (1 << i))); fi; i=$((i + 1)); done; exit $s";
+        let script = "printf x >&4; exec 4>&- 3<&-; exec /usr/bin/bash -c \"$1\"";
+        let mut args: Vec<String> = [
+            "--unshare-user",
+            "--disable-userns",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--uid",
+            "1000",
+            "--gid",
+            "1000",
+            "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        if std::path::Path::new("/etc/ld.so.cache").exists() {
+            args.extend(["--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"].map(String::from));
+        }
+        let sb = Sandbox { args, user_net: true, ..Sandbox::default() };
+        let log_err = |e: &std::io::Error| e.to_string();
+        let allowed = net::resolve(&net::parse_list(&["198.51.100.10:8080"]).unwrap(), &[], None).unwrap();
+        for (network, dests, want) in [("allow", allowed, 0b000001), ("internet", vec![], 0b000011)] {
+            let r = Run {
+                options: Options { network: network.into(), resolved: dests, ..Options::default() },
+                host: sandbox::Host::default(),
+                dirs: Dirs { state: state.to_string_lossy().into_owned(), ..Dirs::default() },
+                program: String::new(),
+                args: vec![],
+                cwd: "/".into(),
+                via: "cli".into(),
+                parent: vec![],
+                profile: String::new(),
+                profile_sha: String::new(),
+                log: None,
+                stop_grace: Duration::from_secs(5),
+                log_err: &log_err,
+            };
+            let res = r.exec(&sb, script, &[probe.to_string()], &["PATH=/usr/bin".into()], Stdio::Null, Stdio::Fd(2), None);
+            assert!(res.err.is_none() && res.started, "{network}: {:?} (started {})", res.err, res.started);
+            assert_eq!(res.code, want, "{network}: reached {:06b}, may reach {want:06b}", res.code);
+            let left: Vec<_> = std::fs::read_dir(&state).unwrap().flatten().map(|e| e.file_name()).collect();
+            assert!(left.is_empty(), "{network}: pasta's pid file is left: {left:?}");
+        }
+        let _ = router.kill();
+        let _ = router.wait();
+        let _ = std::fs::remove_dir_all(&state);
+        println!("the user-mode networks held");
     }
 }

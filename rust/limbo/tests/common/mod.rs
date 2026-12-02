@@ -56,6 +56,23 @@ pub const INTENDED: &[(&str, &str)] = &[
         "in the program's environment (repeatable)\n  -evidence\n    \trecord what the program changed in its prefix (files added, \
          removed, changed; registry keys and values) in the run's folder\n  -headless\n",
     ),
+    // limbo wine --internet and --allow (LIM-13, 2026-12-02): the flag list names them, and the network errors name the
+    // four modes (a profile's and the sandbox's; raw, and escaped inside JSON)
+    (
+        "(Windows programs with Wine, inside a sandbox)\n  -arch string\n",
+        "(Windows programs with Wine, inside a sandbox)\n  -allow value\n    \tHOST[:PORT],... a network of the sandbox's own through pasta that reaches only these (repeatable)\n  -arch string\n",
+    ),
+    (
+        "    \tno display and no sound: console programs in the background\n  -network\n",
+        "    \tno display and no sound: console programs in the background\n  -internet\n    \ta network of the sandbox's own through pasta: the internet, not this computer's networks or its local services\n  -network\n",
+    ),
+    (r#"network must be "none" or "host" (finer network rules are not built yet)"#, r#"network must be "none", "internet", "allow" or "host""#),
+    (r#"network must be "none" or "host""#, r#"network must be "none", "internet", "allow" or "host""#),
+    (
+        r#"network must be \"none\" or \"host\" (finer network rules are not built yet)"#,
+        r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#,
+    ),
+    (r#"network must be \"none\" or \"host\""#, r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#),
 ];
 
 impl Diffs {

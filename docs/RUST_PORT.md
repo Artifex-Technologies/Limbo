@@ -335,6 +335,18 @@ an answer) needs no entry when no fixture or case reaches it.
   none of them) and `evidence.json` left out of the files, everything must be Go's, and the case's check reads what the
   Rust limbo wrote (`evidence_check`: the lists, the hashes, the summary, the event). The fake sandbox changes the prefix
   by the case's script (`RUN_SCRIPT` in fake.ctl).
+- 2026-12-02, `limbo wine --internet` and `--allow HOST[:PORT],...` (LIM-13, docs/ARCHITECTURE.md section 13): network
+  modes `internet` and `allow`, a network of the sandbox's own through pasta with Limbo's nftables filter; a profile may
+  say `"network": "internet"` or `"allow"` with an `"allow"` list (Go refuses both). The wine command's flag list names
+  the two flags, and the errors for an unknown network (a profile's, the sandbox's) name the four modes instead of
+  Go's "finer network rules are not built yet": those texts are read with the new parts (raw, and escaped as the event
+  log and the fixtures hold them). `none` and `host` build the same sandbox as Go. Go never had the modes, so the CLI
+  differential's network cases give the Rust limbo `--internet` or `--allow` and run Go without a network option: with
+  the dry run's filter and pasta lines, the network's name, the namespace options (`--unshare-net` on Go's side,
+  `--uid`/`--gid` on the Rust side), the two data files the Rust sandbox gets last (`/etc/resolv.conf`, `/etc/hosts`),
+  `wine.start`'s `allow` and the record's `allow` taken out of both outputs, everything must be Go's; the case's check
+  reads what the Rust limbo did (the filter it loaded, pasta's options, the record). The fake host has a fake `pasta`
+  and `nft` that only log.
 
 ## The switch: why not a week of shadow mode
 
