@@ -11,6 +11,9 @@ pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The cap on a request body the handlers read (Go: http.MaxBytesReader(64 KiB) in wrap); one byte more is kept to see
 /// that it was larger.
 pub const MAX_BODY: usize = 64 << 10;
+/// The one larger body: a run with a bundle on the agent socket (`POST /v1/runs`), whose profile may take up to
+/// runs::MAX_BUNDLE_CEILING (1 MiB), sent as base64 (4/3 of it) with the rest of the request (LIM-29).
+pub const RUN_BODY: usize = 1536 << 10;
 
 #[derive(Debug, Clone, Default)]
 pub struct Request {
@@ -18,8 +21,10 @@ pub struct Request {
     /// the path as sent (escaped)
     pub raw_path: String,
     pub body: Vec<u8>,
-    /// the body was longer than MAX_BODY (only the first MAX_BODY + 1 bytes are kept)
+    /// the body was longer than its cap (only the first cap + 1 bytes are kept)
     pub body_too_large: bool,
+    /// the body cap it was read with (0: MAX_BODY; RUN_BODY for a run on the agent socket)
+    pub cap: usize,
 }
 
 pub struct Response {
@@ -91,6 +96,11 @@ pub enum ReadErr {
 
 /// Reads one request from a stream (headers within MAX_HEADER_BYTES; a Content-Length or chunked body).
 pub fn read_request<R: Read>(r: R) -> Result<Request, ReadErr> {
+    read_request_capped(r, &|_, _| MAX_BODY)
+}
+
+/// As `read_request`, with the body cap for each request (`cap`: from its method and path as sent).
+pub fn read_request_capped<R: Read>(r: R, cap: &dyn Fn(&str, &str) -> usize) -> Result<Request, ReadErr> {
     let mut br = BufReader::with_capacity(8192, r);
     let mut head_bytes = 0usize;
     let mut line = Vec::new();
@@ -148,8 +158,9 @@ pub fn read_request<R: Read>(r: R) -> Result<Request, ReadErr> {
             }
         }
     }
-    let mut req = Request { method: method.to_string(), raw_path, body: Vec::new(), body_too_large: false };
-    let keep = MAX_BODY + 1;
+    let limit = cap(method, &raw_path);
+    let mut req = Request { method: method.to_string(), raw_path, body: Vec::new(), body_too_large: false, cap: limit };
+    let keep = limit + 1;
     if chunked {
         loop {
             read_line(&mut br, &mut line).map_err(|_| ReadErr::Closed)?;
@@ -183,9 +194,9 @@ pub fn read_request<R: Read>(r: R) -> Result<Request, ReadErr> {
         let take = n.min(keep);
         req.body = vec![0u8; take];
         br.read_exact(&mut req.body).map_err(|_| ReadErr::Closed)?;
-        req.body_too_large = n > MAX_BODY;
+        req.body_too_large = n > limit;
     }
-    req.body_too_large = req.body_too_large || req.body.len() > MAX_BODY;
+    req.body_too_large = req.body_too_large || req.body.len() > limit;
     Ok(req)
 }
 
@@ -341,4 +352,41 @@ pub fn redirect(method: &str, to: &str) -> Response {
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&#34;").replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(path: &str, body: &[u8], chunked: bool) -> Vec<u8> {
+        let mut r = if chunked {
+            format!("POST {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len()).into_bytes()
+        } else {
+            format!("POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes()
+        };
+        r.extend_from_slice(body);
+        if chunked {
+            r.extend_from_slice(b"\r\n0\r\n\r\n");
+        }
+        r
+    }
+
+    /// LIM-29: the run route on the agent socket reads a body up to RUN_BODY (a bundle's base64); every other request keeps
+    /// the 64 KiB cap, and a body past its cap is marked too large either way it is sent.
+    #[test]
+    fn the_body_cap_follows_the_route() {
+        let runs = |m: &str, p: &str| if m == "POST" && p == "/v1/runs" { RUN_BODY } else { MAX_BODY };
+        let big = vec![b'a'; 100 << 10];
+        for chunked in [false, true] {
+            let r = read_request_capped(&post("/v1/runs", &big, chunked)[..], &runs).ok().expect("read");
+            assert_eq!((r.body.len(), r.body_too_large), (big.len(), false), "chunked {chunked}");
+            let r = read_request_capped(&post("/v1/hold", &big, chunked)[..], &runs).ok().expect("read");
+            assert_eq!((r.body.len(), r.body_too_large), (MAX_BODY + 1, true), "chunked {chunked}");
+            let r = read_request(&post("/v1/runs", &big, chunked)[..]).ok().expect("read");
+            assert!(r.body_too_large, "the plain reader keeps 64 KiB everywhere");
+        }
+        let over = vec![b'a'; RUN_BODY + 10];
+        let r = read_request_capped(&post("/v1/runs", &over, false)[..], &runs).ok().expect("read");
+        assert!(r.body_too_large && r.body.len() == RUN_BODY + 1);
+    }
 }

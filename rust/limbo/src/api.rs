@@ -466,8 +466,8 @@ fn state_err(e: quarantine::Error) -> Fail {
 
 /// One Decode of the body (unknown fields refused), as `decode` and `decodeStrict` read it: (value, error text). An
 /// empty body is no error (Go accepts io.EOF).
-fn read_body<T: gojson::FromGo>(req: &Request, init: T, ty: &str) -> (T, Option<String>) {
-    let cut = &req.body[..req.body.len().min(http::MAX_BODY)];
+fn read_body<T: gojson::FromGo>(req: &Request, init: T, ty: &str, cap: usize) -> (T, Option<String>) {
+    let cut = &req.body[..req.body.len().min(cap)];
     match gojson::parse_first(cut) {
         Err(e) if e.is_eof() && !req.body_too_large => (init, None),
         Err(e) if (e.is_eof() || e.0 == "unexpected EOF") && req.body_too_large => (init, Some("http: request body too large".into())),
@@ -486,11 +486,16 @@ fn read_body<T: gojson::FromGo>(req: &Request, init: T, ty: &str) -> (T, Option<
 
 /// Go's decode: a coded bad_request naming the decoder's error.
 fn decode<T: gojson::FromGo>(req: &Request, init: T, ty: &str) -> Result<T, Fail> {
-    let (t, e) = read_body(req, init, ty);
+    decode_capped(req, init, ty, http::MAX_BODY)
+}
+
+/// `decode` with the body cap the request was read with (http::RUN_BODY for a run on the agent socket).
+fn decode_capped<T: gojson::FromGo>(req: &Request, init: T, ty: &str, cap: usize) -> Result<T, Fail> {
+    let (t, e) = read_body(req, init, ty, cap);
     match e {
         None => Ok(t),
         Some(e) if e == "http: request body too large" => {
-            Err(coded(400, "bad_request", "send a shorter command", format!("the request body is larger than {} bytes", http::MAX_BODY)))
+            Err(coded(400, "bad_request", "send a shorter command", format!("the request body is larger than {cap} bytes")))
         }
         Some(e) => Err(coded(
             400,
@@ -503,7 +508,7 @@ fn decode<T: gojson::FromGo>(req: &Request, init: T, ty: &str) -> Result<T, Fail
 
 /// Go's decodeStrict: a coded bad_request with the route's shape as the remedy.
 fn decode_strict<T: gojson::FromGo>(req: &Request, init: T, ty: &str, shape: &str) -> Result<T, Fail> {
-    match read_body(req, init, ty) {
+    match read_body(req, init, ty, http::MAX_BODY) {
         (t, None) => Ok(t),
         (_, Some(_)) => {
             Err(coded(400, "bad_request", &format!("send {shape}"), "the request body is not valid JSON for this route".into()))
@@ -923,10 +928,13 @@ impl Server {
     }
 
     fn start_run(&self, cx: &Ctx) -> Out {
-        let r = match decode(
+        // the one route whose body may be larger (a bundle): as large as the server read it (serve.rs, agent socket only)
+        let cap = if cx.req.cap > 0 { cx.req.cap } else { http::MAX_BODY };
+        let r = match decode_capped(
             cx.req,
             RunReq::default(),
             r#"struct { Profile string "json:\"profile\""; Command string "json:\"command\""; TimeoutSeconds int "json:\"timeout_seconds\""; Bundle string "json:\"bundle\"" }"#,
+            cap,
         ) {
             Ok(r) => r,
             Err(e) => {

@@ -283,7 +283,15 @@ fn answer(srv: Arc<Server>, p: Principal, s: UnixStream) {
     };
     let _ = s.set_read_timeout(Some(http::HEADER_TIMEOUT));
     let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
-    let req = match http::read_request(&s) {
+    // a run's bundle may make its request larger than any other, on the agent socket only (LIM-29)
+    let cap = move |method: &str, path: &str| {
+        if p == Principal::Agent && method == "POST" && path == "/v1/runs" {
+            http::RUN_BODY
+        } else {
+            http::MAX_BODY
+        }
+    };
+    let req = match http::read_request_capped(&s, &cap) {
         Ok(r) => r,
         Err(http::ReadErr::Closed) => return,
         Err(http::ReadErr::Status(st, text)) => {

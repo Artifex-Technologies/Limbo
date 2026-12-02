@@ -83,7 +83,7 @@ fn heimdalls_hold_applies_and_only_a_teardown_ends_it() {
         kvm: || false,
     };
     let ask = |p: Principal, method: &str, path: &str, body: &str| {
-        let req = Request { method: method.into(), raw_path: path.into(), body: body.as_bytes().to_vec(), body_too_large: false };
+        let req = Request { method: method.into(), raw_path: path.into(), body: body.as_bytes().to_vec(), body_too_large: false, cap: 0 };
         let r = srv.handle(p, Peer::default(), &req);
         let b = match &r.body {
             Body::Bytes(b) => String::from_utf8_lossy(b).into_owned(),

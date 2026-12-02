@@ -174,7 +174,10 @@ about the real update.
 ## Runs that carry files (agent bundles)
 
 Sarina's agent forge writes small programs and needs to run them in a guest. A run request may carry `"bundle"`: a standard-base64 tar of
-source files, at most 40 KiB before encoding. It is accepted only by a profile whose human author set `"allow_bundle": true`
+source files, at most 40 KiB before encoding, or as much as the profile's `"max_bundle_bytes"` says, up to 1 MiB (since
+2026-12-01, LIM-29: an app rebuild with many images needs more; a profile above 1 MiB is refused as broken). The request on the
+agent socket may then be up to 1.5 MiB (`POST /v1/runs` only; every other request keeps its 64 KiB). It is accepted only by
+a profile whose human author set `"allow_bundle": true`
 (default off; see `examples/agent-profile.json`: no network, no sudo). Limbo unpacks it in a fresh `~/agent` in the guest (no owners,
 no permissions that were not asked for, paths that climb out are refused by tar) and runs the command from inside that folder. The
 run's audit entry records the bundle's size and sha256. What comes back is the command's output, capped, as for every run; the

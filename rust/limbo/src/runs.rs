@@ -19,7 +19,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MAX_COMMAND: usize = 4096;
+/// A bundle's size unless its profile names another (`max_bundle_bytes`)...
 const MAX_BUNDLE: usize = 40 << 10;
+/// ... up to this (LIM-29, the owner's answer of 2026-11-25: an app rebuild with many images needs more). The request carrying
+/// it is larger still (base64): http::RUN_BODY.
+pub const MAX_BUNDLE_CEILING: usize = 1 << 20;
 const MAX_SAMPLE: usize = 64 << 20;
 const DEFAULT_SECONDS: i64 = 300;
 const MAX_RESULTS: usize = 50;
@@ -94,11 +98,36 @@ pub struct Profile {
     pub max_output_bytes: i64,
     pub allow_bundle: bool,
     pub allow_sample: bool,
+    /// the largest bundle this profile takes (0: MAX_BUNDLE); at most MAX_BUNDLE_CEILING
+    pub max_bundle_bytes: i64,
 }
 go_struct!(Profile as "runs.Profile" {
     manifest: "manifest" => "manifest.Manifest", ssh_identity: "ssh_identity" => "string", max_seconds: "max_seconds" => "int",
     max_output_bytes: "max_output_bytes" => "int", allow_bundle: "allow_bundle" => "bool", allow_sample: "allow_sample" => "bool",
+    max_bundle_bytes: "max_bundle_bytes" => "int",
 });
+
+impl Profile {
+    /// The largest bundle this profile takes.
+    pub fn bundle_cap(&self) -> usize {
+        if self.max_bundle_bytes > 0 {
+            (self.max_bundle_bytes as usize).min(MAX_BUNDLE_CEILING)
+        } else {
+            MAX_BUNDLE
+        }
+    }
+}
+
+/// A profile's own limits checked: a bundle cap above the ceiling or below zero is a broken profile, not a smaller one.
+fn check_limits(p: &Profile, q: &str) -> Result<(), Refusal> {
+    if p.max_bundle_bytes < 0 || p.max_bundle_bytes as u64 > MAX_BUNDLE_CEILING as u64 {
+        return Err(bad_profile(
+            "the profile's max_bundle_bytes is not from 0 to 1048576",
+            format!("profile {q}: max_bundle_bytes must be from 0 to {MAX_BUNDLE_CEILING}"),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunResult {
@@ -278,6 +307,7 @@ impl Manager {
         if p.max_output_bytes <= 0 {
             p.max_output_bytes = DEFAULT_OUTPUT_CAP;
         }
+        check_limits(&p, &q)?;
         let mf = manifest::parse(p.manifest.json().as_bytes())
             .map_err(|e| bad_profile("the profile manifest is invalid", format!("profile {q} is malformed ({e})")))?;
         p.manifest = mf;
@@ -402,11 +432,11 @@ impl Manager {
                     format!("profile {q} does not accept files"),
                 ));
             }
-            if b.len() > MAX_BUNDLE {
+            if b.len() > p.bundle_cap() {
                 return Err(new_err(
                     CODE_BAD_REQUEST,
-                    "send less: only source files, no data or binaries",
-                    format!("the bundle is larger than {MAX_BUNDLE} bytes"),
+                    "send less: only source files, no data or binaries (or a profile with a larger max_bundle_bytes)",
+                    format!("the bundle is larger than {} bytes", p.bundle_cap()),
                 ));
             }
             if !self.exec.bundles() {
@@ -1193,6 +1223,20 @@ pub fn wrap(command: &str, stdin: Option<&(Vec<u8>, bool)>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LIM-29: a profile may take bundles up to its own max_bundle_bytes, never past the ceiling; without it, 40 KiB.
+    #[test]
+    fn a_profile_raises_the_bundle_cap_up_to_the_ceiling() {
+        let with = |n: i64| Profile { max_bundle_bytes: n, ..Profile::default() };
+        assert_eq!(with(0).bundle_cap(), 40 << 10);
+        assert_eq!(with(200_000).bundle_cap(), 200_000, "a bundle over 40 KiB fits this one");
+        assert_eq!(with(MAX_BUNDLE_CEILING as i64).bundle_cap(), 1 << 20);
+        assert!(check_limits(&with(200_000), "\"p\"").is_ok());
+        for bad in [-1, MAX_BUNDLE_CEILING as i64 + 1, i64::MAX] {
+            let e = check_limits(&with(bad), "\"p\"").expect_err("over the ceiling, or below zero");
+            assert!(e.message.contains("max_bundle_bytes"), "{}", e.message);
+        }
+    }
 
     /// LIM-7: a sample run that ran says which techniques names in its output suggest; a validation run, a failed run and
     /// an output without such names do not.

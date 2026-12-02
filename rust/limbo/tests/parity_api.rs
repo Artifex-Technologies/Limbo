@@ -271,7 +271,7 @@ fn api_matches_go() {
             let raw_path = path.split('?').next().unwrap().to_string();
             let body = s(&st["body"]).into_bytes();
             let too_large = body.len() > limbo::http::MAX_BODY;
-            let req = Request { method: s(&st["method"]), raw_path, body, body_too_large: too_large };
+            let req = Request { method: s(&st["method"]), raw_path, body, body_too_large: too_large, cap: 0 };
             let p = match s(&st["p"]).as_str() {
                 "admin" => Principal::Admin,
                 "control" => Principal::Control,
