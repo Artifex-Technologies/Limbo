@@ -365,6 +365,12 @@ an answer) needs no entry when no fixture or case reaches it.
   comparison. Its fake ssh-keygen makes the private key 0600 as the real one does, and the cases' own private keys are
   0600 (`private_keys`); `seed.rs`'s tests check the looser key, the CD's mode from its first byte and, with the real
   xorriso where it is installed, the CD's file list.
+- 2026-12-02, a guest that powered itself off is torn down without an error (LIM-36): `virsh destroy` of a domain
+  that is defined but not running answers libvirt's "Requested operation is not valid: domain is not running", which
+  Go counted as a failed teardown, so `limbo instance stop` reported `stop_failed` and left the started guest's files.
+  The Rust teardown takes exactly that answer (virsh's last line) as nothing to stop and goes on; every other failure
+  still fails. No fixture or differential case has that answer (the daemon differential's fake virsh words it
+  differently), so nothing there changes; `engine.rs`'s and `instances.rs`'s tests check it.
 
 ## The switch: why not a week of shadow mode
 

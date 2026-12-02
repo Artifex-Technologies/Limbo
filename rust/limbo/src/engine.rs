@@ -18,6 +18,18 @@ use std::time::{Duration, Instant};
 
 const CONNECT: &str = "qemu:///system";
 
+/// The last line `virsh destroy` writes for a domain that is defined but not running (libvirt's "operation invalid"
+/// for an inactive domain): a guest that powered itself off or crashed (`on_poweroff` and `on_crash` are destroy).
+const DESTROY_NOT_RUNNING: &str = "error: Requested operation is not valid: domain is not running";
+
+/// `virsh destroy` failed only because the domain was not running: there was nothing to stop (LIM-36). Exactly
+/// libvirt's answer as the last line of what virsh wrote; any other failure, a different wording included, is one.
+fn not_running(e: &EngineErr) -> bool {
+    let EngineErr::Cmd(c) = e else { return false };
+    let last = c.text.rsplit('\n').next().unwrap_or_default();
+    !c.not_found && (last == DESTROY_NOT_RUNNING || last.ends_with(&format!(": {DESTROY_NOT_RUNNING}")))
+}
+
 /// Go's context, as far as the engine needs it: a deadline and cancel flags (a child is cancelled with its parents).
 #[derive(Clone, Default)]
 pub struct Ctx {
@@ -467,7 +479,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Stops the guest and removes everything Up made; every step runs, failures joined.
+    /// Stops the guest and removes everything Up made; every step runs, failures joined. A guest that already stopped
+    /// by itself (powered off inside, or crashed) is torn down the same way, and that is no failure.
     pub fn down(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         self.emit(events::GUEST_STOP, &m.name, Detail::new())?;
         self.teardown(ctx, m)
@@ -478,8 +491,10 @@ impl Engine {
         let dn = virt::domain_name(m);
         let nn = virt::network_name(m);
         for step in [["destroy", &dn], ["undefine", &dn], ["net-destroy", &nn], ["net-undefine", &nn]] {
-            if let Err(e) = self.virsh(ctx, &step) {
-                errs.push(e.to_string());
+            match self.virsh(ctx, &step) {
+                Err(e) if step[0] == "destroy" && not_running(&e) => {}
+                Err(e) => errs.push(e.to_string()),
+                Ok(()) => {}
             }
         }
         if let Some(sh) = &self.sinkhole {
@@ -721,6 +736,31 @@ impl Runner for FakeRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LIM-36: only libvirt's own answer for an inactive domain, as virsh's last line, counts as "already stopped".
+    #[test]
+    fn destroy_of_a_domain_that_is_not_running_is_told_apart() {
+        let cmd = |stderr: &str, not_found: bool| {
+            EngineErr::Cmd(CmdErr {
+                text: cmd_err("virsh", &s(&["-c", CONNECT, "destroy", "limbo-lab"]), "exit status 1", stderr.as_bytes()),
+                not_found,
+            })
+        };
+        let virsh = format!("error: Failed to destroy domain 'limbo-lab'\n{DESTROY_NOT_RUNNING}\n");
+        assert!(not_running(&cmd(&virsh, false)));
+        assert!(not_running(&cmd(DESTROY_NOT_RUNNING, false)), "libvirt's line alone");
+        for other in [
+            "error: failed to connect to the hypervisor",
+            "error: failed to get domain 'limbo-lab'",
+            "error: Requested operation is not valid: domain is not running yet",
+            "error: domain is not running",
+            &format!("{DESTROY_NOT_RUNNING}\nerror: and then something else"),
+        ] {
+            assert!(!not_running(&cmd(other, false)), "{other}");
+        }
+        assert!(!not_running(&cmd(&virsh, true)));
+        assert!(!not_running(&EngineErr::Other(DESTROY_NOT_RUNNING.into())));
+    }
 
     #[test]
     fn a_sinkhole_guest_starts_only_where_its_responder_can_run() {

@@ -1235,4 +1235,71 @@ mod tests {
         assert_eq!(listed.iter().map(|v| format!("{} {}", v.name, allow(v))).collect::<Vec<_>>(), ["lab 9.9.9.9:tcp:853", "plain "]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// LIM-36: a guest that powered itself off is still defined in libvirt (shut off), with its network and firewall
+    /// table; `stop` tears all of it down, removes the started guest's files and reports it stopped, although `virsh
+    /// destroy` answers that the domain is not running. Any other destroy failure is still a failed stop.
+    #[test]
+    fn stop_tears_down_a_guest_that_powered_itself_off() {
+        let dir = std::env::temp_dir().join(format!("limbo-stop-shut-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.to_string_lossy().into_owned();
+        let state = format!("{d}/state");
+        std::fs::create_dir_all(&state).unwrap();
+        let runner = Arc::new(FakeRunner::default());
+        let rec = Arc::new(Recorder::default());
+        let eng = Arc::new(Engine::new(runner.clone(), rec.clone(), &state));
+        let mut svc = Service::new(&format!("{d}/instances"), &state, &d, &format!("{d}/exchange"), eng);
+        svc.events = Some(rec.clone());
+        let root = Caller { admin: true, uid: 0, user: "root".into() };
+        let m = manifest::parse(
+            format!(
+                r#"{{"name":"lab","os":"linux","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"Office","exec":"soffice"}}}}"#,
+                "a".repeat(64)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        svc.add(&m, "", &root).unwrap();
+        // what Up leaves in the state folder for a started guest
+        let files = ["lab.network.xml", "lab.domain.xml", "lab.manifest.json"].map(|f| format!("{state}/{f}"));
+        let started = || {
+            for f in &files {
+                let body = if f.ends_with(".json") { gojson::indent(&m.json(), "  ") } else { "<xml/>".into() };
+                std::fs::write(f, body).unwrap();
+            }
+        };
+        // libvirt: the domain is defined but not running (it powered itself off), so destroy fails as virsh words it
+        runner.fail.lock().unwrap().insert(
+            "virsh -c qemu:///system destroy".into(),
+            "error: Failed to destroy domain 'limbo-lab'\nerror: Requested operation is not valid: domain is not running\n".into(),
+        );
+        started();
+        let v = svc.stop("lab", &root).unwrap();
+        assert_eq!((v.state.as_str(), v.running, v.address.as_str()), ("stopped", false, ""));
+        let ran: Vec<String> = runner.calls.lock().unwrap().iter().map(|(n, a, _)| format!("{n} {}", a.join(" "))).collect();
+        for want in [
+            "virsh -c qemu:///system undefine limbo-lab",
+            "virsh -c qemu:///system net-destroy limbo-lab",
+            "virsh -c qemu:///system net-undefine limbo-lab",
+            "nft delete table inet limbo_lab",
+        ] {
+            assert!(ran.iter().any(|c| c == want), "{want} not in {ran:?}");
+        }
+        for f in &files {
+            assert!(std::fs::metadata(f).is_err(), "{f} is left");
+        }
+        let kinds: Vec<String> = rec.events.lock().unwrap().iter().map(|(k, ..)| k.clone()).collect();
+        assert!(kinds.ends_with(&[EVENT_REQUEST.into(), "guest.stop".into(), "policy.remove".into()]), "{kinds:?}");
+
+        // destroy failing for any other reason is still a failed stop, and the started guest's files stay
+        for stderr in ["error: failed to connect to the hypervisor", "error: Requested operation is not valid: domain is not running yet"] {
+            runner.fail.lock().unwrap().insert("virsh -c qemu:///system destroy".into(), stderr.into());
+            started();
+            let err = svc.stop("lab", &root).unwrap_err();
+            assert_eq!(err.code, CODE_STOP_FAILED, "{stderr}");
+            assert!(files.iter().all(|f| std::fs::metadata(f).is_ok()), "{stderr}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

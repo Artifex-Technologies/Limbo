@@ -998,6 +998,13 @@ Known weaknesses:
 - A guest started with an older Limbo got its subnet from the name hash; the
   allocator skips any subnet a host interface already uses, so they do not collide,
   but such a guest has no record in `subnets.json` (`limbo address` cannot find it).
+- A guest that powers itself off (or crashes) keeps its libvirt network, its nftables
+  table and, in sinkhole mode, its responder until it is stopped (`limbo instance stop`,
+  `limbo down`) or started again, which tears the leftovers down first: Limbo does not
+  watch guests' state. The Settings page already shows such a guest as stopped. Since
+  2026-12-02 (LIM-36) that stop is clean: before, `virsh destroy` of the shut-off domain
+  failed, so the stop reported `stop_failed` and left the started guest's files behind
+  (everything else was torn down).
 
 Fixed 2026-11-05 (were known weaknesses). Verified on the owner's PC with the new
 build run as root from a copy of the repo (the installed daemon was not touched):
