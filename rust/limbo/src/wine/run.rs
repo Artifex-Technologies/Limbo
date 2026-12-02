@@ -6,7 +6,6 @@
 //! default in the child. A first SIGINT, SIGTERM or SIGHUP asks the sandbox to stop (a line on the stop pipe); a second
 //! one, or the stop grace without an end, kills the process group.
 
-use super::evidence;
 use super::prefix::{self, PrefixRecord};
 use super::record::{self, allowed, clean, Record, Trace};
 use super::sandbox::{self, Sandbox};
@@ -239,8 +238,6 @@ impl Run<'_> {
                 ..Trace::default()
             });
         }
-        // LIM-13: the prefix as the program finds it (after Limbo's own setup), compared with what it leaves
-        let before = self.options.evidence.then(|| evidence::Before::take(&self.dirs.prefix(&self.options.prefix)));
 
         let mut start_detail = self.detail(crate::detail([
             ("run", &id),
@@ -257,9 +254,6 @@ impl Run<'_> {
         }
         if self.options.trace {
             start_detail.insert("trace".into(), "on".into());
-        }
-        if self.options.evidence {
-            start_detail.insert("evidence".into(), "on".into());
         }
         if let Err(e) = rec.save(&dir) {
             return (1, Some(format!("wine: the run record could not be written, so nothing was run: {e}")));
@@ -287,13 +281,6 @@ impl Run<'_> {
             "exited"
         }
         .into();
-        if let Some(before) = before {
-            let ev = before.finish(&sys::join(&[&dir, evidence::FILE]));
-            if !ev.error.is_empty() {
-                let _ = writeln!(std::io::stderr(), "limbo wine: {}", ev.error);
-            }
-            rec.evidence = Some(ev);
-        }
         let save_err = rec.save(&dir).err();
         let mut stop = self.detail(crate::detail([
             ("run", &id),
@@ -694,16 +681,6 @@ impl Run<'_> {
         ));
         if o.trace {
             out.push_str(&format!("# traced: WINEDEBUG={TRACE_CHANNELS}, into the run folder (at most {} MiB)\n", TRACE_LIMIT >> 20));
-        }
-        if o.evidence {
-            let l = evidence::LIMITS;
-            out.push_str(&format!(
-                "# evidence: the prefix's files and registry before and after the run, into the run folder's {} (at most {} entries \
-                 a list; new and changed files up to {} MiB hashed)\n",
-                evidence::FILE,
-                l.listed,
-                l.hash_file >> 20
-            ));
         }
         out.push_str("# environment:\n");
         for kv in &s.env {

@@ -9,7 +9,6 @@
   "share_rw": ["~/Games/Example"],
   "env": { "DXVK_HUD": "fps" },
   "trace": false,
-  "evidence": false,
   "program": "C:\\Program Files\\Example\\Example.exe",
   "args": []
 }

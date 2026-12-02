@@ -24,8 +24,6 @@ pub struct Profile {
     pub windows: String,
     pub arch: String,
     pub trace: bool,
-    /// LIM-13 (Go's profiles never had it: Go refuses the field as unknown)
-    pub evidence: bool,
     pub program: String,
     pub args: Option<Vec<String>>,
 }
@@ -42,7 +40,6 @@ crate::go_struct!(Profile as "wine.Profile" {
     windows: "windows" => "string",
     arch: "arch" => "string",
     trace: "trace" => "bool",
-    evidence: "evidence" => "bool",
     program: "program" => "string",
     args: "args" => "[]string",
 });

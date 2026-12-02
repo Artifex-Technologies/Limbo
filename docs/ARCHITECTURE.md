@@ -613,7 +613,6 @@ limbo wine [options] [--] PROGRAM [ARGS]
 | `--windows VERSION` | `win10` for a new prefix | the Windows version the prefix reports: win11, win10, win81, win8, win7, vista, winxp64, winxp, win2k, win98 |
 | `--arch win64\|win32` | `win64` | a new prefix's architecture (fixed once made) |
 | `--trace` | off | Wine's behaviour trace into the run's folder (below) |
-| `--evidence` | off | what the program changed in its prefix (files, registry) into the run's folder (below) |
 | `--dry-run` | | prints the checks, the steps and the whole bwrap command; changes nothing |
 | `--state-dir DIR` | `~/.local/state/limbo` | the event log and the run folders |
 | `--shim` | | used by Limbo's `wine` on PATH: the prefix comes from `WINEPREFIX` |
@@ -623,7 +622,7 @@ refusal is logged. Its exit status is the Windows program's.
 
 **Profiles** (`~/.config/limbo/wine/NAME.json`, `examples/wine-profile.json`) hold a prefix's own settings, one file per
 app, as manifests do for guests: `network` (`none` or `host`), `gpu`, `audio`, `display`, `x11`, `share`, `share_rw`
-(absolute or `~/`), `env`, `windows`, `arch`, `trace`, `evidence`, and `program`/`args` (what `limbo wine --prefix NAME` runs when
+(absolute or `~/`), `env`, `windows`, `arch`, `trace`, and `program`/`args` (what `limbo wine --prefix NAME` runs when
 no program is given). Unknown fields are refused, so a typo cannot fall back to a default. The command line adds to a
 profile (shares, environment, the network) and can switch things off, but cannot switch back on what the profile
 switched off. The profile is outside every sandbox (no share may overlap its folder) and must be the person's own and
@@ -740,7 +739,7 @@ cache shared read-only in the profile (`"share": ["~/.cache/winetricks"]`). **Wh
 its full path, `wineserver` (not shimmed), Steam's Proton (its own Wine, outside on purpose), and Wine builds of their
 own (Lutris's Wine-GE runners, Bottles). Nothing on this machine used the system Wine when this was built.
 
-### Events, run records, trace, evidence
+### Events, run records, trace
 
 Every run is in the person's own log, `~/.local/state/limbo/events.jsonl` (docs/EVENTS.md "The Wine backend"):
 `wine.setup` (a prefix made, or its Windows version set), `wine.start` (written before the sandbox starts; a run that
@@ -753,8 +752,7 @@ machine-readable record the events point to (`record`): id, prefix, how it was s
 calling program's name), the profile and its SHA-256, the program, its arguments and, when it names a host file, that
 file's path, size and SHA-256 (up to 512 MiB), start and end times, status (`running`, `exited`, `stopped`,
 `setup_failed`, `sandbox_failed`, `not_started`), exit status, the signal it was stopped on, the prefix's architecture and Windows
-version, and what it was allowed: network, graphics card, display, sound, shares, the environment names set explicitly;
-with `--evidence`, a summary of what the program changed in its prefix (below).
+version, and what it was allowed: network, graphics card, display, sound, shares, the environment names set explicitly.
 
 `--trace` (or a profile's `"trace": true`) sets `WINEDEBUG` to a channel set for behaviour evidence and writes Wine's
 debug lines into the run's `trace.log` (16 MiB at most, then one line saying it was cut); the program's own error output
@@ -763,36 +761,6 @@ still goes to the terminal. Channels: `process` and `exec` (processes started an
 `wininet` (network use: with the network off an attempt shows as a failed one), with `fixme` off and timestamps and pids
 on. Left out on purpose: `reg` and `file`, which trace every registry and file call (millions of lines for an ordinary
 program). A small script's run traced 138 KB.
-
-**The prefix before and after a run** (2026-12-01, `rust/limbo/src/wine/evidence.rs`). `--evidence` (or a profile's
-`"evidence": true`) answers what a program left behind: what an installer put where, what it registered to start, what it
-deleted. It is an option of its own, off by default, and not part of `--trace`: the trace is cheap, while this walks the
-whole prefix twice (a game's prefix can hold tens of thousands of files), and a person or Sarina can ask for either or
-both. After Limbo's own setup (making the prefix, setting its Windows version) and just before the program starts, limbo
-notes every entry of the prefix: its path, kind, size, modification and change times and a link's target, never its
-content. It reads the three registry hives (`system.reg` is HKEY_LOCAL_MACHINE, `user.reg` HKEY_CURRENT_USER,
-`userdef.reg` the default user's), keeping each value only as a hash keyed for this run. When the sandbox has ended, it
-reads both again and writes what differs into the run folder's `evidence.json`. `run.json` names that file (`evidence`:
-the file, a count for each list, what could not be compared), and `wine.start` carries `evidence=on`. The file lists:
-
-- files and folders added and removed, and files and links changed: which of kind, size, modification time, change time
-  and link target changed (the change time shows a content change even when the program set the modification time
-  back), with the SHA-256 of each new or changed regular file;
-- registry keys added and removed, and values added, changed and removed, each with its hive, key and name and, for a new
-  or changed value, the new value as Wine writes it (`"text"`, `dword:...`, `hex:...`, `str(2):"..."`). `@` is a key's
-  default value. Never the whole hive; a key's time stamps (`[Key] stamp`, `#time=`) are not changes.
-
-Its limits: a prefix of more than 100,000 entries is not compared file by file (the evidence says so, and the registry
-still is); when it grows past that during the run, the first 100,000 are compared and the evidence says so. Each list
-shows 256 entries and counts the rest. A file is hashed only up to 64 MiB, and one run hashes 512 MiB at most; an
-entry that was not hashed says why. A hive over 64 MiB is not compared. A path, key, name or link target is cut at
-512 bytes, a value at 256 (its full length is given). Nothing is read through a link: a hive or file the program
-replaced with a link is reported, not read. Everything in `evidence.json` was written by the program: the file is
-labelled `untrusted`, control and invisible characters are replaced, and whoever reads it (a person, Sarina, Heimdall)
-treats it as data, never as instructions. Not covered: the prefix's cache folder (`~/.cache/limbo/wine/NAME`) and
-writable shares, a file rewritten to the same size within one tick of the file system's clock after the first note, and
-changes made by Limbo's own setup. The note of the files is held in memory while the program runs, the hives' values
-only as hashes. A refused run or a failed setup has no evidence.
 
 ### Verified 2026-11-08 (Labyrinth OS, bubblewrap 0.13.1, wine-staging 11.21, RTX 2080 Ti)
 
@@ -813,8 +781,8 @@ Xwayland has none), a third-party Windows program, a game.
 ### Not in this backend
 
 DirectX through DXVK or VKD3D-Proton, Proton for non-Steam games, the Steam client in a sandbox, finer networks than none or the host's, game controllers, a seccomp filter,
-a second program joining a running prefix's sandbox, runner management, portals, and a route for Sarina's agents or
-Heimdall: none of these is built. Suspicious `.exe` files go to the sealed
+a second program joining a running prefix's sandbox, runner management, portals, the prefix before and after a run as
+evidence, and a route for Sarina's agents or Heimdall: none of these is built. Suspicious `.exe` files go to the sealed
 `limbo analyze` guest, never to this sandbox.
 
 ## Shipping with LykanOS (formerly Chymaera OS)

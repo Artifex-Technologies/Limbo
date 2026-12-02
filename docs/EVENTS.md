@@ -164,15 +164,13 @@ replaced, 200 bytes), `via` (`cli`, or `path` for Limbo's `wine` on PATH) and, f
 | kind | when | detail |
 | --- | --- | --- |
 | `wine.setup` | before a prefix is made, or its Windows version set | `run`, `step` (`create` or `windows`), `arch` (create), `windows` |
-| `wine.start` | before a program's sandbox starts (a run that cannot be logged does not happen) | `run`, `record` (the run's `run.json`), `network` (`none` or `host`), `gpu` (`on`/`off`), `display` (`wayland,x11`, `wayland`, `x11` or `none`), `audio` (`pulse`, `pipewire` or `none`), `share` and `share_rw` (comma-separated paths, `%` and `,` escaped as `%25`/`%2C`), `sha256` (when the program names a host file), `trace` (`on` when traced), `evidence` (`on` when the prefix is compared before and after the run, `--evidence`) |
+| `wine.start` | before a program's sandbox starts (a run that cannot be logged does not happen) | `run`, `record` (the run's `run.json`), `network` (`none` or `host`), `gpu` (`on`/`off`), `display` (`wayland,x11`, `wayland`, `x11` or `none`), `audio` (`pulse`, `pipewire` or `none`), `share` and `share_rw` (comma-separated paths, `%` and `,` escaped as `%25`/`%2C`), `sha256` (when the program names a host file), `trace` (`on` when traced) |
 | `wine.stop` | after the sandbox ended, or a prefix's setup failed | `run`, `record`, `exit_code`, `seconds`, `status` (`exited`, `stopped`, `sandbox_failed`, `setup_failed`), `stopped` (the signal limbo stopped it on), `during`=`setup` and `step` for a setup failure |
 | `wine.refused` | `limbo wine` refused to run: as root, without bubblewrap or Wine, a share it will not give, a program outside the sandbox, a busy prefix, a `WINEPREFIX` outside Limbo's prefixes | `reason` |
 
 The run record (`record`) is JSON with the run's whole story: profile and its SHA-256, program,
 arguments, the program file's SHA-256, times, status, exit status and what the sandbox was
-allowed; with `evidence=on`, its `evidence` names the run's `evidence.json`: what the program
-changed in its prefix (files, registry keys and values), written by the program and labelled
-`untrusted` (docs/ARCHITECTURE.md section 13). Heimdall's `limbo-guest` detector, when its `limbo_event_log` names this log, looks up
+allowed. Heimdall's `limbo-guest` detector, when its `limbo_event_log` names this log, looks up
 `wine.start`'s `sha256` in its immunity store: a program whose content it holds as malware (or
 as a suspect) is an alert (Heimdall docs/CONTRACTS.md, HEI-10). The other kinds are not alerts.
 

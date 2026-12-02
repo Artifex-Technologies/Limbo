@@ -72,15 +72,13 @@ limbo wine -- notepad                                    # prefix "default": ~/.
 limbo wine --prefix game --share ~/Downloads/Installers -- ~/Downloads/Installers/setup.exe
 limbo wine --prefix game --share-rw ~/Games/Foo --network -- 'C:\Program Files\Foo\Foo.exe'
 limbo wine --headless --trace --prefix tools --share ~/Tools -- ~/Tools/scan.exe   # no display or sound; a behaviour trace
-limbo wine --evidence --prefix game --share ~/Downloads/Installers -- ~/Downloads/Installers/setup.exe   # what it changed
 limbo wine --windows win7 --prefix old -- 'C:\Old\old.exe'   # new prefixes are 64-bit and report Windows 10
 limbo wine --dry-run -- notepad                          # the whole sandbox, changing nothing
 sudo ln -s /usr/lib/limbo/bin/wine /usr/local/bin/wine   # then anything that runs `wine` lands in the sandbox
 ```
 
 Per-prefix settings live in `~/.config/limbo/wine/NAME.json` ([`examples/wine-profile.json`](examples/wine-profile.json)).
-Every run is logged (`wine.start`/`wine.stop` in `~/.local/state/limbo/events.jsonl`) with a `run.json` record;
-`--evidence` adds what the program changed in its prefix (files added, removed and changed, registry keys and values). Files
+Every run is logged (`wine.start`/`wine.stop` in `~/.local/state/limbo/events.jsonl`) with a `run.json` record. Files
 nobody trusts go to `limbo analyze` (a sealed VM), not here.
 
 ## Scope

@@ -6,10 +6,8 @@
 //! The port follows the Go package file by file: this module is wine.go, options.go and shares.go; `profile`, `sandbox`,
 //! `xauth`, `trace`, `prefix`, `record`, `probe` and `run` the others; `paths` holds Go's path functions the package
 //! relies on (EvalSymlinks, Rel). Pinned by testdata/parity/wine.json (internal/wine/parity_test.go) and compared with the
-//! Go binary by rust/parity/cli-differential.py. `evidence` (the prefix before and after a run, LIM-13) and `wayland`
-//! (LIM-12) are new since the Go build.
+//! Go binary by rust/parity/cli-differential.py.
 
-pub mod evidence;
 pub mod paths;
 pub mod prefix;
 pub mod probe;
@@ -151,8 +149,6 @@ pub struct Options {
     pub arch: String,
     pub windows: String,
     pub trace: bool,
-    /// the prefix's files and registry before and after the run, into the run folder (LIM-13)
-    pub evidence: bool,
 }
 
 /// The command line's settings, which go on top of a profile's.
@@ -170,7 +166,6 @@ pub struct Flags {
     pub windows: String,
     pub arch: String,
     pub trace: bool,
-    pub evidence: bool,
 }
 
 /// maxShares bounds how many folders one run may be given.
@@ -191,7 +186,7 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
         for (k, v) in p.env.iter().flatten() {
             o.env.insert(k.clone(), v.clone());
         }
-        (o.windows, o.arch, o.trace, o.evidence) = (p.windows.clone(), p.arch.clone(), p.trace, p.evidence);
+        (o.windows, o.arch, o.trace) = (p.windows.clone(), p.arch.clone(), p.trace);
         for (list, out) in [(&p.share, &mut ro), (&p.share_rw, &mut rw)] {
             for s in list.iter().flatten() {
                 let s = match s.strip_prefix("~/") {
@@ -227,7 +222,6 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
         o.arch = f.arch.clone();
     }
     o.trace = o.trace || f.trace;
-    o.evidence = o.evidence || f.evidence;
     for kv in &f.env {
         let Some((k, v)) = kv.split_once('=') else {
             return Err(format!("wine: --env {} is not NAME=VALUE", quote(kv)));
