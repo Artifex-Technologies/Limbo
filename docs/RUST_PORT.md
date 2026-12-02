@@ -146,13 +146,24 @@ behaviour differs from Go's, the port carries Go's:
   | `cliclient.json` | the CLI's HTTP client (`cmd/limbo/parity_client_test.go`): 317 request URLs `"http://limbo"+path` as http.NewRequest reads them (error, request target, the URL as an error writes it), 928 Locations resolved against them (userinfo, IPv6 literals, ports, dot segments, opaque and scheme-only references), 68 responses as http.ReadResponse reads them (status lines, MIME headers and continuations, Content-Length, chunked bodies and their errors, trailers, 1xx), 35 times as Go 1.27's encoding/json reads them | 7,449 |
 
   | `wine.json` | the Wine backend's parts that do not touch the host (`internal/wine/parity_test.go`): 1,026 share checks (two sets of Limbo's folders, three homes, sources that differ from the path), 606 Merges of a profile and the command line against a folder tree made for the test (symlinks absolute, relative, chained, looping and dangling, a named pipe, a file where a folder is expected), 316 sandboxes for hand-written and 70 generated hosts (with SetChdir, WithEnv and the whole command), 308 trace splits (Go's 64 KiB chunks, limits at and around their edges), 216 X authority filters (crafted, damaged, generated), 210 dry runs against the tree, 56 profiles and 20 profile files (modes, sizes, links), names, folders, ShimPrefix, the run record, the prefix record and prefixArch's scanner limits, the lock's message, ensureDir, the pruning of run folders | 3,031 |
+  | `runs.json` | the runs module's branches (2026-12-01, `internal/runs/parity_test.go`: see below): 80 scenarios, 380 steps, each a Manager with its own profiles, base images, inbox, host policy on a made-up sysfs, a runner that fails a command line by its prefix (`<line>: exit status 1: <stderr>`, or exec.ErrNotFound) and an executor that answers output, an exit, a cut, an ssh failure or another error, or holds the command until released or until its time ends. 83 refused starts with code, message and remedy (profile names and files with Go's JSON decoder errors, commands, bundles, samples and the inbox, sealed profiles, containment, the concurrency limit and the sample slot, a device in use, each hardware refusal); 129 runs with their results as the API shows them (every classification at seed, up, ready and command, timeouts and the clamp to the profile, failed teardowns and the startup reap, containment stops, output made safe, the record of the last 50); the profile listing; 1,006 host commands, 119 executor calls, 841 events and the files left in the state folder | 727 |
 
-  **All 34,676 comparisons equal.** Mapping to the Go test functions of serve's packages: the manifest, virt, policy,
+  **All 35,403 comparisons equal.** Mapping to the Go test functions of serve's packages: the manifest, virt, policy,
   provision and hostfw tests' inputs are all in `manifests.json`; the flows and quarantine tests' scenarios are in theirs
   plus generated ones; the engine tests' scenarios in `engine.json`; `TestRouteTablesPerPrincipal`, the open, verdict,
-  close, oversized-body, agent-error, profiles, sample-run and Settings-switch tests in `api.json`. The runs, instances,
-  exchange, license, settings and image-proof tests (which need a real folder, a clock or a running daemon) are covered
-  by the differential run below instead of fixtures; every hostpolicy test is a case of `hostpolicy.json`.
+  close, oversized-body, agent-error, profiles, sample-run and Settings-switch tests in `api.json`; the runs tests'
+  scenarios (runs, failures, bundles, samples, the profile listing) in `runs.json`, but for the two that end a run
+  through the caller's context (a boot budget ended by it, a caller that goes away): `Manager::start` takes no context,
+  as the Go daemon gave none that ends (`context.WithoutCancel` in its handlers). The instances, exchange, license,
+  settings and image-proof tests (which need a real folder, a clock or a running daemon) are covered by the differential
+  run below instead of fixtures; every hostpolicy test is a case of `hostpolicy.json`.
+
+  `runs.json` came last (LIM-2, after the Go code had left): its writer, `internal/runs/parity_test.go`, was added to a
+  checkout of the pinned commit (`git archive`, as `rust/parity/go-limbo.sh` reads it) and run there with
+  `LIMBO_PARITY_UPDATE=1`; like the rest of the Go code, it is not in this repository. Run ids are read in the order the
+  runs started (r00000001, ...) with the MACs derived from them, a result's times as 2000-01-01, and runs are serialised
+  (a step waits for a run to end, or for the executor to hold it), so the subnets and every call order are the same on
+  each run; the Go test wrote the same bytes five times running.
 - **The differential run** (`rust/parity/daemon-differential.py`): the Go and the Rust daemon, each in its own user,
   mount and network namespace (root inside, nobody outside; /etc/limbo a private empty bind mount; loopback only), with
   fake virsh, qemu-img, nft, ssh, xorriso, ufw and clamscan on PATH that record what they are asked. The same 114 steps
@@ -298,7 +309,8 @@ an answer) needs no entry when no fixture or case reaches it.
   usage text (help, a bad flag, a flag with no value) is read with the new lines; without the flag the report is Go's.
 - 2026-11-25, sample runs suggest ATT&CK techniques from names in their output (docs/SAMPLES.md): `limbo analyze` prints
   them after the output and `run.end` gets `suggested`; neither differential's output holds such a name, so nothing there
-  changes.
+  changes. `runs.json` has one sample run whose output does (2026-12-01): its test removes `suggested` from `run.end`
+  before comparing (Go never had it); the key's content is checked by `runs.rs`'s tests.
 - 2026-11-25, a hold by name without the manifest copy (docs/QUARANTINE.md): when a guest's copy is gone, a hold and the
   question whether the guest exists ask the hypervisor (`virsh dominfo`) whether it still has the guest. For a name it
   does not have the answer is Go's (404), but the Rust limbo has asked once more: the daemon differential leaves
@@ -310,6 +322,10 @@ an answer) needs no entry when no fixture or case reaches it.
   restore | forget-snapshot` and their routes on user.sock and admin.sock. The instance command's usage and its `--yes`
   help name them, so those texts are read with the new parts. The routes are new, so no fixture or differential case asks
   them.
+- 2026-12-01, a profile's own bundle cap (LIM-29, `max_bundle_bytes`, docs/QUARANTINE.md): an oversized bundle's remedy
+  adds "(or a profile with a larger max_bundle_bytes)". `runs.json` reaches it; the pair is in `tests/common/mod.rs`
+  only: Go's text is the start of the new one, so the differentials, which read both outputs with the pairs, would
+  write the addition twice on the Rust side, and none of their cases sends an oversized bundle.
 
 ## The switch: why not a week of shadow mode
 

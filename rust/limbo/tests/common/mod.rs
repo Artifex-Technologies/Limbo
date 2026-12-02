@@ -45,6 +45,11 @@ pub const INTENDED: &[(&str, &str)] = &[
         "| free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST",
     ),
     ("free-space: do not ask", "free-space, restore, forget-snapshot: do not ask"),
+    // a profile's own bundle cap (LIM-29, 2026-12-01): an oversized bundle's remedy names max_bundle_bytes
+    (
+        "send less: only source files, no data or binaries",
+        "send less: only source files, no data or binaries (or a profile with a larger max_bundle_bytes)",
+    ),
 ];
 
 impl Diffs {
