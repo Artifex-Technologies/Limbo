@@ -52,7 +52,7 @@ the Go referee (with real nft for NFLOG), `cargo audit` (weekly too). Watch a pu
 
 - **Privacy.** Never write a host name, network address, SSID, MAC address, serial or the owner's name into a commit, code,
   test or doc; check the diff before pushing. Never commit real guest data, keys, licence keys or event logs.
-- **Push as you go.** Push every commit as you make it; don't ask first. Stage by explicit path, never `git add -A`,
+- **Land work through pull requests.** One per finished item, on a branch named after its ID, merged with a merge commit once CI is green (`gh pr merge --merge --delete-branch`); don't ask first. Small doc fixes may go straight to main. Stage by explicit path, never `git add -A`,
   `git add .` or `git commit -a` (other sessions' files are in sibling checkouts); `git pull --rebase` before pushing.
 - **Deny-first sandboxes.** No shared folders, no LAN access, no clipboard or USB by default. Anything that widens the
   boundary is an explicit per-app profile setting, never a default.
