@@ -3,6 +3,7 @@
 # Limbo
 
 [![rust](https://github.com/Artifex-Technologies/Limbo/actions/workflows/rust.yml/badge.svg)](https://github.com/Artifex-Technologies/Limbo/actions/workflows/rust.yml)
+[![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 
 Run Windows and Linux guest applications on a Linux host as seamless,
 native-looking windows, each inside a sandbox you control. Built first for
@@ -198,7 +199,3 @@ verifies them against current source.
 | [Argus_Firmware](https://github.com/Artifex-Technologies/Argus_Firmware) | Flipper Zero firmware fork |
 | [Daedalus_CAD](https://github.com/Artifex-Technologies/Daedalus_CAD) | 3D modelling and CAD (SketchUp-style) |
 | [Icarus](https://github.com/Artifex-Technologies/Icarus) | vehicle diagnostics and tuning |
-
-## License
-
-MPL 2.0. See [`LICENSE`](LICENSE).
