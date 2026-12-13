@@ -119,6 +119,12 @@ pub struct Manifest {
     pub provision: Provision,
     pub windows: Windows,
     pub devices: Devices,
+    /// A screen a person on this host can open (`virt-viewer --connect qemu:///system --attach limbo-NAME`): SPICE with no
+    /// network listener and no socket file, reached only through libvirt's management connection, which asks for an
+    /// administrator's password; no clipboard, no USB redirection, no sound.
+    pub display: bool,
+    /// A read-only CD for the guest (for example a folder of tools made into an ISO); an absolute, clean path.
+    pub media_iso: String,
 }
 go_struct!(Manifest as "manifest.Manifest" {
     name: "name" => "string", os: "os" => "string", image: "image" => "manifest.Image", cpus: "cpus" => "int",
@@ -126,7 +132,8 @@ go_struct!(Manifest as "manifest.Manifest" {
     exchange_dir: "exchange_dir" => "string", exchange_writable: "exchange_writable" => "bool", clipboard: "clipboard" => "string",
     disposable: "disposable" => "bool", console_log: "console_log" => "string", subnet: "subnet" => "int",
     access: "access" => "manifest.Access", app: "app" => "manifest.App", provision: "provision" => "manifest.Provision",
-    windows: "windows" => "manifest.Windows", devices: "devices" => "manifest.Devices",
+    windows: "windows" => "manifest.Windows", devices: "devices" => "manifest.Devices", display: "display" => "bool",
+    media_iso: "media_iso" => "string",
 });
 
 fn opt_strs(v: &Option<Vec<String>>) -> String {
@@ -178,6 +185,8 @@ impl Manifest {
             )
             .raw("windows", &Obj::new().str("iso", &self.windows.iso).str("license_file", &self.windows.license_file).end())
             .raw("devices", &Obj::new().raw("pci", &opt_strs(&self.devices.pci)).raw("usb", &opt_strs(&self.devices.usb)).end())
+            .bool_omit("display", self.display)
+            .str_omit("media_iso", &self.media_iso)
             .end()
     }
 
@@ -247,6 +256,9 @@ impl Manifest {
         }
         if !self.provision.seed_iso.is_empty() && !clean_abs(&self.provision.seed_iso) {
             return Err("manifest: provision.seed_iso must be an absolute, clean path".into());
+        }
+        if !self.media_iso.is_empty() && !clean_abs(&self.media_iso) {
+            return Err("manifest: media_iso must be an absolute, clean path".into());
         }
         if !self.provision.host_key.is_empty() && !host_key_ok(&self.provision.host_key) {
             return Err("manifest: provision.host_key must be one line \"ssh-ed25519 AAAA...\" (as limbo seed prints it)".into());
