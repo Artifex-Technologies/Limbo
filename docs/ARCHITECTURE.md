@@ -219,6 +219,22 @@ The owner's decision (2026-11-08): hardware whose maker ships only a Windows pro
   its files, and `limbo capture` recorded the whole conversation (about 43,000 events, the device's only).
   Also seen on a host device after a guest's teardown: the X4 went straight into the next guest.
 
+### 4.3 Built: a guest's screen and a tools CD (LIM-43, 2026-12-13, unverified)
+
+For a maker's Windows tool a person has to click through (the first: a USB stick's factory tool, with the stick passed
+through as in 4.2), two settings a profile asks for, both off unless set:
+
+- **`"display": true`** gives the guest a screen: a VGA adapter, a USB tablet for the pointer, and SPICE with
+  `<listen type='none'/>`, so QEMU opens no port and no socket file. A viewer reaches it only through libvirt
+  (`virt-viewer --connect qemu:///system --attach limbo-NAME`, which uses virDomainOpenGraphicsFD); on Labyrinth OS
+  libvirt's management connection asks for an administrator's password unless the account is in the `libvirt` group.
+  No `spicevmc` channel is added, so there is no clipboard, file drop or USB redirection, and no sound device.
+- **`"media_iso": "/abs/path.iso"`** attaches one ISO as a read-only CD after the guest's other drives (`sdd` on Windows,
+  `sdb` on Linux), never booted from: how a folder of tools gets into a guest that has no shared-folder drivers. The
+  ISO's maker scans what goes on it; the guest cannot write to it.
+
+The saved copy of a manifest leaves both out when unset, so the Go referee's fixtures are unchanged.
+
 ## 5. Sandbox model
 
 The VM boundary is the strongest layer, and it only helps if the host side is

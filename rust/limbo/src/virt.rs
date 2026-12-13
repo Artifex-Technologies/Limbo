@@ -290,6 +290,18 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             readonly: true,
         }));
     }
+    if !m.media_iso.is_empty() {
+        dev = dev.kid(disk_el(&Disk {
+            device: "cdrom",
+            driver_type: "raw",
+            file: &m.media_iso,
+            backing: None,
+            dev: if win { "sdd" } else { "sdb" },
+            bus: "sata",
+            boot: None,
+            readonly: true,
+        }));
+    }
     let a = addr(m);
     dev = dev.kid(
         el("interface")
@@ -315,7 +327,13 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
         dev = dev.kid(el("serial").at("type", "file").kid(el("source").ao("path", &m.console_log)).kid(el("target").at("port", "0")));
     }
     dev = dev.kid(el("channel").at("type", "unix").kid(el("target").ao("type", "virtio").ao("name", "org.qemu.guest_agent.0")));
-    dev = dev.kid(el("video").kid(el("model").ao("type", if win { "vga" } else { "none" })));
+    if m.display {
+        // SPICE with no listener: a viewer reaches it only through libvirt (virDomainOpenGraphicsFD), never a port or a
+        // socket file; no spicevmc channel, so no clipboard, file drop or USB redirection
+        dev = dev.kid(el("graphics").at("type", "spice").kid(el("listen").ao("type", "none")));
+        dev = dev.kid(el("input").at("type", "tablet").at("bus", "usb"));
+    }
+    dev = dev.kid(el("video").kid(el("model").ao("type", if win || m.display { "vga" } else { "none" })));
     dev = dev.kid(el("memballoon").ao("model", "none"));
     for p in m.devices.pci() {
         dev = dev.kid(pci_hostdev(p)?);
@@ -480,5 +498,75 @@ mod tests {
         assert!(x.starts_with("<network xmlns:dnsmasq=\"http://libvirt.org/schemas/network/dnsmasq/1.0\">\n  <name>limbo-sh</name>"));
         assert!(!x.contains("<forward"), "{x}");
         assert!(x.contains("<dnsmasq:option value=\"dhcp-option=option:router,10.213.7.1\"></dnsmasq:option>"), "{x}");
+    }
+
+    fn guest(os: &str, extra: &str) -> crate::manifest::Manifest {
+        let win = if os == "windows" { r#","windows":{"iso":"/i/win.iso","license_file":"/i/lic"}"# } else { "" };
+        let doc = format!(
+            r#"{{"name":"g","os":"{os}","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"disposable":true,"access":{{"user":"a"}},"app":{{"name":"a","exec":"true"}}{win}{extra}}}"#,
+            "0".repeat(64)
+        );
+        crate::manifest::parse(doc.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn no_screen_and_no_tools_cd_unless_asked() {
+        for os in ["linux", "windows"] {
+            let x = super::domain_xml(&guest(os, ""), "/s/o.qcow2").unwrap();
+            assert!(!x.contains("<graphics") && !x.contains("<input") && !x.contains("media"), "{x}");
+        }
+        assert!(super::domain_xml(&guest("linux", ""), "/s/o.qcow2").unwrap().contains("<model type=\"none\">"));
+    }
+
+    #[test]
+    fn a_screen_has_no_listener_no_channel_and_a_tablet() {
+        for os in ["linux", "windows"] {
+            let x = super::domain_xml(&guest(os, r#","display":true"#), "/s/o.qcow2").unwrap();
+            assert!(x.contains("<graphics type=\"spice\">\n      <listen type=\"none\"></listen>\n    </graphics>"), "{x}");
+            assert!(x.contains("<input type=\"tablet\" bus=\"usb\"></input>"), "{x}");
+            assert!(x.contains("<model type=\"vga\">"), "{x}");
+            for no in ["port=", "autoport", "socket", "spicevmc", "redirdev", "<sound", "<audio"] {
+                assert!(!x.contains(no), "{no} in {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tools_cd_is_read_only_after_the_other_drives() {
+        let x = super::domain_xml(&guest("windows", r#","media_iso":"/m/tools.iso","provision":{"seed_iso":"/s/seed.iso"}"#), "/s/o.qcow2")
+            .unwrap();
+        let cd = x.split("<disk").find(|d| d.contains("/m/tools.iso")).expect("tools CD");
+        assert!(cd.contains("device=\"cdrom\"") && cd.contains("<readonly>") && cd.contains("dev=\"sdd\""), "{cd}");
+        assert!(!cd.contains("<boot"), "{cd}");
+        let x = super::domain_xml(&guest("linux", r#","media_iso":"/m/tools.iso","provision":{"seed_iso":"/s/seed.iso"}"#), "/s/o.qcow2")
+            .unwrap();
+        let cd = x.split("<disk").find(|d| d.contains("/m/tools.iso")).expect("tools CD");
+        assert!(cd.contains("dev=\"sdb\"") && cd.contains("<readonly>"), "{cd}");
+        let devs: Vec<&str> = x.split("dev=\"").skip(1).map(|t| &t[..3]).collect();
+        let mut seen = devs.clone();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), devs.len(), "two drives share a name: {devs:?}");
+    }
+
+    #[test]
+    fn a_tools_cd_path_must_be_absolute_and_clean() {
+        for bad in ["tools.iso", "/m/../tools.iso", "/m//tools.iso"] {
+            let doc = format!(
+                r#"{{"name":"g","os":"linux","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"true"}},"media_iso":"{bad}"}}"#,
+                "0".repeat(64)
+            );
+            let e = crate::manifest::parse(doc.as_bytes()).unwrap_err();
+            assert!(e.to_string().contains("media_iso must be an absolute, clean path"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_saved_copy_keeps_both_and_omits_them_when_unset() {
+        let m = guest("windows", r#","display":true,"media_iso":"/m/tools.iso""#);
+        let back = crate::manifest::parse(m.json().as_bytes()).unwrap();
+        assert!(back.display && back.media_iso == "/m/tools.iso");
+        let j = guest("windows", "").json();
+        assert!(!j.contains("display") && !j.contains("media_iso"), "{j}");
     }
 }
