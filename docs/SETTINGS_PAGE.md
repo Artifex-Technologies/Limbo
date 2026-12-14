@@ -196,7 +196,7 @@ registered instances kept elsewhere; the other figures are parts of it.
 {"name": "lab", "kind": "instance", "os": "linux", "state": "running", "running": true, "address": "10.213.3.2",
  "cpus": 2, "memory_mb": 4096, "network": "none", "allow": [],
  "disk": {"base_bytes": 2147483648, "own_bytes": 52428800, "virtual_bytes": 21474836480, "disk_gb": 0},
- "shared_folder": "off", "clipboard": "off", "devices": [], "disposable": false,
+ "shared_folder": "off", "clipboard": "off", "devices": [], "disposable": false, "display": false,
  "owner": "ada", "mine": true,
  "hold": null, "held_by_heimdall": false,
  "pending": false, "license": "",
@@ -220,6 +220,9 @@ registered instances kept elsewhere; the other figures are parts of it.
   (0: the image's own).
 - `shared_folder`: `off`, `read-only` (a host folder root chose, the guest cannot write to it), or `writable` (the guest's outbox;
   see "Files from a guest").
+- `display`: the manifest gives the guest a screen (`"display": true`, docs/ARCHITECTURE.md 4.3; LIM-45). Only then is
+  there a window to open: offer "Open" (`limbo instance open NAME`, which starts it first if needed) and "Add to the app list"
+  (`limbo instance shortcut NAME`); hide both when false. Set by the manifest only; no route changes it.
 - `mine`: the caller may change it (ownership only; the switch is separate). `owner` is empty when any member may.
 - `pending`: changed while running; the change applies at the next start.
 - `started_network`: only while running, and only when the guest was started with another network than `network` says

@@ -397,6 +397,15 @@ an answer) needs no entry when no fixture or case reaches it.
   `limbo instance` gets `--no-network`, so its usage and flag list are read with the new parts. Go has no such start, so
   the differentials have no case of it; `tests/start_without_network.rs` checks it against stand-ins (the commands, the
   rules fed to nft, the network and domain XML, the log).
+- 2026-12-13, `limbo instance open NAME` and `limbo instance shortcut NAME [--label TEXT] [--remove]` (LIM-45,
+  docs/SETTINGS_PAGE.md): a guest with a screen in a virt-viewer window, started first when it is not running (through
+  pkexec when Limbo asks for the password), and the app list's entry that runs it. An Instance carries `display` (Go
+  never had it): the daemon differential removes that key, right after `disposable`, before comparing; its content is
+  checked by `instances.rs`'s test. The instance command's usage and flag list name the two subcommands and `--label`
+  and `--remove`, so those texts are read with the new parts (the flag pair keyed on `--disk-gb`'s line, which the
+  flag fixtures' made-up instance flag set does not have). Go has neither command, so the differentials have no case of
+  them; `cli/open.rs`'s tests and `tests/open_instance.rs` check them against a scripted socket and a temporary data
+  folder, without starting pkexec or virt-viewer.
 
 ## The switch: why not a week of shadow mode
 

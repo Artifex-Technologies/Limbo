@@ -182,6 +182,9 @@ pub struct View {
     pub clipboard: String,
     pub devices: Vec<String>,
     pub disposable: bool,
+    /// The manifest gives the guest a screen (`display`: SPICE with no listener, reached only through libvirt; LIM-45:
+    /// `limbo instance open` refuses a guest without one).
+    pub display: bool,
     pub owner: String,
     pub mine: bool,
     pub hold: Option<Hold>,
@@ -237,6 +240,7 @@ impl View {
             .str("clipboard", &self.clipboard)
             .strs("devices", &self.devices)
             .bool("disposable", self.disposable)
+            .bool("display", self.display)
             .str("owner", &self.owner)
             .bool("mine", self.mine)
             .raw("hold", &hold)
@@ -476,6 +480,7 @@ impl Service {
             clipboard: m.clipboard.clone(),
             devices: m.devices.all(),
             disposable: m.disposable,
+            display: m.display,
             owner: String::new(),
             mine: false,
             hold: None,
@@ -1293,6 +1298,35 @@ mod tests {
         assert_eq!((v.network.as_str(), allow(&v)), ("allowlist", "9.9.9.9:tcp:853".to_string()));
         let listed = svc.list(&root);
         assert_eq!(listed.iter().map(|v| format!("{} {}", v.name, allow(v))).collect::<Vec<_>>(), ["lab 9.9.9.9:tcp:853", "plain "]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// LIM-45: the view says whether the guest has a screen (the manifest's `display`), which `limbo instance open`
+    /// needs before it starts or attaches to anything.
+    #[test]
+    fn the_view_says_whether_there_is_a_screen() {
+        let dir = std::env::temp_dir().join(format!("limbo-view-display-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.to_string_lossy().into_owned();
+        let eng = Arc::new(Engine::new(Arc::new(FakeRunner::default()), Arc::new(Recorder::default()), &format!("{d}/state")));
+        let svc = Service::new(&format!("{d}/instances"), &format!("{d}/state"), &d, &format!("{d}/exchange"), eng);
+        let root = Caller { admin: true, uid: 0, user: "root".into() };
+        let m = |name: &str, extra: &str| {
+            manifest::parse(
+                format!(
+                    r#"{{"name":"{name}","os":"linux","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"Office","exec":"soffice"}}{extra}}}"#,
+                    "a".repeat(64)
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let v = svc.add(&m("screen", r#","display":true"#), "", &root).unwrap();
+        assert!(v.display && v.json().contains(r#""disposable":false,"display":true,"owner":"#), "{}", v.json());
+        let v = svc.add(&m("headless", ""), "", &root).unwrap();
+        assert!(!v.display && v.json().contains(r#""disposable":false,"display":false,"owner":"#), "{}", v.json());
+        let listed = svc.list(&root);
+        assert_eq!(listed.iter().map(|v| format!("{} {}", v.name, v.display)).collect::<Vec<_>>(), ["headless false", "screen true"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

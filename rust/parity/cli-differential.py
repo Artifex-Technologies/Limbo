@@ -2161,6 +2161,14 @@ INTENDED = [
     ("(with --allow); from the guest's next start\n  -owner string",
      "(with --allow); from the guest's next start\n  -no-network\n    \tstart: this start only, with no network at all (a member of "
      "limbo-users needs no password for it, unless the guest gets devices or a shared folder it can write to)\n  -owner string"),
+    # limbo instance open and shortcut (LIM-45, 2026-12-13, docs/RUST_PORT.md): the instance command's usage and flag list name them
+    ("limbo instance list | show NAME | start NAME",
+     "limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME"),
+    ("(grows only)\n  -json\n    \tprint the server's JSON answer\n  -memory-mb int\n",
+     "(grows only)\n  -json\n    \tprint the server's JSON answer\n  -label string\n    \tshortcut: its name in the app list (default: Windows for a Windows "
+     "guest, else the instance's name)\n  -memory-mb int\n"),
+    ("(default: the sudo user)\n  -shared-folder string\n",
+     "(default: the sudo user)\n  -remove\n    \tshortcut: delete it instead\n  -shared-folder string\n"),
     # limbo wine --evidence (LIM-13, 2026-12-01, docs/RUST_PORT.md): the wine command's flag list names it
     ("in the program's environment (repeatable)\n  -headless\n",
      "in the program's environment (repeatable)\n  -evidence\n    \trecord what the program changed in its prefix (files added, removed, "
