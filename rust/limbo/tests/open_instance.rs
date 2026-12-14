@@ -89,7 +89,12 @@ fn a_shortcut_is_written_and_removed() {
     let (r, out) = run(&sock, &dir.join("data"), &["shortcut", "win11"]);
     assert!(r.is_ok() && out.contains("limbo-win11.desktop"), "{r:?} {out}");
     let e = std::fs::read_to_string(apps.join("limbo-win11.desktop")).unwrap();
-    assert!(e.contains("\nName=Windows\n") && e.contains("\nExec=limbo instance open win11\n") && e.contains("Keywords=windows;"), "{e}");
+    assert!(
+        e.contains("\nName=Windows\n")
+            && e.contains("\nExec=env LIMBO_NOTIFY=1 limbo instance open win11\n")
+            && e.contains("Keywords=windows;"),
+        "{e}"
+    );
 
     let (r, _) = run(&sock, &dir.join("data"), &["shortcut", "lab"]);
     assert!(r.is_ok());

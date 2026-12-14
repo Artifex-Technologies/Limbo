@@ -231,8 +231,9 @@ through as in 4.2), two settings a profile asks for, both off unless set:
   No `spicevmc` channel is added, so there is no clipboard, file drop or USB redirection, and no sound device.
   `limbo instance open NAME` (LIM-45) runs that viewer for a registered instance, starting it first when it is not
   running (with pkexec's password window when Limbo asks for the password), and refuses a guest without a screen or one
-  held in quarantine; `limbo instance shortcut NAME` puts it in the person's app list. Closing the window leaves the
-  guest running.
+  held in quarantine; `limbo instance shortcut NAME` puts it in the person's app list (its entry sets
+  `LIMBO_NOTIFY=1`, so a refusal there arrives as a desktop notification, with no terminal to read it in). Closing the
+  window leaves the guest running.
 - **`"media_iso": "/abs/path.iso"`** attaches one ISO as a read-only CD after the guest's other drives (`sdd` on Windows,
   `sdb` on Linux), never booted from: how a folder of tools gets into a guest that has no shared-folder drivers. The
   ISO's maker scans what goes on it; the guest cannot write to it.

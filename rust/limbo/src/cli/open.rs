@@ -160,7 +160,7 @@ pub fn desktop_entry(name: &str, os: &str, label: &str) -> Result<String, String
     }
     let keywords = if os == "windows" { "windows;virtual machine;vm;limbo;guest;" } else { "virtual machine;vm;limbo;guest;" };
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName={label}\nComment={label} in a Limbo guest\nExec=limbo instance open {name}\n\
+        "[Desktop Entry]\nType=Application\nName={label}\nComment={label} in a Limbo guest\nExec=env LIMBO_NOTIFY=1 limbo instance open {name}\n\
          Icon=computer\nTerminal=false\nCategories=System;Emulator;\nKeywords={keywords}\n"
     ))
 }
@@ -233,6 +233,17 @@ pub fn view(name: &str, label: &str) -> Result<(), String> {
         }
         Err(e) => Err(format!("virt-viewer: {e}")),
     }
+}
+
+/// A desktop notification (`limbo instance open` started from the app list, where no terminal shows its refusals). Best
+/// effort: without notify-send the message is only on stderr, as from a terminal.
+pub fn notify(summary: &str, body: &str) {
+    let _ = Command::new("notify-send")
+        .args(["--app-name=Limbo", "--icon=computer", "--", summary, body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(test)]
@@ -315,7 +326,7 @@ mod tests {
     fn the_desktop_entry() {
         assert_eq!(
             desktop_entry("win11", "windows", "Windows").unwrap(),
-            "[Desktop Entry]\nType=Application\nName=Windows\nComment=Windows in a Limbo guest\nExec=limbo instance open win11\n\
+            "[Desktop Entry]\nType=Application\nName=Windows\nComment=Windows in a Limbo guest\nExec=env LIMBO_NOTIFY=1 limbo instance open win11\n\
              Icon=computer\nTerminal=false\nCategories=System;Emulator;\nKeywords=windows;virtual machine;vm;limbo;guest;\n"
         );
         let lab = desktop_entry("lab", "linux", "lab").unwrap();

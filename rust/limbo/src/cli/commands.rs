@@ -702,7 +702,17 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "open" => {
             need(2)?;
-            return open_instance(&c, &pos[1], io);
+            let r = open_instance(&c, &pos[1], io);
+            // from the app list (its shortcut sets LIMBO_NOTIFY=1) there is no terminal to read a refusal in: say it on
+            // the desktop
+            if let (Err(e), "1") = (&r, (io.env)("LIMBO_NOTIFY").as_str()) {
+                let why = match e {
+                    Fail::Msg(m) => m.clone(),
+                    _ => format!("Run limbo instance open {} in a terminal to see why.", pos[1]),
+                };
+                super::open::notify(&format!("{} did not open", pos[1]), &why);
+            }
+            return r;
         }
         "shortcut" => {
             need(2)?;
