@@ -38,7 +38,7 @@ fn non_utf8_command_lines_are_refused_not_a_panic() {
 
 #[test]
 fn non_utf8_variables_that_are_read_are_refused() {
-    for v in ["LIMBO_STATE_DIR", "SUDO_USER", "HOME"] {
+    for v in ["LIMBO_STATE_DIR", "SUDO_USER", "HOME", "XDG_DATA_HOME"] {
         let out = limbo(&[b"version"], &[(v, b"x\xff")]);
         assert_eq!(out.status.code(), Some(2), "{v}");
         assert_eq!(String::from_utf8_lossy(&out.stderr), format!("limbo: ${v} is not UTF-8; limbo reads it\n"));

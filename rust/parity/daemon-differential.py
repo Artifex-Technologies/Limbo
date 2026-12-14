@@ -728,6 +728,9 @@ def normalise(rep, root, images):
         # an instance's effective allow list (LIM-33, docs/RUST_PORT.md "Changed since the Go build left"): only the Rust
         # limbo's view has it, right after the network mode; rust/limbo/src/instances.rs's tests check its content
         s = re.sub(r'("network": ?"[a-z-]*"), ?"allow": ?\[[^\]]*\]', r"\1", s)
+        # whether an instance has a screen (LIM-45, docs/RUST_PORT.md "Changed since the Go build left"): only the Rust
+        # limbo's view has it, right after disposable; rust/limbo/src/instances.rs's tests check its content
+        s = re.sub(r'("disposable": ?(?:true|false)), ?"display": ?(?:true|false)', r"\1", s)
         return s
 
     def walk(x):

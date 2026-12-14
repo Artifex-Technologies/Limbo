@@ -4,7 +4,8 @@
 
 /// The variables the commands read through `Io::env`. One that is not UTF-8 is refused: the Go limbo took any bytes,
 /// and reading it as "" or with U+FFFD would act on something other than what was given.
-const VARS: [&str; 9] = ["SUDO_USER", "USER", "PKEXEC_UID", "SUDO_UID", "SUDO_GID", "HOME", "LIMBO_STATE_DIR", "TMPDIR", "WAYLAND_DISPLAY"];
+const VARS: [&str; 10] =
+    ["SUDO_USER", "USER", "PKEXEC_UID", "SUDO_UID", "SUDO_GID", "HOME", "LIMBO_STATE_DIR", "TMPDIR", "WAYLAND_DISPLAY", "XDG_DATA_HOME"];
 
 /// Every command but `serve` and `rs-version` (src/cli/commands.rs, src/cli/local.rs), with its exit status.
 fn cli_command(cmd: Option<&str>, rest: &[String]) -> i32 {

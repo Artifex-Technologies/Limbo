@@ -606,7 +606,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
 }
 
-const I_USAGE: &str = "usage: limbo instance list | show NAME | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
+const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
 fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
@@ -670,6 +670,8 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     fs.string("owner", "", "add: the account that may change it without the password (default: the sudo user)");
     fs.bool("delete-disk", false, "remove: also delete the guest's own disk");
     fs.bool("yes", false, "free-space, restore, forget-snapshot: do not ask");
+    fs.string("label", "", "shortcut: its name in the app list (default: Windows for a Windows guest, else the instance's name)");
+    fs.bool("remove", false, "shortcut: delete it instead");
     let pos = parse_flags(&mut fs, args, io)?;
     let c = Cli::from(&fs);
     if pos.is_empty() {
@@ -678,6 +680,9 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let need = |n: usize| if pos.len() != n { Err(Fail::from(I_USAGE)) } else { Ok(()) };
     if fs.is_true("no-network") && pos[0] != "start" {
         return Err("--no-network goes with start".into());
+    }
+    if (!fs.str("label").is_empty() || fs.is_true("remove")) && pos[0] != "shortcut" {
+        return Err("--label and --remove go with shortcut".into());
     }
     let r = match pos[0].as_str() {
         "list" => {
@@ -694,6 +699,24 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
         "show" => {
             need(2)?;
             c.do_("GET", &format!("/v1/instances/{}", pos[1]), None)
+        }
+        "open" => {
+            need(2)?;
+            let r = open_instance(&c, &pos[1], io);
+            // from the app list (its shortcut sets LIMBO_NOTIFY=1) there is no terminal to read a refusal in: say it on
+            // the desktop
+            if let (Err(e), "1") = (&r, (io.env)("LIMBO_NOTIFY").as_str()) {
+                let why = match e {
+                    Fail::Msg(m) => m.clone(),
+                    _ => format!("Run limbo instance open {} in a terminal to see why.", pos[1]),
+                };
+                super::open::notify(&format!("{} did not open", pos[1]), &why);
+            }
+            return r;
+        }
+        "shortcut" => {
+            need(2)?;
+            return shortcut(&c, &pos[1], &fs.str("label"), fs.is_true("remove"), io);
         }
         "start" | "stop" => {
             need(2)?;
@@ -1061,4 +1084,73 @@ fn sudo_ids(io: &Io) -> Option<(i64, i64)> {
     }
     let (_, uid, gid) = crate::osuser::lookup_id(&pu)?;
     Some((gotext::atoi(&uid)?, gotext::atoi(&gid)?))
+}
+
+/// `limbo instance open NAME` (LIM-45, cli/open.rs): the guest's screen in a window, started first when it is not
+/// running; with the password switch on, the start goes through pkexec, the desktop's own password window. Closing the
+/// window leaves the guest running.
+fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
+    use super::open::{self, Step};
+    if !crate::manifest::name_ok(name) {
+        return Err(format!("open: {} is not an instance name", quote(name)).into());
+    }
+    let path = format!("/v1/instances/{name}");
+    let raw = c.do_("GET", &path, None).map_err(|e| c.finish(io, e))?;
+    let g = open::read_view(&raw)?;
+    let step = open::step(&g);
+    if let Some(no) = open::refusal(name, &step) {
+        return Err(no.into());
+    }
+    if step == Step::Start {
+        match c.do_("POST", &format!("{path}/start"), None) {
+            Ok(_) => {}
+            Err(CliErr::Api { raw, .. }) if open::code(&raw) == "password_required" => open::start_with_password(name)?,
+            Err(e) => return Err(c.finish(io, e)),
+        }
+        // Limbo answers a start once the guest is up, but pkexec's start is another process: ask until Limbo reports it
+        // running (60 s at most), and refuse if it was held meanwhile
+        let mut up = false;
+        for _ in 0..60 {
+            let raw = c.do_("GET", &path, None).map_err(|e| c.finish(io, e))?;
+            let now = open::read_view(&raw)?;
+            if let Some(no) = open::refusal(name, &open::step(&now)) {
+                return Err(no.into());
+            }
+            if now.running {
+                up = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        if !up {
+            return Err(format!("{} did not start within 60 seconds (limbo instance show {name})", quote(name)).into());
+        }
+    }
+    open::view(name, &open::default_label(name, &g.os)).map_err(Fail::Msg)
+}
+
+/// `limbo instance shortcut NAME [--label TEXT] [--remove]` (LIM-45): the app list's entry that runs `limbo instance
+/// open NAME`, for the person who asks (their own data folder, no root). The instance is asked for first, so a wrong
+/// name writes nothing.
+fn shortcut(c: &Cli, name: &str, label: &str, remove: bool, io: &mut Io) -> Result<(), Fail> {
+    use super::open;
+    if !crate::manifest::name_ok(name) {
+        return Err(format!("shortcut: {} is not an instance name", quote(name)).into());
+    }
+    let raw = c.do_("GET", &format!("/v1/instances/{name}"), None).map_err(|e| c.finish(io, e))?;
+    let g = open::read_view(&raw)?;
+    let path = open::shortcut_path(&open::shortcut_dir(io.env)?, name);
+    if remove {
+        let line = if open::remove_shortcut(&path)? { format!("Removed {path}\n") } else { format!("No shortcut at {path}\n") };
+        w(io.out, line.as_bytes());
+        return Ok(());
+    }
+    // an entry that could only ever say "no screen" is not written; removing one always works
+    if !g.display {
+        return Err(open::refusal(name, &open::Step::NoScreen).unwrap_or_default().into());
+    }
+    let label = if label.is_empty() { open::default_label(name, &g.os) } else { label.to_string() };
+    open::write_shortcut(&path, &open::desktop_entry(name, &g.os, &label)?)?;
+    w(io.out, format!("Wrote {path}: the app list opens {name} from it\n").as_bytes());
+    Ok(())
 }

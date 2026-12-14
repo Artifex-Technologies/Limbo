@@ -25,8 +25,9 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   `network` and, since 2026-11-25, `allow`: the effective allow list (`[{"addr","port","proto"}]`, the manifest's or root's
   override, never null; empty unless `network` is `allowlist`), so Settings edits the list without losing the manifest's
   entries. Since 2026-12-02 (LIM-37) a running Instance may carry `started_network`, the mode it was started with when that
-  is not `network` (a start without network); absent otherwise. The start route takes an optional body, `{}` or
-  `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it.
+  is not `network` (a start without network); absent otherwise. Since 2026-12-13 (LIM-45) an Instance carries `display`
+  (bool, after `disposable`): the manifest gives it a screen, which `limbo instance open` needs. The start route takes an
+  optional body, `{}` or `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it.
 
 ## The event log: `events.jsonl`
 
