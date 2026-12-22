@@ -160,24 +160,10 @@ pub fn seed(m: &Manifest, dir: &str, iso: &str, io: &mut Io) -> Result<(), Fail>
     Ok(())
 }
 
-/// The seed CD at `iso` with exactly `files` on it, built by `pack`, owner-only from its first byte: it carries the
-/// guest's private host key (and a Windows guest's password). The file is made new with mode 0600 and xorriso writes
-/// into it, keeping its mode; an older file or link at the path is removed first, so neither its mode nor a handle
-/// open on it carries over to the new CD. A failed build leaves no CD behind.
+/// The seed CD at `iso` with exactly `files` on it, built by `pack`, owner-only from its first byte
+/// (provision::private_cd): it carries the guest's private host key (and a Windows guest's password).
 fn seed_cd(iso: &str, files: &[String], pack: impl FnOnce(&[String]) -> Result<(), Fail>) -> Result<(), Fail> {
-    if std::fs::symlink_metadata(iso).is_ok_and(|m| !m.is_dir()) {
-        std::fs::remove_file(iso).map_err(|e| Fail::Msg(sys::go_path_error("remove", iso, &e)))?;
-    }
-    // create_new: O_EXCL, so a link put there meanwhile is refused, never followed
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(iso)
-        .map_err(|e| Fail::Msg(sys::go_path_error("open", iso, &e)))?;
-    pack(files).inspect_err(|_| {
-        let _ = std::fs::remove_file(iso);
-    })
+    provision::private_cd(iso, || pack(files))
 }
 
 /// xorriso as mkisofs: each of `files` at the CD's root under its own name, and nothing else.

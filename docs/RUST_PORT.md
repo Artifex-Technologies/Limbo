@@ -406,6 +406,13 @@ an answer) needs no entry when no fixture or case reaches it.
   flag fixtures' made-up instance flag set does not have). Go has neither command, so the differentials have no case of
   them; `cli/open.rs`'s tests and `tests/open_instance.rs` check them against a scripted socket and a temporary data
   folder, without starting pkexec or virt-viewer.
+- 2026-12-22, a validation run's seed CD is owner-only (LIM-38): Go let xorriso make it under the umask (0644); the Rust
+  limbo makes it a new 0600 file first and removes it when the build fails, as `limbo seed` does (one function,
+  `provision::private_cd`). The xorriso line is Go's. In `runs.json` six cases leave a run's folder (its
+  teardown failed), so their files now list `seed.iso` with mode 600 (empty: the fixture's runner makes no CD). That line was put
+  into the fixture by hand, on purpose: its Go writer is in no repository. The daemon differential reads the mode of the
+  one such CD its Go daemon leaves as 0600, which the Rust daemon's must be. `runs.rs`'s test checks the mode before
+  xorriso's first byte, the failed build, and that the guest's definition leaves the CD's label to libvirt.
 
 ## The switch: why not a week of shadow mode
 
