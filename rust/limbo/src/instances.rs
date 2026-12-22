@@ -13,6 +13,7 @@ use crate::{detail, disk, go_struct, gotext, sys, virt, Detail, Refusal};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub const DEFAULT_DIR: &str = "/etc/limbo/instances";
 pub const DEFAULT_LIMBO_ROOT: &str = "/var/lib/limbo";
@@ -63,6 +64,11 @@ pub const EVENT_ADD: &str = "instance.add";
 pub const EVENT_REMOVE: &str = "instance.remove";
 
 const HOST_RESERVE_MB: i64 = 2048;
+
+/// How long the pass at the daemon's start waits for libvirt's answer, and for one guest's teardown (LIM-39): the sockets
+/// open only after it.
+const ASK_LIBVIRT: Duration = Duration::from_secs(20);
+const TEAR_DOWN: Duration = Duration::from_secs(60);
 
 /// How an instance starts (LIM-37).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -737,6 +743,55 @@ impl Service {
         self.guests.clean_state(&m);
         drop(_g);
         self.get(name, c)
+    }
+
+    /// LIM-39: tears down what is left of instances that powered themselves off while nobody watched: the network, the
+    /// firewall table and the responder of a guest that was started and not stopped. Once, when the daemon starts and
+    /// before it answers anyone. A guest is touched only when all of this is known: it is a registered instance, `up`
+    /// left its record in the state folder, it is not held (a person decides about it), no guest is being started, and
+    /// libvirt says right now that its domain is defined and off. Whatever cannot be asked is not known, so it is left
+    /// as it is. `say` gets a line for each guest torn down and for each reason to leave things.
+    pub fn tear_down_stopped(&self, say: &mut dyn FnMut(String)) {
+        let mut started = vec![];
+        for (file, _) in sys::read_dir_sorted(&self.dir).unwrap_or_default() {
+            let Some(name) = file.strip_suffix(".json") else { continue };
+            if self.load(name).is_err() || self.hold(name).is_some() {
+                continue;
+            }
+            match crate::engine::load_guest(&self.state_dir, name) {
+                // a disposable guest of an instance's name was started by hand: its disk would go with it
+                Ok(m) if !m.disposable => started.push(m),
+                _ => {}
+            }
+        }
+        // libvirt is asked only when there is a started guest to ask about
+        if started.is_empty() {
+            return;
+        }
+        let _no_start = match self.guests.no_start_under_way() {
+            Ok(Some(l)) => l,
+            Ok(None) => return say("a guest is being started: what stopped guests left behind stays until their next start or stop".into()),
+            Err(e) => return say(format!("what stopped guests left behind stays: starts.lock: {}", sys::go_err(&e))),
+        };
+        for m in &started {
+            let name = &m.name;
+            // asked again for each guest: someone may have started one with virsh while the one before was torn down
+            match self.guests.stopped_domains(&Ctx::background().with_timeout(ASK_LIBVIRT)) {
+                Ok(off) if off.contains(&virt::domain_name(m)) => {}
+                Ok(_) => continue,
+                Err(e) => return say(format!("libvirt cannot be asked which guests are off, so their networks stay: {}", e.text)),
+            }
+            match self.guests.down(&Ctx::background().with_timeout(TEAR_DOWN), m) {
+                Ok(()) => {
+                    self.guests.clean_state(m);
+                    say(format!("{name} had stopped by itself: its network and firewall table are removed"));
+                }
+                Err(e) => say(format!(
+                    "{name} had stopped by itself, but not everything it left could be removed: {e}; to try again: sudo limbo down {}",
+                    crate::engine::manifest_path(&self.state_dir, name)
+                )),
+            }
+        }
     }
 
     pub fn configure(&self, name: &str, ch: &Change, c: &Caller) -> Result<View, Refusal> {

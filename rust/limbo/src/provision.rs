@@ -3,10 +3,26 @@
 
 use crate::gojson::str_json as q;
 use crate::manifest::{self, Manifest};
+use crate::sys;
+use std::os::unix::fs::OpenOptionsExt;
 
 pub struct Seed {
     pub user_data: String,
     pub meta_data: String,
+}
+
+/// The seed CD at `iso`, built by `pack` and owner-only from its first byte (LIM-34, and a run's since LIM-38): the file
+/// is made new with mode 0600 and xorriso writes into it, keeping its mode; an older file or link at the path is removed
+/// first, so neither its mode nor a handle open on it carries over to the new CD. A failed build leaves no CD behind.
+pub fn private_cd<E: From<String>>(iso: &str, pack: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    if std::fs::symlink_metadata(iso).is_ok_and(|m| !m.is_dir()) {
+        std::fs::remove_file(iso).map_err(|e| sys::go_path_error("remove", iso, &e))?;
+    }
+    // create_new: O_EXCL, so a link put there meanwhile is refused, never followed
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(iso).map_err(|e| sys::go_path_error("open", iso, &e))?;
+    pack().inspect_err(|_| {
+        let _ = std::fs::remove_file(iso);
+    })
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9+._-]*$`

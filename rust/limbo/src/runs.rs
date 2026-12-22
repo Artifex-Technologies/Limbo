@@ -328,7 +328,8 @@ pub struct Manager {
 const AGENT: &str = "agent";
 const SAMPLE: &str = "sample";
 
-/// The real seed: user-data and meta-data packed by xorriso.
+/// The real seed: user-data and meta-data packed by xorriso into a CD only root may read (LIM-38). QEMU still reads it:
+/// libvirt hands a disk without `relabel='no'` to QEMU's user when the guest starts, and the run's folders are traversable.
 pub fn seed_iso(engine: &Engine, ctx: &Ctx, m: &Manifest, work_dir: &str, iso: &str) -> Result<(), EngineErr> {
     let s = run_seed(m).map_err(EngineErr::Other)?;
     sys::mkdir_all(work_dir, 0o700).map_err(|e| EngineErr::Other(sys::go_path_error("mkdir", work_dir, &e)))?;
@@ -337,7 +338,7 @@ pub fn seed_iso(engine: &Engine, ctx: &Ctx, m: &Manifest, work_dir: &str, iso: &
         sys::write_file(&p, body.as_bytes(), 0o600).map_err(|e| EngineErr::Other(sys::go_path_error("open", &p, &e)))?;
     }
     let args: Vec<String> = ["-as", "mkisofs", "-o", iso, "-V", "cidata", "-J", "-r", work_dir].iter().map(|x| x.to_string()).collect();
-    engine.runner.run(ctx, "", "xorriso", &args).map_err(EngineErr::Cmd)
+    provision::private_cd(iso, || engine.runner.run(ctx, "", "xorriso", &args).map_err(EngineErr::Cmd))
 }
 
 impl Manager {
@@ -1361,6 +1362,71 @@ pub fn run_seed(m: &Manifest) -> Result<provision::Seed, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{CmdErr, Runner};
+    use std::os::unix::fs::PermissionsExt;
+
+    /// xorriso as `seed_iso` calls it: notes the CD's mode and size when it is started, writes into it, or fails.
+    #[derive(Default)]
+    struct Packer {
+        fails: bool,
+        found: Mutex<Vec<(u32, u64)>>,
+    }
+
+    impl Runner for Packer {
+        fn run(&self, _: &Ctx, _: &str, name: &str, args: &[String]) -> Result<(), CmdErr> {
+            assert_eq!((name, args[2].as_str()), ("xorriso", "-o"));
+            let md = std::fs::symlink_metadata(&args[3]).expect("the CD is made before xorriso starts");
+            self.found.lock().unwrap().push((md.permissions().mode() & 0o777, md.len()));
+            std::fs::write(&args[3], "a CD").unwrap();
+            if self.fails {
+                return Err(CmdErr { text: "xorriso: exit status 5".into(), not_found: false });
+            }
+            Ok(())
+        }
+        fn output(&self, _: &Ctx, _: &str, _: &[String]) -> Result<String, CmdErr> {
+            unreachable!("the seed asks for no output")
+        }
+    }
+
+    /// LIM-38: a run's seed CD is owner-only from its first byte, and a failed build leaves none. The guest's definition
+    /// leaves its label to libvirt (no `relabel='no'`, as the base image has), which is how QEMU may open a 0600 CD.
+    #[test]
+    fn a_runs_seed_cd_is_owner_only_and_left_to_libvirt_to_hand_over() {
+        let d = std::env::temp_dir().join(format!("limbo-lim38-{}", std::process::id())).to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let iso = format!("{d}/seed.iso");
+        let m = manifest::parse(
+            format!(
+                r#"{{"name":"r1234abcd","os":"linux","disposable":true,"image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"vet"}},"app":{{"name":"A","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey vet@host","seed_iso":"{iso}"}}}}"#,
+                "a".repeat(64)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let build = |fails: bool| {
+            let packer = Arc::new(Packer { fails, ..Packer::default() });
+            let eng = Engine::new(packer.clone(), Arc::new(events::Recorder::default()), &d);
+            let r = seed_iso(&eng, &Ctx::background(), &m, &format!("{d}/seed"), &iso);
+            let found = packer.found.lock().unwrap().clone();
+            (r, found)
+        };
+        let (r, found) = build(false);
+        r.unwrap();
+        assert_eq!(found, [(0o600, 0)], "an empty file only its owner may read");
+        let md = std::fs::symlink_metadata(&iso).unwrap();
+        assert_eq!((md.permissions().mode() & 0o777, md.len()), (0o600, 4));
+
+        let (r, _) = build(true);
+        assert_eq!(r.unwrap_err().to_string(), "xorriso: exit status 5");
+        assert!(std::fs::symlink_metadata(&iso).is_err(), "no CD is left after a failed build");
+
+        let xml = virt::domain_xml(&m, "/state/r1234abcd.overlay.qcow2").unwrap();
+        let disk = |file: &str| xml.split("<disk").find(|d| d.contains(&format!("<source file=\"{file}\">"))).unwrap().to_string();
+        assert!(!disk(&iso).contains("seclabel"), "{xml}");
+        assert!(disk("/state/r1234abcd.overlay.qcow2").contains("relabel=\"no\""), "the base image keeps its owner: {xml}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// LIM-29: a profile may take bundles up to its own max_bundle_bytes, never past the ceiling; without it, 40 KiB.
     #[test]
