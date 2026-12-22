@@ -2193,6 +2193,8 @@ INTENDED = [
      "(processes, DLLs, network use, services) in the run's folder\n  -vkd3d-proton\n    \tVKD3D-Proton (Direct3D 12 through "
      "Vulkan) in the prefix, from the release limbo wine-tools fetch keeps\n  -windows string\n"),
     ("| limbo wine [options] -- PROGRAM [ARGS]\n", "| limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]\n"),
+    # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md)
+    ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo analyze FILE"),
 ]
 # limbo doctor reports pasta and nft (LIM-13, 2026-12-02, docs/RUST_PORT.md): two lines after bubblewrap's, which Go's
 # output does not have, so the pairs are keyed on bubblewrap's line and the one after it (wine's): the doctor and setup

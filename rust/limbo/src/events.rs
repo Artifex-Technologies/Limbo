@@ -12,6 +12,8 @@ use std::sync::Mutex;
 pub const GUEST_DEFINE: &str = "guest.define";
 pub const GUEST_START: &str = "guest.start";
 pub const GUEST_STOP: &str = "guest.stop";
+/// `limbo forget` (LIM-34)
+pub const GUEST_FORGET: &str = "guest.forget";
 pub const POLICY_APPLY: &str = "policy.apply";
 pub const POLICY_REMOVE: &str = "policy.remove";
 pub const IMAGE_VERIFIED: &str = "image.verified";

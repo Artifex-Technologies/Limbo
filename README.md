@@ -44,6 +44,7 @@ limbo address examples/analysis-linux.json   # its address (given at up)
 limbo launch --check examples/analysis-linux.json   # every launch check, no window (needs provision.host_key: see limbo seed)
 limbo launch examples/analysis-linux.json
 sudo limbo down examples/analysis-linux.json
+sudo limbo forget NAME                       # after down: deletes what that guest left (seed CD, console log, record); asks first
 
 sudo limbo serve                             # the control API (quarantine, validation runs)
 sudo limbo quarantine list                   # what is held, and why

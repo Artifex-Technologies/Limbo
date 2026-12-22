@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const CONNECT: &str = "qemu:///system";
+pub const CONNECT: &str = "qemu:///system";
 
 /// The last line `virsh destroy` writes for a domain that is defined but not running (libvirt's "operation invalid"
 /// for an inactive domain): a guest that powered itself off or crashed (`on_poweroff` and `on_crash` are destroy).
