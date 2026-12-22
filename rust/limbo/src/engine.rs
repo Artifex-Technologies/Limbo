@@ -252,6 +252,12 @@ impl std::fmt::Display for EngineErr {
     }
 }
 
+impl From<String> for EngineErr {
+    fn from(s: String) -> EngineErr {
+        EngineErr::Other(s)
+    }
+}
+
 fn other(e: impl std::fmt::Display) -> EngineErr {
     EngineErr::Other(e.to_string())
 }

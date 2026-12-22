@@ -1100,3 +1100,6 @@ file, first-logon script and keys), and every file of the seed folder that holds
 is 0600, an older looser one included. libvirt still reads the CD: it hands each disk without `relabel='no'` to
 QEMU's user when the guest starts (the base images are the exception, section 12.1). A CD built before this fix keeps
 its mode until it is rebuilt or made 0600 by hand.
+
+Since 2026-12-22 (LIM-38) a validation run's seed CD is made the same way, 0600 from its first byte. It holds no key and
+lies in a run folder nobody can list, but nothing except QEMU has a reason to read it, and QEMU gets it from libvirt as above.
