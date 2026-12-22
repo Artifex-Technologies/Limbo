@@ -22,12 +22,36 @@ const CONNECT: &str = "qemu:///system";
 /// for an inactive domain): a guest that powered itself off or crashed (`on_poweroff` and `on_crash` are destroy).
 const DESTROY_NOT_RUNNING: &str = "error: Requested operation is not valid: domain is not running";
 
+const NO_SUCH_FILE: &str = "No such file or directory";
+
+/// Held shared by every start, from before it takes the guest's subnet until libvirt has started it, and alone by the daemon's pass
+/// over stopped guests ([`Engine::no_start_under_way`]), so a guest that is being started is never taken for a stopped one.
+const STARTS_LOCK: &str = "starts.lock";
+
 /// `virsh destroy` failed only because the domain was not running: there was nothing to stop (LIM-36). Exactly
 /// libvirt's answer as the last line of what virsh wrote; any other failure, a different wording included, is one.
 fn not_running(e: &EngineErr) -> bool {
     let EngineErr::Cmd(c) = e else { return false };
     let last = c.text.rsplit('\n').next().unwrap_or_default();
     !c.not_found && (last == DESTROY_NOT_RUNNING || last.ends_with(&format!(": {DESTROY_NOT_RUNNING}")))
+}
+
+/// `virsh net-destroy` failed only because the guest's network was not active, as after a restart of the host (LIM-39):
+/// libvirt's answer as the last line, as above. Any other failure is one.
+fn network_not_active(e: &EngineErr, network: &str) -> bool {
+    let EngineErr::Cmd(c) = e else { return false };
+    let last = c.text.rsplit('\n').next().unwrap_or_default();
+    let gone = format!("error: Requested operation is not valid: network '{network}' is not active");
+    !c.not_found && (last == gone || last.ends_with(&format!(": {gone}")))
+}
+
+/// `nft delete table` failed only because there is no such table, as after a restart of the host (LIM-39).
+fn no_such_table(e: &CmdErr) -> bool {
+    // nft's message, then the command with the table underlined; it may name a table that looks alike
+    let Some((_, said)) = e.text.split_once(": Error: ") else { return false };
+    let said = said.strip_prefix("Could not process rule: ").unwrap_or(said);
+    let line = said.split('\n').next().unwrap_or_default();
+    !e.not_found && (line == NO_SUCH_FILE || line.starts_with(&format!("{NO_SUCH_FILE}; did you mean table ")))
 }
 
 /// Go's context, as far as the engine needs it: a deadline and cancel flags (a child is cancelled with its parents).
@@ -389,6 +413,10 @@ impl Engine {
             return Err(EngineErr::Image(e));
         }
         self.emit(events::IMAGE_VERIFIED, &g, detail([("sha256", &m.image.sha256), ("check", how)]))?;
+        // before the subnet: the daemon's pass gives a stopped guest's back, and a start must not go on with one it read earlier
+        sys::mkdir_all(&self.state_dir, 0o700).map_err(io_other)?;
+        let starts = sys::join(&[&self.state_dir, STARTS_LOCK]);
+        let _starting = sys::lock_file_shared(&starts).map_err(|e| other(sys::go_path_error("lock", &starts, &e)))?;
         if let Some(sn) = &self.subnets {
             match sn.allocate(&g) {
                 Ok(x) => m.subnet = x,
@@ -413,7 +441,6 @@ impl Engine {
         let net_xml = virt::network_xml(m);
         let dom_xml = virt::domain_xml(m, &root_disk).map_err(other)?;
         let rules = policy::nft(m).map_err(other)?;
-        sys::mkdir_all(&self.state_dir, 0o700).map_err(io_other)?;
         let net_path = sys::join(&[&self.state_dir, &format!("{g}.network.xml")]);
         let dom_path = sys::join(&[&self.state_dir, &format!("{g}.domain.xml")]);
         sys::write_file(&net_path, net_xml.as_bytes(), 0o600).map_err(|e| other(sys::go_path_error("open", &net_path, &e)))?;
@@ -493,6 +520,7 @@ impl Engine {
         for step in [["destroy", &dn], ["undefine", &dn], ["net-destroy", &nn], ["net-undefine", &nn]] {
             match self.virsh(ctx, &step) {
                 Err(e) if step[0] == "destroy" && not_running(&e) => {}
+                Err(e) if step[0] == "net-destroy" && network_not_active(&e, &nn) => {}
                 Err(e) => errs.push(e.to_string()),
                 Ok(()) => {}
             }
@@ -509,7 +537,9 @@ impl Engine {
             errs.push(e);
         }
         if let Err(e) = self.runner.run(ctx, "", "nft", &s(&["delete", "table", "inet", &policy::table_name(m)])) {
-            errs.push(e.text);
+            if !no_such_table(&e) {
+                errs.push(e.text);
+            }
         }
         self.settle_hardware(m);
         if let Err(e) = self.events.emit(events::POLICY_REMOVE, &m.name, Detail::new()) {
@@ -676,6 +706,19 @@ impl Engine {
         }
     }
 
+    /// The domains libvirt has defined and knows to be off, in one virsh call: not one that runs, is paused, is starting
+    /// or shutting down, and not one whose memory is saved to go on later. An error when libvirt cannot be asked.
+    pub fn stopped_domains(&self, ctx: &Ctx) -> Result<std::collections::HashSet<String>, CmdErr> {
+        let out = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "list", "--name", "--inactive", "--without-managed-save"]))?;
+        Ok(out.split('\n').map(gotext::trim_space).filter(|n| !n.is_empty()).map(String::from).collect())
+    }
+
+    /// The proof that nobody (`limbo up` in a terminal included) is starting a guest now, and that nobody can until it is
+    /// dropped; None while someone is.
+    pub fn no_start_under_way(&self) -> std::io::Result<Option<sys::FileLock>> {
+        sys::try_lock_file(&sys::join(&[&self.state_dir, STARTS_LOCK]))
+    }
+
     /// The libvirt domains running now, in one virsh call.
     pub fn running_domains(&self, ctx: &Ctx) -> Result<std::collections::HashSet<String>, CmdErr> {
         let out = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "list", "--name", "--state-running"]))?;
@@ -760,6 +803,46 @@ mod tests {
         }
         assert!(!not_running(&cmd(&virsh, true)));
         assert!(!not_running(&EngineErr::Other(DESTROY_NOT_RUNNING.into())));
+    }
+
+    /// LIM-39: a network that is not active and a table that does not exist (as after a restart of the host) are nothing to
+    /// remove; the texts are libvirt's and nft 1.1's own. Every other failure stays one.
+    #[test]
+    fn a_network_and_a_table_that_are_gone_are_told_apart() {
+        let net = |stderr: &str| {
+            network_not_active(
+                &EngineErr::Cmd(CmdErr {
+                    text: cmd_err("virsh", &s(&["-c", CONNECT, "net-destroy", "limbo-lab"]), "exit status 1", stderr.as_bytes()),
+                    not_found: false,
+                }),
+                "limbo-lab",
+            )
+        };
+        assert!(net(
+            "error: Failed to destroy network limbo-lab\nerror: Requested operation is not valid: network 'limbo-lab' is not active\n"
+        ));
+        for other in [
+            "error: failed to connect to the hypervisor",
+            "error: Requested operation is not valid: network 'limbo-other' is not active",
+            "error: Requested operation is not valid: network state driver is not active",
+        ] {
+            assert!(!net(other), "{other}");
+        }
+        let table = |stderr: &str| {
+            no_such_table(&CmdErr {
+                text: cmd_err("nft", &s(&["delete", "table", "inet", "limbo_lab"]), "exit status 1", stderr.as_bytes()),
+                not_found: false,
+            })
+        };
+        let at = "\ndelete table inet limbo_lab\n                  ^^^^^^^^^\n";
+        assert!(table(&format!("Error: Could not process rule: No such file or directory{at}")));
+        assert!(table(&format!("Error: No such file or directory; did you mean table 'limbo_la' in family inet?{at}")));
+        for other in [
+            "Error: Could not process rule: Operation not permitted",
+            "nft: error while loading shared libraries: No such file or directory",
+        ] {
+            assert!(!table(&format!("{other}{at}")), "{other}");
+        }
     }
 
     #[test]

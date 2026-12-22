@@ -405,6 +405,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let l = l.clone();
         inst.license_of = Some(Box::new(move |g: &str| l.assigned_to(g)));
     }
+    inst.tear_down_stopped(&mut |line| eprintln!("limbo serve: {line}"));
     let srv = Arc::new(Server {
         store,
         actions: Arc::new(api::EngineActions(eng.clone())),
