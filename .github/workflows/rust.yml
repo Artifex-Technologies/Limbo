@@ -3,6 +3,7 @@
 name: rust
 on:
   push:
+    branches: [main] # a pull request's branch is tested by pull_request alone, not twice
     paths: ["rust/**", "testdata/**", "packaging/**", "scripts/netns-sinkhole.sh", "VERSION", ".github/workflows/rust.yml"]
   pull_request:
     paths: ["rust/**", "testdata/**", "packaging/**", "scripts/netns-sinkhole.sh", "VERSION", ".github/workflows/rust.yml"]
