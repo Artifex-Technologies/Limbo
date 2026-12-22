@@ -609,7 +609,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
 const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
-fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
+pub(super) fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
     let mut line = vec![];
     let mut b = [0u8; 1];
     while line.len() < limit {

@@ -29,6 +29,7 @@ backwards compatible; renaming or removing either is a contract change and needs
 | `guest.start` | before the guest is started | — |
 | `app.launch` | before the display client starts | `app` |
 | `guest.stop` | before teardown | — |
+| `guest.forget` | `limbo forget` (LIM-34, since 2026-12-22): before what a guest started by hand left is deleted | `files` (each path in quotes, a space between), `user` (who ran sudo) |
 | `policy.remove` | after the firewall table is removed | — |
 
 Events are written *before* the action they describe, so a crash mid-action

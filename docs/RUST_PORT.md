@@ -406,6 +406,9 @@ an answer) needs no entry when no fixture or case reaches it.
   flag fixtures' made-up instance flag set does not have). Go has neither command, so the differentials have no case of
   them; `cli/open.rs`'s tests and `tests/open_instance.rs` check them against a scripted socket and a temporary data
   folder, without starting pkexec or virt-viewer.
+- 2026-12-22, `limbo forget NAME [--delete-disk] [--yes]` (LIM-34, docs/ARCHITECTURE.md "Forgetting a guest started by
+  hand") and its event `guest.forget`: Go has neither, so the differentials have no case of them, and limbo's usage is
+  read with the new command in it. `cli/forget.rs`'s tests check it on temporary folders with a stand-in for libvirt.
 
 ## The switch: why not a week of shadow mode
 

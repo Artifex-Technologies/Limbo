@@ -9,6 +9,7 @@ pub mod capture;
 pub mod client;
 pub mod commands;
 pub mod flags;
+pub mod forget;
 pub mod goexec;
 pub mod image;
 pub mod local;

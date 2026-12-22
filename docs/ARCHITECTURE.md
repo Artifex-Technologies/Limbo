@@ -1100,3 +1100,21 @@ file, first-logon script and keys), and every file of the seed folder that holds
 is 0600, an older looser one included. libvirt still reads the CD: it hands each disk without `relabel='no'` to
 QEMU's user when the guest starts (the base images are the exception, section 12.1). A CD built before this fix keeps
 its mode until it is rebuilt or made 0600 by hand.
+
+### Forgetting a guest started by hand (2026-12-22, LIM-34)
+
+A guest started with `limbo up` is no instance, so `limbo instance remove` does not know it (over the sockets only
+registered instances can be changed), and `limbo down` keeps its record, its seed CD (with the guest's host key) and its
+console log. `sudo limbo forget NAME` deletes them. It is a command of its own, beside `up` and `down`, because it works
+as they do: root, on the state folder, with no socket route.
+
+- It refuses a guest libvirt still knows (running, paused or off) or whose network it knows, and a held guest (its files
+  are evidence), both asked before it shows anything and again after the answer; also when libvirt cannot be asked, a
+  registered instance, a validation run, and a name without a record.
+- It names every file it deletes and every one it leaves with the reason, asks for `yes` (`--yes` skips that), and writes
+  `guest.forget` to the log first. The record goes last, so a failed attempt can be repeated.
+- It deletes the guest's definitions, record, subnet entry and throwaway disk in the state folder, and the seed CD and the
+  console log its manifest names (with the log's older parts, `LOG.0` and so on, which libvirt starts when one is full), if they are plain files inside `/var/lib/limbo`, reached without any link, outside
+  `images`, `exchange`, `inbox` and other files of the state folder, and named by no other guest's record or instance. Its
+  own disk goes only with `--delete-disk`. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves
+  the host key pair there) stay and are listed. Its lines in the event log and a license assigned to it stay as they are.
