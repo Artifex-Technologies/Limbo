@@ -44,9 +44,10 @@ changing `policy`, `virt`, `engine`, `api`, `runs` or `quarantine` (the scripts 
 `LIMBO_IT_MODES="none"` limits a script to one network mode; `LIMBO_IT_BOOT_WAIT=N` sets the boot wait (x3 s). Run the
 scripts from a copy of the repository while editing: bash reads a script while it runs.
 
-CI (`.github/workflows/rust.yml`, on pushes that touch `rust/`, `testdata/`, `packaging/`, `scripts/netns-sinkhole.sh`,
+CI (`.github/workflows/rust.yml`, on pull requests and merges to `main` that touch `rust/`, `testdata/`, `packaging/`, `scripts/netns-sinkhole.sh`,
 `VERSION`): fmt, clippy `-D warnings`, the tests, the sinkhole namespace check, the CLI and daemon differential runs against
-the Go referee (with real nft for NFLOG), `cargo audit` (weekly too). Watch a push by its full SHA: `gh run list --commit <sha>`.
+the Go referee (with real nft for NFLOG), `cargo audit` (weekly too). Watch a pull request with `gh pr checks N`, a merge by its
+full SHA: `gh run list --commit <sha>`.
 
 ## 3. Rules
 
