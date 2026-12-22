@@ -418,6 +418,13 @@ an answer) needs no entry when no fixture or case reaches it.
   only the instance that is off. In the rehearsal (`--from-host`) the fake libvirt knows no guest, so the pass may ask
   about the copied records and must change nothing: any command it ran, or record it removed, would be a difference.
   `tests/stopped_at_start.rs` has the rest (held, by hand, being started, a failure).
+- 2026-12-22, a validation run's seed CD is owner-only (LIM-38): Go let xorriso make it under the umask (0644); the Rust
+  limbo makes it a new 0600 file first and removes it when the build fails, as `limbo seed` does (one function,
+  `provision::private_cd`). The xorriso line is Go's. In `runs.json` six cases leave a run's folder (its
+  teardown failed), so their files now list `seed.iso` with mode 600 (empty: the fixture's runner makes no CD). That line was put
+  into the fixture by hand, on purpose: its Go writer is in no repository. The daemon differential reads the mode of the
+  one such CD its Go daemon leaves as 0600, which the Rust daemon's must be. `runs.rs`'s test checks the mode before
+  xorriso's first byte, the failed build, and that the guest's definition leaves the CD's label to libvirt.
 
 ## The switch: why not a week of shadow mode
 

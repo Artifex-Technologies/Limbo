@@ -890,6 +890,11 @@ def main():
         reps[name] = json.load(open(rep))
         reps[name + "_norm"] = normalise(reps[name], root, images)
     a, b = reps["go_norm"], reps["rs_norm"]
+    # a run's seed CD is owner-only (LIM-38, docs/RUST_PORT.md "Changed since the Go build left"): Go's 0644 is read as the
+    # 0600 the Rust limbo's must have, for a run whose folder is left because its teardown failed
+    for path, f in a["files"].items():
+        if re.fullmatch(r"state/runs/r\d{8}/seed\.iso", path) and f["mode"] == "0o644":
+            f["mode"] = "0o600"
     diffs = []
 
     def cmp(path, x, y):
