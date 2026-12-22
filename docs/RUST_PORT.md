@@ -406,6 +406,18 @@ an answer) needs no entry when no fixture or case reaches it.
   flag fixtures' made-up instance flag set does not have). Go has neither command, so the differentials have no case of
   them; `cli/open.rs`'s tests and `tests/open_instance.rs` check them against a scripted socket and a temporary data
   folder, without starting pkexec or virt-viewer.
+- 2026-12-22, one pass at the daemon's start over guests that stopped by themselves (LIM-39, docs/ARCHITECTURE.md "Known
+  weaknesses"): Go left their network, table and responder until the next stop or start. The Rust daemon asks libvirt
+  (`virsh list --name --inactive --without-managed-save`), only when an instance has a started guest's record, and
+  tears down those that are off, with the commands of a stop. `up` also holds `starts.lock` in the state folder. A
+  teardown no longer reports a network that is not active or a table that does not exist (as after a restart of the
+  host) as a failure; every other failure of `net-destroy` and `nft` is still one. No fixture reaches either. The CLI
+  differential leaves an empty 0600 `starts.lock` out of the Rust side's files; the daemon differential leaves that
+  question out of the command logs (as `dominfo`) and has a phase of its own that checks each daemon against what it
+  must do: with libvirt unreachable neither tears anything down, with libvirt answering only the Rust one does, and
+  only the instance that is off. In the rehearsal (`--from-host`) the fake libvirt knows no guest, so the pass may ask
+  about the copied records and must change nothing: any command it ran, or record it removed, would be a difference.
+  `tests/stopped_at_start.rs` has the rest (held, by hand, being started, a failure).
 - 2026-12-22, a validation run's seed CD is owner-only (LIM-38): Go let xorriso make it under the umask (0644); the Rust
   limbo makes it a new 0600 file first and removes it when the build fails, as `limbo seed` does (one function,
   `provision::private_cd`). The xorriso line is Go's. In `runs.json` six cases leave a run's folder (its
@@ -432,7 +444,8 @@ applied by one, a release by the other). So instead of a live shadow:
    wrote, on the real files, and changes nothing.
 3. **The real-guest scripts against the Rust daemon** (`LIMBO_RS=...`), as for any change to these packages.
 4. **A direct switch** with the Go daemon one command away. Switching is a daemon restart, which Limbo already handles:
-   the state files are shared, running guests keep running, and the startup reap is the same in both.
+   the state files are shared, running guests keep running, and the startup reap is the same in both (since LIM-39 the
+   Rust daemon also tears down instances that are off, above).
 
 ## Rerunning the checks (root for the second step)
 

@@ -72,12 +72,31 @@ pub fn create_temp(dir: &str, pattern: &str) -> io::Result<(File, String)> {
     Err(io::Error::other("create_temp: no free name"))
 }
 
-/// An exclusive flock on `path` (made 0600, never through a link), held until the guard drops.
+/// A flock on `path` (made 0600, never through a link), held until the guard drops.
 pub struct FileLock(#[allow(dead_code)] File);
 
+/// The lock held alone, once everyone else has let go of it.
 pub fn lock_file(path: &str) -> io::Result<FileLock> {
+    flock(path, rustix::fs::FlockOperation::LockExclusive)
+}
+
+/// As [`lock_file`], shared: any number of holders, none while someone holds it alone.
+pub fn lock_file_shared(path: &str) -> io::Result<FileLock> {
+    flock(path, rustix::fs::FlockOperation::LockShared)
+}
+
+/// As [`lock_file`], without waiting: None while anyone holds it.
+pub fn try_lock_file(path: &str) -> io::Result<Option<FileLock>> {
+    match flock(path, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(l) => Ok(Some(l)),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn flock(path: &str, how: rustix::fs::FlockOperation) -> io::Result<FileLock> {
     let f = OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
-    rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive)?;
+    rustix::fs::flock(&f, how)?;
     Ok(FileLock(f))
 }
 

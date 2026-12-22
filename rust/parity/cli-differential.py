@@ -2302,6 +2302,10 @@ def run_one(binary, case, base, rust=False):
             os.close(master)
     res["requests"] = srv.requests
     res["files"] = snapshot(work, case.get("norm", []))
+    if rust:
+        # the lock the Rust limbo's starts hold (LIM-39, docs/RUST_PORT.md): empty and root's alone, or it is a difference
+        empty = "file 600 " + hashlib.sha256(b"").hexdigest()[:16]
+        res["files"] = {k: v for k, v in res["files"].items() if (os.path.basename(k), v) != ("starts.lock", empty)}
     if case.get("rs_check"):
         # the Rust limbo's evidence, checked above; Go never writes it; and the files the case's check reads (rs_own)
         res["files"] = {k: v for k, v in res["files"].items()

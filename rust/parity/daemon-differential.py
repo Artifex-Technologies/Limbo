@@ -18,6 +18,8 @@ from /proc for both.
 Then the passthrough phase (not with --from-host): the reboot-needed marker across restarts of the daemon, on a made-up
 host (os-release, one PCI device in a sysfs folder of the test's own, the boot id: each bound over the real one inside
 the namespace; nothing of this computer's hardware is seen or touched; the fake virsh moves the device's driver link).
+Before it, the stopped-guests phase (not with --from-host either): a guest that powered itself off while the daemon was
+away, which only the Rust daemon tears down at its start (LIM-39), so each daemon is checked against what it must do.
 
 Exit status 0 when the two agree.
 """
@@ -56,12 +58,18 @@ case "$me" in
       start) [ -e "$R/virsh/defined/$2" ] || { echo "error: failed to get domain '$2'" >&2; exit 1; }; touch "$R/virsh/running/$2"
         # the passthrough phase's device: libvirt (managed='yes') moves it to vfio-pci for the guest
         [ -L "$R/hw/pci/0000:03:00.0/driver" ] && ln -sfn vfio-pci "$R/hw/pci/0000:03:00.0/driver" ;;
-      destroy) [ -e "$R/virsh/running/$2" ] || { echo "error: domain is not running" >&2; exit 1; }; rm -f "$R/virsh/running/$2"
+      destroy) [ -e "$R/virsh/libvirts-words" ] && [ ! -e "$R/virsh/running/$2" ] && {
+          echo "error: Requested operation is not valid: domain is not running" >&2; exit 1; }
+        [ -e "$R/virsh/running/$2" ] || { echo "error: domain is not running" >&2; exit 1; }; rm -f "$R/virsh/running/$2"
         # ... and gives it back to its driver, unless the phase says the card did not come back
         [ -L "$R/hw/pci/0000:03:00.0/driver" ] && [ ! -e "$R/hw/stuck" ] && ln -sfn nouveau "$R/hw/pci/0000:03:00.0/driver" ;;
       undefine) [ -e "$R/virsh/defined/$2" ] || { echo "error: failed to get domain '$2'" >&2; exit 1; }; rm -f "$R/virsh/defined/$2" ;;
       dominfo) [ -e "$R/virsh/defined/$2" ] || { echo "error: failed to get domain '$2'" >&2; exit 1; } ;;
-      list) ls "$R/virsh/running" ;;
+      list) [ -e "$R/virsh/unreachable" ] && { echo "error: failed to connect to the hypervisor" >&2; exit 1; }
+        case " $* " in
+          *" --inactive "*) for n in $(ls "$R/virsh/defined"); do [ -e "$R/virsh/running/$n" ] || echo "$n"; done ;;
+          *) ls "$R/virsh/running" ;;
+        esac ;;
     esac ;;
   qemu-img)
     if [ "$1" = "create" ]; then
@@ -400,6 +408,48 @@ def stop_daemon(p):
         return "killed"
 
 
+def stopped_phase(cmd, env, root, socks, img, sha):
+    """Guests a daemon finds at its start (LIM-39): the instance napper powered itself off meanwhile, the instance awake
+    runs, byhand (started by hand, no instance) is off. First with a libvirt that cannot be asked, then with one that can.
+    The state folder and libvirt are made up as `up` leaves them: a start needs /dev/kvm, which CI has not."""
+    virsh, state = os.path.join(root, "virsh"), os.path.join(root, "state")
+    made = []
+
+    def put(path, text):
+        write(path, text, 0o600)
+        made.append(path)
+
+    for n in ("napper", "awake", "byhand"):
+        m = manifest(img, sha, n)
+        if n != "byhand":
+            put(os.path.join(root, "instances", n + ".json"), '{"manifest":%s}' % m)
+        put(os.path.join(state, n + ".manifest.json"), m)
+        put(os.path.join(state, n + ".network.xml"), "<network/>")
+        put(os.path.join(state, n + ".domain.xml"), "<domain/>")
+        put(os.path.join(virsh, "defined", "limbo-" + n), "")
+    put(os.path.join(virsh, "running", "limbo-awake"), "")
+    put(os.path.join(virsh, "libvirts-words"), "")
+    tools = os.path.join(root, "tools.log")
+    out = {}
+    for step in ("unreachable", "asked"):
+        if step == "unreachable":
+            put(os.path.join(virsh, "unreachable"), "")
+        else:
+            os.unlink(os.path.join(virsh, "unreachable"))
+        seen = os.path.getsize(tools)
+        p = start_daemon(cmd, env, root, socks)
+        with open(tools, errors="replace") as f:
+            f.seek(seen)
+            ran = [l for l in f.read().split("\n") if l]
+        states = {n: json.loads(http(socks["admin"], "GET", "/v1/instances/" + n, "")[2]).get("state") for n in ("napper", "awake")}
+        out[step] = {"ran": ran, "states": states, "exit": stop_daemon(p),
+                     "records": sorted(n[:-len(".manifest.json")] for n in os.listdir(state) if n.endswith(".manifest.json"))}
+    for path in made:
+        if os.path.exists(path):
+            os.unlink(path)
+    return out
+
+
 def passthrough_phase(cmd, env, root, socks, runs):
     """A device that does not come back after a run blocks passthrough until the host reboots. systemd empties the run
     folder at every stop of limbo.service (RuntimeDirectory=), so the block must outlast a restart of the daemon and
@@ -607,6 +657,7 @@ def inner(args):
               "events": open(os.path.join(root, "state", "events.jsonl"), errors="replace").read(),
               "files": files, "qids": qids, "lics": lics, "runs": runs}
     if not args.from_host:
+        report["stopped"] = stopped_phase(cmd, env, root, socks, img, sha)
         report["passthrough"] = passthrough_phase(cmd, env, root, socks, runs)
     json.dump(report, open(args.report, "w"), indent=1)
 
@@ -676,6 +727,32 @@ def passthrough_failures(rep):
     stopped = steps.get("restart: stopped", {})
     if not stopped.get("state_marker", "").startswith("boot_id " + BOOT_A + "\n"):
         bad.append("the state folder's marker does not name the boot: %r" % stopped.get("state_marker"))
+    return bad
+
+
+def stopped_failures(name, rep):
+    """The stopped-guests phase (LIM-39): Go leaves everything; Rust tears down napper, and nothing when libvirt cannot be
+    asked. Neither touches awake or byhand."""
+    bad = []
+    steps = rep.get("stopped", {})
+    everyone = {"awake", "byhand", "napper"}
+    for step in ("unreachable", "asked"):
+        s = steps.get(step, {"ran": [], "records": [], "states": {}})
+        # (a run the main script left unfinished is cleared away at every start, by both daemons)
+        changes = [l for l in s["ran"] if " list " not in l and not re.search(r"\br[0-9a-f]{8}\b|limbo_r[0-9a-f]{8}\b", l)]
+        off = name == "rs" and step == "asked"
+        want = ["virsh -c qemu:///system %s limbo-napper" % c for c in ("destroy", "undefine", "net-destroy", "net-undefine")]
+        want.append("nft delete table inet limbo_napper")
+        if off and [l for l in want if l not in changes]:
+            bad.append("%s: napper is not torn down: %s" % (step, changes))
+        # (ufw's lines, where this computer has it on, name the bridge lb-napper)
+        if [l for l in changes if not off or "napper" not in l]:
+            bad.append("%s: commands that must not run: %s" % (step, changes))
+        # (another phase's leftovers may be beside these three)
+        if everyone & set(s["records"]) != everyone - ({"napper"} if off else set()):
+            bad.append("%s: the records left are %s" % (step, s["records"]))
+    if steps.get("asked", {}).get("states") != {"napper": "stopped", "awake": "running"}:
+        bad.append("asked: the states are %s" % steps.get("asked", {}).get("states"))
     return bad
 
 
@@ -750,6 +827,9 @@ def normalise(rep, root, images):
     # there is no /dev/kvm to start it, as in CI). `dominfo` only asks; it is left out on both sides, and every command
     # that changes something, and every answer, is still compared.
     out["tools"] = [l for l in out["tools"] if not l.startswith("virsh -c qemu:///system dominfo ")]
+    # which started instances are off, asked at the start (LIM-39, the same list): with --from-host the copied state may
+    # hold some. The question is left out; what a daemon then does is not, and here (libvirt has no guest) it is nothing.
+    out["tools"] = [l for l in out["tools"] if not l.startswith("virsh -c qemu:///system list --name --inactive ")]
     return out
 
 
@@ -835,7 +915,8 @@ def main():
     expected = []
     if not args.from_host:
         for name in ("go", "rs"):
-            expected += ["%s: %s" % (name, f) for f in passthrough_failures(reps[name])]
+            expected += ["PASSTHROUGH PHASE: %s: %s" % (name, f) for f in passthrough_failures(reps[name])]
+            expected += ["STOPPED-GUESTS PHASE: %s: %s" % (name, f) for f in stopped_failures(name, reps[name])]
     json.dump({"go": a, "rs": b, "diffs": [{"at": p, "go": x, "rs": y} for p, x, y in diffs]}, open(os.path.join(out, "differential.json"), "w"), indent=1)
     fig = {k: reps[k]["figures"] for k in ("go", "rs")}
     json.dump(fig, open(os.path.join(out, "figures.json"), "w"), indent=1)
@@ -847,7 +928,7 @@ def main():
             k, f["start_seconds"], f["after_start"].get("VmRSS"), f["after_start"].get("Pss"), f["after_start"].get("Threads"),
             f["after_script"].get("VmRSS"), f["after_script"].get("Pss"), f["idle_seconds"], f["idle_cpu_ticks"], f["idle_ctx_switches"]))
     for f in expected:
-        print("PASSTHROUGH PHASE: " + f)
+        print(f)
     if diffs:
         print("%d DIFFERENCES (details in %s):" % (len(diffs), os.path.join(out, "differential.json")))
         for p, x, y in diffs[:40]:
@@ -856,7 +937,8 @@ def main():
     if expected:
         sys.exit(1)
     print("NO DIFFERENCE: answers, events, host commands and state files are identical once normalised" +
-          ("" if args.from_host else "; the passthrough block outlasted two restarts and ended with the reboot"))
+          ("" if args.from_host else "; the passthrough block outlasted two restarts and ended with the reboot;"
+           " only the Rust daemon tore down the guest that had stopped, and only once libvirt could be asked"))
 
 
 if __name__ == "__main__":

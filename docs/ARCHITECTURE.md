@@ -1060,11 +1060,21 @@ Known weaknesses:
   but such a guest has no record in `subnets.json` (`limbo address` cannot find it).
 - A guest that powers itself off (or crashes) keeps its libvirt network, its nftables
   table and, in sinkhole mode, its responder until it is stopped (`limbo instance stop`,
-  `limbo down`) or started again, which tears the leftovers down first: Limbo does not
-  watch guests' state. The Settings page already shows such a guest as stopped. Since
-  2026-12-02 (LIM-36) that stop is clean: before, `virsh destroy` of the shut-off domain
-  failed, so the stop reported `stop_failed` and left the started guest's files behind
-  (everything else was torn down).
+  `limbo down`), started again, which tears the leftovers down first, or, for an
+  instance, until the daemon starts: Limbo does not watch guests' state.
+  Since 2026-12-22 (LIM-39) `limbo serve` makes one pass before it opens its sockets. It
+  tears down only a registered instance that `up` recorded in the state folder, that is
+  not held, and that libvirt reports as defined and off (`virsh list --inactive
+  --without-managed-save`, asked again right before each teardown). So a guest that runs,
+  is paused, shuts down or has its memory saved is not in that list; a guest that is
+  being started is protected by a lock every start holds (`starts.lock` in the state
+  folder: while anyone holds it, the pass does nothing); a guest without an instance, or
+  without a record, is left alone. When libvirt cannot be asked (an error, or no answer
+  in 20 seconds) nothing is torn down and the journal says so.
+  The Settings page already shows such a guest as stopped. Since 2026-12-02 (LIM-36)
+  that stop is clean: before, `virsh destroy` of the shut-off domain failed, so the stop
+  reported `stop_failed` and left the started guest's files behind (everything else was
+  torn down).
 
 Fixed 2026-11-05 (were known weaknesses). Verified on the owner's PC with the new
 build run as root from a copy of the repo (the installed daemon was not touched):
