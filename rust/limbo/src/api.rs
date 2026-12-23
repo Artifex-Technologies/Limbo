@@ -55,6 +55,7 @@ pub enum R {
     GuestDown,
     SampleRun,
     RunGet,
+    RunStop,
     AgentRunsStop,
     Status,
     GetSettings,
@@ -164,16 +165,17 @@ pub fn routes(p: Principal, s: Present) -> Vec<Route<R>> {
         v.push(rt("GET", "/v1/profiles", R::Profiles));
         v.push(rt("POST", "/v1/runs", R::StartRun));
         v.push(rt("GET", "/v1/runs/{id}", R::RunGet));
+        v.push(rt("POST", "/v1/runs/{id}/stop", R::RunStop));
     }
     v
 }
 
 /// The routes an automated actor may have. control.sock: open, read, raise and annotate holds, and ask whether a guest
-/// exists (restrict only). agent.sock: list profiles, start and read validation runs.
+/// exists (restrict only). agent.sock: list profiles, start, read and stop validation runs.
 pub fn allowed_for(p: Principal, r: R) -> bool {
     match p {
         Principal::Control => matches!(r, R::QOpen | R::QList | R::QGet | R::QRaise | R::QAdvisory | R::GuestExists),
-        Principal::Agent => matches!(r, R::Profiles | R::StartRun | R::RunGet),
+        Principal::Agent => matches!(r, R::Profiles | R::StartRun | R::RunGet | R::RunStop),
         Principal::Admin | Principal::User => true,
     }
 }
@@ -212,6 +214,7 @@ mod proofs {
                     | R::RemoveLicense
                     | R::RevealLicense
                     | R::SampleRun
+                    | R::RunStop
                     | R::AgentRunsStop
                     | R::QOpen
                     | R::QRaise
@@ -249,6 +252,8 @@ pub trait RunService: Send + Sync {
     fn samples(&self) -> bool;
     fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64) -> Result<String, Refusal>;
     fn stop_agent_runs(&self) -> i64;
+    /// One of them: whether it was still running, None when there is none with that id.
+    fn stop_agent_run(&self, id: &str) -> Option<bool>;
 }
 
 pub struct EngineActions(pub Arc<crate::engine::Engine>);
@@ -310,6 +315,9 @@ impl RunService for crate::runs::Manager {
     }
     fn stop_agent_runs(&self) -> i64 {
         crate::runs::Manager::stop_agent_runs(self)
+    }
+    fn stop_agent_run(&self, id: &str) -> Option<bool> {
+        crate::runs::Manager::stop_agent_run(self, id)
     }
 }
 
@@ -411,6 +419,15 @@ fn plain(status: u16, s: impl Into<String>) -> Fail {
 
 fn coded(status: u16, code: &str, remedy: &str, msg: String) -> Fail {
     Fail::Coded(status, Refusal::new(Some(status), code, remedy, msg))
+}
+
+fn no_run() -> Fail {
+    coded(
+        404,
+        "run_unknown",
+        "the id may have expired or Limbo restarted (its guest is destroyed either way); start the run again",
+        "there is no run with that id".into(),
+    )
 }
 
 /// The JSON every failure carries.
@@ -738,6 +755,7 @@ impl Server {
             R::GuestDown => self.down(&cx),
             R::SampleRun => self.start_sample(&cx),
             R::RunGet => self.get_run(&cx),
+            R::RunStop => self.stop_run(&cx),
             R::AgentRunsStop => Ok((200, Obj::new().int("stopped", self.runs.as_ref().map_or(0, |r| r.stop_agent_runs())).end())),
             R::Profiles => Ok(self.profiles()),
             R::StartRun => self.start_run(&cx),
@@ -1012,13 +1030,14 @@ impl Server {
     fn get_run(&self, cx: &Ctx) -> Out {
         match self.runs.as_ref().and_then(|r| r.get_json(&cx.val("id"))) {
             Some(j) => Ok((200, j)),
-            None => Err(coded(
-                404,
-                "run_unknown",
-                "the id may have expired or Limbo restarted (its guest is destroyed either way); start the run again",
-                "there is no run with that id".into(),
-            )),
+            None => Err(no_run()),
         }
+    }
+
+    /// Answered at once; the guest is gone some seconds later, and the run's result then says that it was stopped.
+    fn stop_run(&self, cx: &Ctx) -> Out {
+        let running = self.runs.as_ref().and_then(|r| r.stop_agent_run(&cx.val("id"))).ok_or_else(no_run)?;
+        Ok((200, Obj::new().bool("stopped", running).end()))
     }
 
     // ---- the Settings page ----

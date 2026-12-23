@@ -26,7 +26,7 @@ fn control_and_agent_have_no_loosening_route_exhaustively() {
             );
         }
         for r in api::routes(Principal::Agent, s) {
-            assert!(matches!(r.id, R::Profiles | R::StartRun | R::RunGet), "agent.sock has {:?}", r.id);
+            assert!(matches!(r.id, R::Profiles | R::StartRun | R::RunGet | R::RunStop), "agent.sock has {:?}", r.id);
         }
     }
 }
@@ -49,6 +49,7 @@ fn user_sock_never_has_verdicts_or_root_routes_exhaustively() {
                     | R::RemoveLicense
                     | R::RevealLicense
                     | R::SampleRun
+                    | R::RunStop
                     | R::AgentRunsStop
                     | R::QOpen
                     | R::QRaise
@@ -117,6 +118,7 @@ fn fuzz_http_request_smoke() {
         b"POST /v1//guests/x/down HTTP/1.1\r\n\r\n",
         b"DELETE /v1/instances/lab HTTP/1.1\r\n\r\n",
         b"POST /v1/agent-runs/stop HTTP/1.0\r\n\r\n",
+        b"POST /v1/runs/r00000001/stop HTTP/1.1\r\n\r\n",
     ];
     smoke(fuzzing::http_request, seeds);
 }

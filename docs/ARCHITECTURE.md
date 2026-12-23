@@ -321,7 +321,9 @@ license later. The path:
    (`access.user`) with a password made once and kept in `DIR/windows-password`, no Microsoft account or online
    screens, Remote Desktop with RemoteApp for any program, Windows' own OpenSSH server with Limbo's key and a host key
    made on the host (pinned in the manifest, as for Linux guests). A license assigned to the guest in Limbo's store goes
-   into the answer file when seed runs as root; without one Windows installs keyless (an evaluation edition).
+   into the answer file when seed runs as root, and its key chooses the edition: Microsoft's ordinary ISO holds several (Home,
+   Pro and others), and Setup installs the one the key is for. Without a license Windows installs keyless, from the first image
+   on the ISO (an evaluation edition).
 2. A persistent Windows instance whose base image is an empty disk, with `windows.iso` (attached as a second CD; the
    guest boots the disk first, so an empty disk falls through to it) and the seed CD: `limbo up` installs Windows,
    and the script shuts the guest down when it is done. `limbo screenshot` shows its screen meanwhile (Windows guests

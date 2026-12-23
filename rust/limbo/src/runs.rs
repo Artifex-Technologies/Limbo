@@ -11,7 +11,7 @@ use crate::image::{CheckErr, Proofs};
 use crate::manifest::{self, Manifest};
 use crate::{detail, go_struct, gotext, provision, sys, virt, Refusal};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +60,7 @@ pub const CODE_REBOOT_REQUIRED: &str = "reboot_required";
 pub const CODE_OUTPUT_TRUNC: &str = "output_truncated";
 pub const CODE_TEARDOWN_FAILED: &str = "teardown_failed";
 pub const CODE_CONTAINED: &str = "contained";
+pub const CODE_STOPPED: &str = "stopped";
 pub const CODE_MORE: &str = "more";
 
 fn new_err(code: &str, remedy: &str, msg: String) -> Refusal {
@@ -304,6 +305,8 @@ struct State {
     dev_held: HashMap<String, Vec<String>>,
     kinds: HashMap<String, &'static str>,
     cancels: HashMap<String, Arc<AtomicBool>>,
+    /// the runs ended by `stop_agent_run`
+    stopped: HashSet<String>,
 }
 
 pub struct Manager {
@@ -459,6 +462,20 @@ impl Manager {
             }
         }
         n
+    }
+
+    /// Ends one agent run now, for the agent that started it (LIM-42): whether it was still running. None when there is no
+    /// such run; a sample run is root's, and here there is none.
+    pub fn stop_agent_run(&self, id: &str) -> Option<bool> {
+        let mut st = self.lock();
+        match st.kinds.get(id) {
+            Some(k) if *k != AGENT => return None,
+            Some(_) => {}
+            None => return st.results.contains_key(id).then_some(false),
+        }
+        st.cancels.get(id)?.store(true, Ordering::SeqCst);
+        st.stopped.insert(id.to_string());
+        Some(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -677,6 +694,7 @@ impl Manager {
             c.store(true, Ordering::SeqCst);
         }
         st.kinds.remove(id);
+        st.stopped.remove(id);
     }
 
     fn execute(&self, ctx: &Ctx, id: &str, p: &Profile, command: &str, stdin: Option<(Vec<u8>, bool)>, limit: Duration) {
@@ -765,6 +783,14 @@ impl Manager {
             if !leaked {
                 let _ = std::fs::remove_dir_all(&run_dir);
             }
+        }
+        // whatever a stop broke off, the stop is what ended the run; one that came after the command changes nothing
+        if fail.is_some() && self.lock().stopped.contains(id) {
+            fail = Some(new_err(
+                CODE_STOPPED,
+                "start it again if its result is still wanted",
+                "the run was stopped by the program that started it".into(),
+            ));
         }
         let (status, note): (&str, Option<Refusal>) = if let Some(f) = fail {
             ("failed", Some(f))
