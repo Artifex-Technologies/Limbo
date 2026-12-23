@@ -26,7 +26,7 @@ Sarina still cannot release anything.
 | --- | --- | --- | --- | --- |
 | `admin.sock` | `0600` root | the human (`limbo quarantine ...`, via sudo) | everything below, plus **verdicts**, clear, destroy | — |
 | `control.sock` | `0660` group `limbo-heimdall` | Heimdall | open a quarantine, raise its level, attach an advisory, list; ask whether a guest still exists (`GET /v1/guests/{name}`: 200 `{"name","exists":true}` or 404 `{"exists":false}`; read-only, 2026-11-07; see "A guest without its manifest copy") | verdicts, lowering a level, releasing, starting/stopping guests |
-| `agent.sock` | `0660` group `limbo-agent` | Sarina | start validation runs, read their results, list validation profiles | touch quarantines, touch any guest not created by a run, choose a manifest |
+| `agent.sock` | `0660` group `limbo-agent` | Sarina | start validation runs, read their results, stop them, list validation profiles | touch quarantines, touch any guest not created by a run, choose a manifest |
 
 The server records the peer's uid/pid (`SO_PEERCRED`) in the audit log for every
 request. Socket permissions are the access control; the peer record is evidence.
@@ -105,7 +105,8 @@ happened, so an update can be tried somewhere that does not matter.
   Sarina therefore cannot choose the network mode, the image, shares or devices.
 - Each run gets a throwaway guest name, a fresh overlay and its own network, and
   is torn down when it ends, whatever the outcome.
-- Timeout and output size are capped server-side.
+- Timeout and output size are capped server-side. `POST /v1/runs/{id}/stop` ends a run before that, for a caller whose own
+  user broke off: only a run started over this socket, never a sample run of root's.
 - The result (exit status, truncated stdout/stderr, duration) is evidence for
   Sarina to reason over and for a human to approve the real update. **Sarina
   never applies the real update through this path.** A run proves the update

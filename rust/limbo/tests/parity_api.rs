@@ -131,6 +131,9 @@ impl RunService for PRuns {
         *n += 1;
         *n
     }
+    fn stop_agent_run(&self, _: &str) -> Option<bool> {
+        unreachable!("the Go daemon has no such route")
+    }
 }
 
 struct PSettings {

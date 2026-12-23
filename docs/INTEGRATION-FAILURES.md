@@ -65,6 +65,7 @@ the code above; `run.end` repeats it in `detail.code`.
 | Command's own ssh-like failure other than the above | `run_failed` | `Limbo could not run the command in the guest (this is not the command failing)` | Executor error that is not a connection loss | Retry; read `journalctl -u limbo` |
 | Teardown did not finish | `teardown_failed` on a `done` result | `the command ran but cleaning up the guest did not finish` | `Down` returned an error; the run's state directory is kept as a marker | The next `limbo serve` start retries it; or destroy by hand (below) |
 | Client disconnects mid-run | none | nothing; the run continues, is torn down, and its result stays readable for the last 50 runs | The run uses a context detached from the request | Poll `GET /v1/runs/{id}` |
+| Run stopped over the socket (`POST /v1/runs/{id}/stop`, LIM-42) | `stopped`, `status: failed` | `the run was stopped by the program that started it` | The stop marks the run and ends its boot or command | Start it again if its result is still wanted |
 | Unknown or expired run id | `run_unknown` | `there is no run with that id` | Not in the in-memory table | Start again |
 
 Failure inside `limbo serve` itself, before any request (not root, missing
