@@ -106,12 +106,10 @@ pub fn build_with_host_key(m: &Manifest, hk: Option<(&[u8], &[u8])>) -> Result<S
 pub struct WindowsOptions {
     /// The local account's password: 12 to 127 printable characters.
     pub password: String,
-    /// The license's key, or "" for an edition that takes none.
+    /// The license's key, which chooses the edition to install; "" for an evaluation, which takes none.
     pub product_key: String,
     /// The guest's sshd host key pair, made on the host: (private, public), as the files hold them.
     pub host_key: Option<(Vec<u8>, Vec<u8>)>,
-    /// The edition inside the ISO's install.wim (1 when 0 or less).
-    pub image_index: i64,
 }
 
 /// The first-logon script's name on the seed CD.
@@ -167,7 +165,6 @@ pub fn build_windows(m: &Manifest, o: &WindowsOptions) -> Result<Vec<(String, Ve
     let Some((private, public)) = o.host_key.as_ref().filter(pair_ok) else {
         return Err("provision: a Windows guest needs its host key pair".into());
     };
-    let index = if o.image_index <= 0 { 1 } else { o.image_index };
     let mut computer: String = format!("LIMBO-{}", crate::gotext::to_upper(&m.name))
         .chars()
         .map(|c| if c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-' { c } else { '-' })
@@ -175,19 +172,20 @@ pub fn build_windows(m: &Manifest, o: &WindowsOptions) -> Result<Vec<(String, Ve
     if computer.len() > 15 {
         computer = crate::gotext::byte_prefix(&computer, 15);
     }
-    let key = if o.product_key.is_empty() {
-        String::new()
+    // Microsoft's ordinary ISO holds several editions, and Setup installs the one its key is for: naming an image beside the
+    // key as well would refuse every other edition's (LIM-50). An evaluation ISO has no key to go by, so there it is the first.
+    let (image, key) = if o.product_key.is_empty() {
+        (FIRST_IMAGE, String::new())
     } else {
-        format!(
+        let key = format!(
             "\n        <ProductKey>\n          <Key>{}</Key>\n          <WillShowUI>Never</WillShowUI>\n        </ProductKey>",
             o.product_key
-        )
+        );
+        ("", key)
     };
     let (user, pass) = (xml_esc(&m.access.user), xml_esc(&o.password));
-    let answer = fill(
-        ANSWER_FILE,
-        &[index.to_string(), key, computer, user.clone(), pass.clone(), user, pass, SETUP_SCRIPT.into(), SETUP_SCRIPT.into()],
-    );
+    let answer =
+        fill(ANSWER_FILE, &[image.into(), key, computer, user.clone(), pass.clone(), user, pass, SETUP_SCRIPT.into(), SETUP_SCRIPT.into()]);
     let mut public = crate::cli::commands::trim_space(public).to_vec();
     public.push(b'\n');
     Ok(vec![
@@ -198,6 +196,15 @@ pub fn build_windows(m: &Manifest, o: &WindowsOptions) -> Result<Vec<(String, Ve
         ("ssh_host_ed25519_key.pub".into(), public),
     ])
 }
+
+/// Which image of the ISO to install, for the answer file without a key.
+const FIRST_IMAGE: &str = "
+          <InstallFrom>
+            <MetaData wcm:action=\"add\">
+              <Key>/IMAGE/INDEX</Key>
+              <Value>1</Value>
+            </MetaData>
+          </InstallFrom>";
 
 /// The answer file (Go's answerFile, a Sprintf template).
 const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -251,13 +258,7 @@ const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
         </Disk>
       </DiskConfiguration>
       <ImageInstall>
-        <OSImage>
-          <InstallFrom>
-            <MetaData wcm:action="add">
-              <Key>/IMAGE/INDEX</Key>
-              <Value>%d</Value>
-            </MetaData>
-          </InstallFrom>
+        <OSImage>%s
           <InstallTo>
             <DiskID>0</DiskID>
             <PartitionID>1</PartitionID>

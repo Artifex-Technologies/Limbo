@@ -196,7 +196,7 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
             }
         }
     }
-    let o = provision::WindowsOptions { password: gotext::lossy(trim_space(&pw)), product_key: key.clone(), host_key: hk, image_index: 0 };
+    let o = provision::WindowsOptions { password: gotext::lossy(trim_space(&pw)), product_key: key.clone(), host_key: hk };
     let mut files = provision::build_windows(m, &o)?;
     files.sort_by(|a, b| a.0.cmp(&b.0)); // Go writes them sorted by name since 2026-11-11 (a map's order before)
     let cd = sys::join(&[dir, "cd"]);
@@ -208,7 +208,8 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
         on_cd.push(p);
     }
     if !key.is_empty() {
-        let _ = writeln!(io.out, "the license assigned to this guest goes into its answer file");
+        let _ =
+            writeln!(io.out, "the license assigned to this guest goes into its answer file: Windows installs the edition its key is for");
     } else {
         let _ =
             writeln!(io.out, "no license is assigned to this guest: its Windows installs without a product key (an evaluation edition)");

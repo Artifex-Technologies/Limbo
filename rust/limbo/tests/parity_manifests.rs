@@ -88,19 +88,24 @@ fn manifests_virt_policy_provision_match_go() {
                     }
                 } else {
                     let op = &i["opts"];
-                    let opts = provision::WindowsOptions {
-                        password: s(&op["Password"]),
-                        product_key: s(&op["ProductKey"]),
-                        host_key: hk,
-                        image_index: op["ImageIndex"].as_i64().unwrap_or(0),
-                    };
+                    // Go named an image of the ISO in every answer file: the first, or one that nothing could ask for
+                    if op["ImageIndex"].as_i64().unwrap_or(0) > 1 {
+                        continue;
+                    }
+                    let opts = provision::WindowsOptions { password: s(&op["Password"]), product_key: s(&op["ProductKey"]), host_key: hk };
                     let r = provision::build_windows(&m, &opts);
                     let what = format!("windows seed {doc} {op}");
                     d.eq(&format!("{what} error"), &errtext(&r), &s(&o["error"]));
                     let got: std::collections::BTreeMap<String, String> =
                         r.unwrap_or_default().into_iter().map(|(k, v)| (k, String::from_utf8(v).unwrap())).collect();
-                    let want: std::collections::BTreeMap<String, String> =
+                    let mut want: std::collections::BTreeMap<String, String> =
                         o["files"].as_object().map(|f| f.iter().map(|(k, v)| (k.clone(), s(v))).collect()).unwrap_or_default();
+                    // LIM-50: with a key it is the key that chooses
+                    if let Some(a) = want.get_mut("autounattend.xml").filter(|_| !opts.product_key.is_empty()) {
+                        let (from, end) = (a.find("          <InstallFrom>").unwrap(), "</InstallFrom>\n");
+                        let to = a.find(end).unwrap() + end.len();
+                        a.replace_range(from..to, "");
+                    }
                     d.eq(&format!("{what} files"), &format!("{got:#?}"), &format!("{want:#?}"));
                 }
             }
