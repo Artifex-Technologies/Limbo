@@ -170,6 +170,23 @@ const LONG: &str = r#"{"profile":"sealed","command":"long","timeout_seconds":60}
 const YES: &str = r#"{"stopped":true}"#;
 const NO: &str = r#"{"stopped":false}"#;
 
+/// LIM-62: a run whose guest could not be stopped is told as such, and the guest's record stays: it is taken down by it, by hand or when
+/// the daemon starts next.
+#[test]
+fn a_run_whose_guest_may_still_run_keeps_its_record() {
+    let h = host();
+    let id = h.start(Principal::Agent, "/v1/runs", LONG);
+    let record = format!("{}/state/{id}.manifest.json", h.dir);
+    *h.runner.running.lock().unwrap() = format!("limbo-{id}\n");
+    let fails = ("virsh -c qemu:///system destroy".into(), "error: failed to connect to the hypervisor".into());
+    h.runner.fail.lock().unwrap().extend([fails]);
+    h.exec.over.store(true, Ordering::SeqCst);
+    let said = h.result(&id);
+    assert!(said.contains(runs::CODE_TEARDOWN_FAILED) && std::path::Path::new(&record).exists(), "{said}");
+    let calls = h.runner.calls.lock().unwrap();
+    assert!(!calls.iter().any(|(name, a, _)| name == "nft" && a[0] == "delete" || a.iter().any(|x| x == "undefine")), "{calls:#?}");
+}
+
 #[test]
 fn the_agent_stops_its_run_and_the_guest_goes() {
     let h = host();

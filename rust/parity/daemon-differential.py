@@ -772,7 +772,7 @@ INTENDED = [
 ]
 
 
-def normalise(rep, root, images):
+def normalise(rep, root, images, rust):
     """Everything that may differ between two correct runs, made equal: the scratch folder, times, ids, pids."""
     ids = {}
 
@@ -830,6 +830,10 @@ def normalise(rep, root, images):
     # which started instances are off, asked at the start (LIM-39, the same list): with --from-host the copied state may
     # hold some. The question is left out; what a daemon then does is not, and here (libvirt has no guest) it is nothing.
     out["tools"] = [l for l in out["tools"] if not l.startswith("virsh -c qemu:///system list --name --inactive ")]
+    # who runs, asked before each start and for the list (LIM-62, the same list): Go asked only for the list, and without the paused
+    # ones. Each side's own words are left out, so the other's would be a difference.
+    asked = "virsh -c qemu:///system list --name" + ("" if rust else " --state-running")
+    out["tools"] = [l for l in out["tools"] if l != asked]
     return out
 
 
@@ -888,7 +892,7 @@ def main():
         if r.returncode != 0:
             sys.exit("%s: the run failed" % name)
         reps[name] = json.load(open(rep))
-        reps[name + "_norm"] = normalise(reps[name], root, images)
+        reps[name + "_norm"] = normalise(reps[name], root, images, name == "rs")
     a, b = reps["go_norm"], reps["rs_norm"]
     # a run's seed CD is owner-only (LIM-38, docs/RUST_PORT.md "Changed since the Go build left"): Go's 0644 is read as the
     # 0600 the Rust limbo's must have, for a run whose folder is left because its teardown failed

@@ -777,9 +777,13 @@ impl Manager {
                 }
             })();
             let dctx = Ctx::background().with_timeout(Duration::from_millis(TEARDOWN_TIMEOUT_MS));
-            leaked = self.engine.down(&dctx, &mf).is_err();
+            let down = self.engine.down(&dctx, &mf);
+            leaked = down.is_err();
             sink = self.engine.sinkhole.as_ref().and_then(|s| s.take(id));
-            self.engine.clean_state(&mf);
+            // (one that may still run is taken down by its record: when the daemon starts next, or by hand)
+            if !matches!(down, Err(EngineErr::MayRun(_))) {
+                self.engine.clean_state(&mf);
+            }
             if !leaked {
                 let _ = std::fs::remove_dir_all(&run_dir);
             }

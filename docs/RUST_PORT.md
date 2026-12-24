@@ -447,6 +447,17 @@ an answer) needs no entry when no fixture or case reaches it.
   quarantine's records again whenever they ask, not once, because the daemon may hold the guest meanwhile: a start
   looks a last time right before the guest would run. The tests are in `tests/windows_machine.rs` (a stand-in for
   libvirt) and beside the code they are about.
+- 2026-12-24, a second `limbo up` of a guest that runs (LIM-62, docs/ARCHITECTURE.md section 6): Go's failed on the
+  running guest's network and then took that guest down. Before a start touches anything the Rust limbo asks libvirt who
+  runs (`virsh list --name`), and refuses the start of a guest that is among them, or when libvirt does not answer. It asks the
+  same for the instances' list, where Go asked with `--state-running`: a paused guest counts as running, so the page offers Stop.
+  Free space, snapshots, their restore and the removal of an instance are refused as well when libvirt does not answer; Go took
+  that for "not running" and deleted. A stop (`limbo down`, the end of a run, a start that failed) ends where the guest could not
+  be stopped and libvirt does not say that it is off, and closing a quarantine record is refused then; Go went on and took the
+  guest's disk and firewall. The questions change nothing, so the comparisons leave exactly these two lines out, in
+  `parity_engine.rs`, `parity_runs.rs` and both differentials; every other command is compared as before. Where a case makes every
+  command of virsh fail (`down all fail` in cli-differential.py), the stand-in still answers who runs, since Go goes on there
+  without an answer and the Rust limbo does not. The tests are in `tests/windows_machine.rs`.
 
 ## The switch: why not a week of shadow mode
 

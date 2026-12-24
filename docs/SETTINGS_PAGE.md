@@ -204,6 +204,7 @@ registered instances kept elsewhere; the other figures are parts of it.
   hand with `limbo up`). Only `instance` rows get buttons.
 - `address`: the guest's IPv4 address while it is up (given at start), else `""`.
 - `state`: `running`, `stopped` or `held`. `held` wins: a held guest may be running or stopped (see `running`).
+- `running`: also of a paused guest (QEMU pauses one whose disk finds no room), so that Stop is offered.
 - `hold`: null, or `{"id": "q-...", "status": "open"|"dangerous", "level": "restrict"|"isolate", "by": "heimdall"|"person",
   "since": "RFC 3339 time"}`. Show "held by Heimdall" (`held_by_heimdall` is `by == "heimdall"`) and link to Heimdall's page.
 - `network`: what the manifest gives (`none`, `allowlist`, `internet-only`, `sinkhole`), or root's override of it; a hold cuts it whatever

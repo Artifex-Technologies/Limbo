@@ -15,13 +15,9 @@ use crate::virt::{self, Subnets};
 use crate::{detail, gojson, instances, machine, runs, sys};
 use rustix::fd::{AsRawFd, OwnedFd};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
-use std::time::Duration;
 
 const USAGE: &str =
     "usage: limbo forget NAME [--delete-disk] [--yes]   (root; a guest started with limbo up; an instance: limbo instance remove)";
-
-/// How long libvirt has to say which guests it knows.
-const ASK_LIBVIRT: Duration = Duration::from_secs(20);
 
 /// Limbo's folders whose files are never one guest's own: base images, files people and guests exchange, the daemon's
 /// records.
@@ -265,7 +261,7 @@ fn gone_from_libvirt(runner: &dyn Runner, m: &Manifest, record: &str) -> Result<
     for (list, name) in [("list", virt::domain_name(m)), ("net-list", virt::network_name(m))] {
         let args = ["-c", engine::CONNECT, list, "--all", "--name"].map(String::from);
         let known = runner
-            .output(&Ctx::background().with_timeout(ASK_LIBVIRT), "virsh", &args)
+            .output(&Ctx::background().with_timeout(engine::ASK_LIBVIRT), "virsh", &args)
             .map_err(|e| format!("forget: libvirt cannot say whether {} is still there, so nothing is deleted: {}", m.name, e.text))?;
         if known.lines().any(|l| l.trim() == name) {
             return Err(format!(
