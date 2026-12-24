@@ -19,8 +19,9 @@ folder) for Heimdall's quarantine, `sudo limbo analyze FILE`. Its network is the
 responder there, so a sample that calls home reaches a log on this computer, never the internet. While Heimdall has contained Sarina, her agents' runs are refused and
 stopped.
 
-**Status: working for Linux guests, verified against real guests; Windows
-guests are written but have never run.** Linux guests boot under libvirt/KVM with
+**Status: working for Linux guests, verified against real guests; Windows was
+installed and run for real on a guest with a BIOS only, not yet on one with UEFI
+and a TPM.** Linux guests boot under libvirt/KVM with
 per-guest firewalls that were tested from inside the guest; quarantine, human
 verdicts, validation runs and the Heimdall/Sarina integrations were tested with a
 real daemon, real sockets, real unprivileged users and real systemd units. See
@@ -37,7 +38,7 @@ describes.
 ```
 (cd rust && cargo build --release --locked)  # rust/target/release/limbo-rs is limbo (the package installs it as /usr/bin/limbo)
 limbo doctor                                 # what is installed, what is missing
-sudo limbo setup                             # installs libvirt, QEMU, ... (Limbo ships without them)
+sudo limbo setup                             # installs libvirt, QEMU, UEFI and a TPM for Windows guests, ... (Limbo ships without them)
 limbo plan examples/analysis-linux.json      # safe anywhere: prints what `up` would apply
 sudo limbo up examples/analysis-linux.json   # Linux host with libvirt + nftables
 limbo address examples/analysis-linux.json   # its address (given at up)

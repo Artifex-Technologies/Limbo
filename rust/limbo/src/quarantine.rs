@@ -372,6 +372,18 @@ impl Holder for Store {
     }
 }
 
+/// The records in a folder as they are at each question, for a command that runs beside the daemon, which writes them: a start
+/// may wait long enough for its guest to be held meanwhile. Records that cannot be read hold every guest, with a status of
+/// their own.
+pub struct OnDisk(pub String);
+
+impl Holder for OnDisk {
+    fn holding(&self, guest: &str) -> Option<Record> {
+        let unknown = |why| Some(Record { id: why, status: "unknown".into(), ..Record::default() });
+        Store::open(&self.0).map_or_else(unknown, |s| s.holding(guest))
+    }
+}
+
 /// What a level request does to a held level: the new level, or the refusal. The rule that matters for safety: the
 /// result is never weaker than what was held.
 pub fn raise_rule(held: &str, requested: &str) -> Result<&'static str, QErr> {
@@ -419,6 +431,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What another process writes counts at the next question, a hold and its end, and a record nobody can read is a hold.
+    #[test]
+    fn a_hold_is_seen_when_it_is_made() {
+        let d = std::env::temp_dir().join(format!("limbo-holds-{}", std::process::id())).to_str().unwrap().to_string();
+        let (daemon, here) = (Store::open(&d).unwrap(), OnDisk(d.clone()));
+        let held = |guest: &str| Holder::holding(&here, guest);
+        assert_eq!(held("lab"), None);
+        let (rec, _) = daemon.quarantine("lab", "looked odd", "human:x", LEVEL_RESTRICT, None).unwrap();
+        assert_eq!((held("lab"), held("lab-2")), (Some(rec.clone()), None));
+        daemon.decide(&rec.id, "safe", "human:x", "").unwrap();
+        assert_eq!(held("lab"), None);
+        std::fs::write(format!("{d}/q-1.json"), "{").unwrap();
+        assert!(held("lab").unwrap().id.contains("q-1.json is corrupt"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

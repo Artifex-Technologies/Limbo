@@ -12,9 +12,9 @@ use crate::gotext::{self, quote};
 use crate::hostpolicy::Policy;
 use crate::image::{self, Proofs};
 use crate::manifest::Manifest;
-use crate::quarantine::Store;
+use crate::quarantine::{OnDisk, Store};
 use crate::virt::{self, Subnets};
-use crate::{detail, gojson, launch, license, sys};
+use crate::{detail, gojson, launch, license, machine, sys};
 use std::sync::Arc;
 
 /// deps.Preflight: every runtime command on PATH, or what is missing and the one command that fixes it.
@@ -33,9 +33,10 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
         preflight()?;
     }
     let log = Arc::new(events::Logger::open_go(&sys::join(&[state, "events.jsonl"]))?);
-    let store = Arc::new(Store::open(&sys::join(&[state, "quarantine"]))?);
+    let holds = sys::join(&[state, "quarantine"]);
+    let store = Store::open(&holds)?;
     let mut e = Engine::new(Arc::new(engine::Exec), log.clone(), state);
-    e.holds = Some(store.clone());
+    e.holds = Some(Arc::new(OnDisk(holds)));
     e.hardware = Some(Arc::new(Policy::new(state, "")));
     e.ufw_active = Some(crate::hostfw::ufw_active);
     e.exchange_root = crate::instances::DEFAULT_EXCHANGE_ROOT.into();
@@ -43,7 +44,7 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
     e.images = Some(Arc::new(Proofs::new(&sys::join(&[state, image::PROOFS_FILE]), 0)));
     let ctx = Ctx::background();
     match cmd {
-        "up" => return e.up(&ctx, &mut m).map_err(|e| Fail::Msg(e.to_string())),
+        "up" => return up(&e, &mut m, state, io),
         "down" => return e.down(&ctx, &m).map_err(|e| Fail::Msg(e.to_string())),
         _ => {}
     }
@@ -56,6 +57,15 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
     log.emit(events::APP_LAUNCH, &m.name, detail([("app", &m.app.name)])).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
     let _ = io.out.flush();
     goexec::run_inherit(&c.args[0], &c.args[1..]).map_err(Fail::Msg)
+}
+
+/// Starts the guest, and says so once when a cut-off installation of Windows does not begin again (LIM-54).
+pub fn up(e: &Engine, m: &mut Manifest, state: &str, io: &mut Io) -> Result<(), Fail> {
+    if e.up(&Ctx::background(), m).map_err(|e| Fail::Msg(e.to_string()))? {
+        let own = sys::join(&[state, &virt::persistent_disk_name(m)]);
+        let _ = writeln!(io.err, "note: {}", machine::no_key(&format!("sudo limbo down MANIFEST; sudo rm {own}")));
+    }
+    Ok(())
 }
 
 /// Removes the known_hosts file when the launch ends (Go's deferred cleanup).
@@ -284,7 +294,9 @@ pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), F
     give_to_sudo_user(io, out);
     let f = std::fs::File::open(out).map_err(|e| sys::go_path_error("open", out, &e))?;
     let sum = image::hash_open(&f).map_err(|e| sys::go_path_error("read", out, &e))?;
-    let _ = writeln!(io.out, "wrote {out}\n  \"image\": {{\"path\": {}, \"sha256\": {}}}", quote(out), quote(&sum));
+    // a guest started from the image needs the machine it was installed on
+    let machine = if m.uefi() { format!(",\n  \"machine\": {}", quote(&m.machine)) } else { String::new() };
+    let _ = writeln!(io.out, "wrote {out}\n  \"image\": {{\"path\": {}, \"sha256\": {}}}{machine}", quote(out), quote(&sum));
     Ok(())
 }
 

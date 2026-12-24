@@ -1249,8 +1249,8 @@ impl Server {
         let r = decode_strict(cx.req, RemoveReq::default(), "api.removeReq", r#"{"delete_disk": true|false}"#)?;
         let c = self.caller(cx).0;
         let name = cx.val("name");
-        self.inst().remove(&name, r.delete_disk, &c).map_err(fail_with)?;
-        Ok((200, Obj::new().str("removed", &name).end()))
+        let note = self.inst().remove(&name, r.delete_disk, &c).map_err(fail_with)?;
+        Ok((200, Obj::new().str("removed", &name).str_omit("note", &note).end()))
     }
 
     fn add_license(&self, cx: &Ctx) -> Out {

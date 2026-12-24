@@ -177,14 +177,19 @@ pub fn build_windows(m: &Manifest, o: &WindowsOptions) -> Result<Vec<(String, Ve
     // is empty, not left out, or Setup may stop and ask for one (LIM-53). That Setup takes an empty key was seen with the
     // ordinary ISO; Microsoft's page allows none, and with an evaluation ISO it has not been tried.
     let (image, show) = if o.product_key.is_empty() { (FIRST_IMAGE, "OnError") } else { ("", "Never") };
+    let (checks, partitions, windows, encryption) = if m.uefi() { ("", GPT, "3", NO_ENCRYPTION) } else { (NO_CHECKS, MBR, "1", "") };
     let (user, pass) = (xml_esc(&m.access.user), xml_esc(&o.password));
     let answer = fill(
         ANSWER_FILE,
         &[
+            checks.into(),
+            partitions.into(),
             image.into(),
+            windows.into(),
             o.product_key.clone(),
             show.into(),
             computer,
+            encryption.into(),
             user.clone(),
             pass.clone(),
             user,
@@ -213,20 +218,9 @@ const FIRST_IMAGE: &str = "
             </MetaData>
           </InstallFrom>";
 
-/// The answer file (Go's answerFile, a Sprintf template).
-const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-  <settings pass="windowsPE">
-    <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <SetupUILanguage>
-        <UILanguage>en-US</UILanguage>
-      </SetupUILanguage>
-      <InputLocale>en-US</InputLocale>
-      <SystemLocale>en-US</SystemLocale>
-      <UILanguage>en-US</UILanguage>
-      <UserLocale>en-US</UserLocale>
-    </component>
-    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+/// For a BIOS machine without a TPM: Windows 11's checks, switched off before Setup makes them. The machine of
+/// [`manifest::MACHINE_UEFI_TPM`] passes them.
+const NO_CHECKS: &str = r#"
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
@@ -240,11 +234,10 @@ const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
           <Order>3</Order>
           <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
         </RunSynchronousCommand>
-      </RunSynchronous>
-      <DiskConfiguration>
-        <Disk wcm:action="add">
-          <DiskID>0</DiskID>
-          <WillWipeDisk>true</WillWipeDisk>
+      </RunSynchronous>"#;
+
+/// The disk of a BIOS machine: one partition.
+const MBR: &str = r#"
           <CreatePartitions>
             <CreatePartition wcm:action="add">
               <Order>1</Order>
@@ -261,14 +254,81 @@ const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
               <Letter>C</Letter>
               <Active>true</Active>
             </ModifyPartition>
-          </ModifyPartitions>
+          </ModifyPartitions>"#;
+
+/// The disk of a UEFI machine: the firmware's partition, Microsoft's reserved one, and Windows. `<Type>EFI</Type>` is what
+/// [`crate::machine::cd_kind`] knows this answer file by.
+const GPT: &str = r#"
+          <CreatePartitions>
+            <CreatePartition wcm:action="add">
+              <Order>1</Order>
+              <Type>EFI</Type>
+              <Size>260</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>2</Order>
+              <Type>MSR</Type>
+              <Size>16</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>3</Order>
+              <Type>Primary</Type>
+              <Extend>true</Extend>
+            </CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add">
+              <Order>1</Order>
+              <PartitionID>1</PartitionID>
+              <Format>FAT32</Format>
+              <Label>System</Label>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order>
+              <PartitionID>3</PartitionID>
+              <Format>NTFS</Format>
+              <Label>Windows</Label>
+              <Letter>C</Letter>
+            </ModifyPartition>
+          </ModifyPartitions>"#;
+
+/// Windows 11 may encrypt its disk by itself on a machine with a TPM, and a guest started from the exported image has another
+/// TPM, which could never open it. Switched off before Windows starts for the first time.
+const NO_ENCRYPTION: &str = r#"
+    <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg add HKLM\SYSTEM\CurrentControlSet\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>"#;
+
+/// The answer file (Go's answerFile, a Sprintf template).
+const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <SetupUILanguage>
+        <UILanguage>en-US</UILanguage>
+      </SetupUILanguage>
+      <InputLocale>en-US</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">%s
+      <DiskConfiguration>
+        <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>%s
         </Disk>
       </DiskConfiguration>
       <ImageInstall>
         <OSImage>%s
           <InstallTo>
             <DiskID>0</DiskID>
-            <PartitionID>1</PartitionID>
+            <PartitionID>%s</PartitionID>
           </InstallTo>
         </OSImage>
       </ImageInstall>
@@ -297,7 +357,7 @@ const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
           <Profile>all</Profile>
         </FirewallGroup>
       </FirewallGroups>
-    </component>
+    </component>%s
   </settings>
   <settings pass="oobeSystem">
     <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
@@ -410,9 +470,9 @@ shutdown /s /t 15 /c "Limbo: setup finished"
 mod tests {
     use super::*;
 
-    fn answer(product_key: &str) -> String {
+    fn answer(machine: &str, product_key: &str) -> String {
         let doc = format!(
-            r#"{{"name":"win","os":"windows","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey"}}}}"#,
+            r#"{{"name":"win","os":"windows","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey"}}{machine}}}"#,
             "0".repeat(64)
         );
         let pair = (b"-----BEGIN OPENSSH PRIVATE KEY-----".to_vec(), b"ssh-ed25519 AAAA".to_vec());
@@ -421,13 +481,76 @@ mod tests {
         String::from_utf8(files.into_iter().next().unwrap().1).unwrap()
     }
 
+    /// Every element of the XML is closed in its turn.
+    fn well_formed(xml: &str) {
+        let mut open = vec![];
+        for tag in xml.split('<').skip(2).map(|t| t.split_once('>').unwrap().0) {
+            match tag.strip_prefix('/') {
+                Some(name) => assert_eq!(open.pop(), Some(name)),
+                None => open.push(tag.split(' ').next().unwrap()),
+            }
+        }
+        assert!(open.is_empty(), "{open:?}");
+    }
+
+    /// LIM-54: on the machine Windows 11 asks for, Setup's own checks stay on, the disk is a GPT with Windows on its third
+    /// partition, and Windows does not encrypt it by itself. The answer file for BIOS is the one from before, which
+    /// tests/parity_manifests.rs holds to Go's.
+    #[test]
+    fn a_new_windows_passes_setups_checks_on_a_gpt_disk() {
+        for key in ["", "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE"] {
+            let (old, new) = (answer("", key), answer(r#","machine":"uefi-tpm""#, key));
+            assert_eq!(answer(r#","machine":"bios""#, key), old);
+            well_formed(&old);
+            well_formed(&new);
+            for switched_off in ["LabConfig", "BypassTPMCheck", "BypassSecureBootCheck", "BypassRAMCheck"] {
+                assert!(old.contains(switched_off) && !new.contains(switched_off), "{switched_off}");
+            }
+            let part = |xml: &str, from: &str, to: &str| {
+                xml.split(from).skip(1).map(|p| p.split_once(to).unwrap().0.split_whitespace().collect::<String>()).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                part(&new, "<CreatePartition wcm:action=\"add\">", "</CreatePartition>"),
+                [
+                    "<Order>1</Order><Type>EFI</Type><Size>260</Size>",
+                    "<Order>2</Order><Type>MSR</Type><Size>16</Size>",
+                    "<Order>3</Order><Type>Primary</Type><Extend>true</Extend>"
+                ]
+            );
+            assert_eq!(
+                part(&new, "<ModifyPartition wcm:action=\"add\">", "</ModifyPartition>"),
+                [
+                    "<Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>System</Label>",
+                    "<Order>2</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter>"
+                ]
+            );
+            assert_eq!(part(&new, "<InstallTo>", "</InstallTo>"), ["<DiskID>0</DiskID><PartitionID>3</PartitionID>"]);
+            assert_eq!(part(&old, "<InstallTo>", "</InstallTo>"), ["<DiskID>0</DiskID><PartitionID>1</PartitionID>"]);
+            // before Windows starts for the first time: in the pass that is over when its own setup pages begin, and in the one
+            // component of it that runs commands, by the name Setup knows it by
+            let specialize = new.split_once("<settings pass=\"specialize\">").unwrap().1.split_once("</settings>").unwrap().0;
+            let component = "<component name=\"Microsoft-Windows-Deployment\" processorArchitecture=\"amd64\" \
+                             publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">";
+            let commands = part(specialize, component, "</component>");
+            let set = r"<Path>regaddHKLM\SYSTEM\CurrentControlSet\Control\BitLocker/vPreventDeviceEncryption/tREG_DWORD/d1/f</Path>";
+            assert!(
+                commands.len() == 1 && commands[0].starts_with("<RunSynchronous><RunSynchronousCommandwcm:action=\"add\">"),
+                "{commands:?}"
+            );
+            assert!(commands[0].contains(set), "{commands:?}");
+            assert!(!old.contains("PreventDeviceEncryption"));
+        }
+    }
+
     /// LIM-53: without a license the key is there and empty, so Setup does not stop to ask for one; with one it is that key.
     #[test]
     fn setup_is_never_left_to_ask_for_a_key() {
-        for (key, shows) in [("", "OnError"), ("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "Never")] {
-            let a: String = answer(key).split_whitespace().collect();
-            assert!(a.contains(&format!("<ProductKey><Key>{key}</Key><WillShowUI>{shows}</WillShowUI></ProductKey>")), "{a}");
-            assert_eq!(a.contains("<Key>/IMAGE/INDEX</Key><Value>1</Value>"), key.is_empty());
+        for machine in ["", r#","machine":"uefi-tpm""#] {
+            for (key, shows) in [("", "OnError"), ("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "Never")] {
+                let a: String = answer(machine, key).split_whitespace().collect();
+                assert!(a.contains(&format!("<ProductKey><Key>{key}</Key><WillShowUI>{shows}</WillShowUI></ProductKey>")), "{a}");
+                assert_eq!(a.contains("<Key>/IMAGE/INDEX</Key><Value>1</Value>"), key.is_empty());
+            }
         }
     }
 }

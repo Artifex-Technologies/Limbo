@@ -403,7 +403,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     if let Some(l) = &licenses {
         let l = l.clone();
-        inst.license_of = Some(Box::new(move |g: &str| l.assigned_to(g)));
+        inst.license_of = Some(Box::new(move |g: &str| l.assigned_to(g).unwrap_or_default()));
     }
     inst.tear_down_stopped(&mut |line| eprintln!("limbo serve: {line}"));
     let srv = Arc::new(Server {

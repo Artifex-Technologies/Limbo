@@ -443,6 +443,7 @@ struct ViewRow {
     held_by_heimdall: bool,
     owner: String,
     pending: bool,
+    note: String,
 }
 crate::go_struct!(ViewRow as "main.viewRow" {
     name: "name" => "string", kind: "kind" => "string", os: "os" => "string", state: "state" => "string",
@@ -450,6 +451,7 @@ crate::go_struct!(ViewRow as "main.viewRow" {
     started_network: "started_network" => "string",
     disk: "disk" => "struct { OwnBytes int64 \"json:\\\"own_bytes\\\"\"; BaseBytes int64 \"json:\\\"base_bytes\\\"\" }",
     held_by_heimdall: "held_by_heimdall" => "bool", owner: "owner" => "string", pending: "pending" => "bool",
+    note: "note" => "string",
 });
 
 #[derive(Default)]
@@ -839,7 +841,12 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut wrapped = b"[".to_vec();
     wrapped.extend_from_slice(&raw);
     wrapped.push(b']');
-    print_instances(io.out, &wrapped)
+    print_instances(io.out, &wrapped)?;
+    let said = gojson::unmarshal(&raw, ViewRow::default(), "main.viewRow").map(|r| r.note).unwrap_or_default();
+    if !said.is_empty() {
+        w(io.err, format!("note: {said}\n").as_bytes());
+    }
+    Ok(())
 }
 
 const L_USAGE: &str = "usage: limbo license list | add --name NAME (the key is read from stdin, never from the command line) | remove ID | reveal ID | assign ID GUEST | unassign ID GUEST";

@@ -409,10 +409,10 @@ def local_cases():
     """The commands that read a manifest and the files here (cli/local.rs): no socket."""
     cs = []
 
-    def L(name, cmd, args, files=None, env=None, stdin=b"", norm=None, prep=None, rs_check=None, rs_own=()):
+    def L(name, cmd, args, files=None, env=None, stdin=b"", norm=None, prep=None, rs_check=None, rs_own=(), rs_args=None):
         cs.append({"name": name if cmd in ("report", "seed") else "m " + name[2:], "cmd": cmd, "args": list(args), "answers": [],
                    "env": env or {}, "stdin": stdin, "files": files or {}, "norm": norm or [], "prep": prep, "rs_check": rs_check,
-                   "rs_own": list(rs_own)})
+                   "rs_own": list(rs_own), "rs_args": list(rs_args or args)})
 
     lin = {"m.json": MANIFEST}
     pinned = {"m.json": mf(clipboard="text", provision={"host_key": HOST_KEY})}
@@ -754,8 +754,14 @@ def seed_cases(L):
              provision={"ssh_public_key": "ssh-ed25519 AAAAkey me@host"},
              windows={"iso": "{W}/win.iso", "license_file": "{W}/lic.txt"})
     wfiles = dict(bins, **{"m.json": win})
-    S = lambda name, args, files, e=None, norm=None, **k: L(name, "seed", args, files, env=dict(env, **(e or {})), norm=norm,
-                                                            prep=private_keys, **k)
+
+    def S(name, args, files, e=None, norm=None, **k):
+        if name.startswith("seed win"):
+            # Go knows one machine; the Rust limbo has to be asked for that one (LIM-54), or it seeds a new Windows for UEFI
+            files = dict(files, **{"bios.json": files["m.json"].replace('"os"', '"machine": "bios", "os"')})
+            k["rs_args"] = ["bios.json" if a == "m.json" else a for a in args]
+        L(name, "seed", args, files, env=dict(env, **(e or {})), norm=norm, prep=private_keys, **k)
+
     S("seed no dir", ["m.json"], lin)
     S("seed three args", ["m.json", "out", "x"], lin)
     S("seed linux no key", ["m.json", "out"], lin)
@@ -933,11 +939,12 @@ def image_cases():
 # The mount namespace doctor and setup run in: Limbo's folders and the sysusers folder replaced by the case's own (an
 # empty /etc/limbo here when the host has one), so neither binary reads this computer's profiles or images; and the
 # case's fakebin over /usr/bin (an overlay, nothing of the host changed), whose bwrap, pasta and nft doctor looks for
-# there: the case's fakes, or whiteouts that hide the host's own.
+# there: the case's fakes, or whiteouts that hide the host's own. The same over /usr/share, for the UEFI firmware (LIM-54).
 NSRUN = r"""#!/bin/sh
 if [ -d /etc/limbo ]; then /usr/bin/mount --bind "$NS_ETC" /etc/limbo || exit 97; fi
 if [ -d /var/lib/limbo ]; then /usr/bin/mount --bind "$NS_VAR" /var/lib/limbo || exit 97; fi
 /usr/bin/mount --bind "$NS_SYSUSERS" /usr/lib/sysusers.d || exit 97
+/usr/bin/mount -t overlay overlay -o lowerdir="$NS_SHARE:/usr/share" /usr/share || exit 97
 /usr/bin/mount -t overlay overlay -o lowerdir="$NS_FAKEBIN:/usr/bin" /usr/bin || exit 97
 exec "$@"
 """
@@ -971,6 +978,8 @@ def setup_cases():
     admin = ["pacman", "systemctl", "systemd-sysusers", "groupadd"]
     full = {f"bin/{d}*": fake(d) for d in deps + admin}
     full["bin/getent*"] = GETENT
+    # what a new Windows guest needs (LIM-54), which only the Rust limbo knows
+    full.update({"bin/swtpm*": fake("swtpm"), "bin/swtpm_setup*": fake("swtpm_setup")})
     some = {f"bin/{d}*": fake(d) for d in ["virsh", "nft", "ssh"] + admin}
     some["bin/getent*"] = GETENT
     # the wine cases' fake pasta and nft (LIM-13) and a bwrap that must never run, over /usr/bin: doctor finds all three
@@ -978,7 +987,9 @@ def setup_cases():
     # none of the three: whiteouts in fakebin hide the host's own
     no_sandbox = {"fakebin/bwrap*": None, "fakebin/pasta@": None, "fakepasta*": None, "fakebin/nft*": None,
                   "fakebin/bwrap~": "", "fakebin/pasta~": "", "fakebin/nft~": ""}
-    base = {"nsrun": NSRUN, "etc/": "", "var/": "", "sysusers/": "", "img/image.qcow2": "image\n", "img/other.qcow2": "other\n",
+    firmware = {f"share/edk2/x64/OVMF_{f}.4m.fd": "firmware" for f in ("CODE.secboot", "VARS")}
+    no_firmware = dict({k: None for k in firmware}, **{"share/edk2~": ""})
+    base = {"nsrun": NSRUN, "etc/": "", "var/": "", **firmware, "sysusers/": "", "img/image.qcow2": "image\n", "img/other.qcow2": "other\n",
             **sandbox}
     profiles = {
         "etc/validation/good.json": profile("good", "image.qcow2"),
@@ -995,12 +1006,33 @@ def setup_cases():
     }
     groups = "limbo-heimdall limbo-agent limbo-users"
 
+    def windows_check(files):
+        """LIM-54: a line a package among the dependencies, and what setup has pacman install. Go knows neither, so both are
+        left out of the comparison."""
+        lacks = [p for p, here in (("edk2-ovmf", "share/edk2~" not in files), ("swtpm", "bin/swtpm*" in files)) if not here]
+
+        def check(work, stdout):
+            bad = []
+            if "Runtime dependencies:" in stdout:
+                for p in ("edk2-ovmf", "swtpm"):
+                    if f"\n  {'NOTE' if p in lacks else 'ok  '}     {p} " not in stdout.split("\nSystem:")[0]:
+                        bad.append(f"no line for {p}")
+            log = os.path.join(work, "calls.log")
+            for line in open(log).read().splitlines() if os.path.exists(log) else []:
+                if line.startswith("pacman ") and [p for p in ("edk2-ovmf", "swtpm") if p in line.split()] != lacks:
+                    bad.append(f"{lacks} not installed: {line}")
+            return bad
+        return check
+
+    windows_norm = [(r"  (ok  |NOTE)     (edk2-ovmf|swtpm) [^\n]*\n", ""), (r" (edk2-ovmf|swtpm)\b", "")]
+
     def D(name, cmd, args, files, env=None, stdin=b"", ns=True):
-        e = {"PATH": "{W}/bin", "FAKE_LOG": "{W}/calls.log", "NS_ETC": "{W}/etc", "NS_VAR": "{W}/var",
+        e = {"PATH": "{W}/bin", "FAKE_LOG": "{W}/calls.log", "NS_ETC": "{W}/etc", "NS_VAR": "{W}/var", "NS_SHARE": "{W}/share",
              "NS_SYSUSERS": "{W}/sysusers", "NS_FAKEBIN": "{W}/fakebin", "FAKE_GROUPS": groups}
         e.update(env or {})
         cs.append({"name": name, "cmd": cmd, "args": list(args), "answers": [], "env": e, "stdin": stdin,
-                   "files": {k: v for k, v in dict(base, **files).items() if v is not None}, "nsrun": ns})
+                   "files": {k: v for k, v in dict(base, **files).items() if v is not None}, "nsrun": ns, "norm": windows_norm,
+                   "rs_check": windows_check(files)})
 
     D("doctor all present", "doctor", [], full)
     D("doctor some missing", "doctor", [], some)
@@ -1027,6 +1059,8 @@ def setup_cases():
     D("setup yes", "setup", ["--yes"], full)
     D("setup yes service", "setup", ["--yes", "--enable-service"], full)
     D("setup install", "setup", ["--yes"], some, {"FAKE_SAY_pacman": "installing"})
+    D("setup install, firmware too", "setup", ["--yes"], dict(some, **no_firmware))
+    D("doctor nothing for Windows", "doctor", [], dict(some, **no_firmware))
     D("setup install upgrade", "setup", ["-yes", "-upgrade=true", "-enable-service"], some)
     D("setup install no pacman", "setup", ["--yes"], {k: v for k, v in some.items() if "pacman" not in k})
     D("setup pacman fails", "setup", ["--yes"], some, {"FAKE_FAIL_pacman": "1", "FAKE_ERR_pacman": "error: target not found: x"})
@@ -1089,7 +1123,8 @@ def act_cases():
     norm = [(r'"time":"[^"]*"', '"time":"T"'), (r"limbo-known-hosts-[0-9]+", "limbo-known-hosts-N"),
             (r'"(dev|ino|mtime_ns|ctime_ns)": ?[0-9]+', r'"\1":0'), (r'"(hashed_at|refused_at)": ?"[^"]*"', r'"\1":"T"')]
 
-    def A(name, cmd, args, files=None, env=None, answers=(), stdin=b"", user=False, state=True, extra=None):
+    def A(name, cmd, args, files=None, env=None, answers=(), stdin=b"", user=False, state=True, extra=None, rs_args=None, rs_check=None,
+          extra_norm=()):
         e = {"PATH": "{W}/bin", "FAKE_LOG": "{W}/calls.log", "NS_ETC": "{W}/etc", "NS_VAR": "{W}/var", "NS_SOCK": "{S}",
              "TMPDIR": "{W}/tmp"}
         if user:
@@ -1097,7 +1132,8 @@ def act_cases():
         e.update(env or {})
         a = (["--state-dir", "{W}/st", "--i-know"] if state else []) + list(args)
         cs.append({"name": "act " + name, "cmd": cmd, "args": a, "answers": list(answers), "env": e, "stdin": stdin,
-                   "files": {**base, **(files or {}), **(extra or {})}, "nsrun": True, "norm": norm})
+                   "files": {**base, **(files or {}), **(extra or {})}, "nsrun": True, "norm": norm + list(extra_norm),
+                   "rs_args": a[:len(a) - len(args)] + list(rs_args or args), "rs_check": rs_check})
 
     up = {"st/subnets.json": '{"lab": 7}'}
     # ---- up and down ----
@@ -1198,6 +1234,13 @@ def act_cases():
     out = "{W}/out/x.qcow2"
     disk = {"st/lab.disk.qcow2": "overlay", "out/": ""}
     A("export", "export", ["m.json", out], dict(progs, **disk), {"FAKE_SAY_virsh": "shut off"})
+    # LIM-54: the machine the image was installed on goes with it, one line that Go does not have
+    win = lab.replace('"linux"', '"windows"')
+    said = ',\n  "machine": "uefi-tpm"\n'
+    A("export uefi", "export", ["m.json", out],
+      dict(progs, **disk, **{"m.json": win, "uefi.json": win.replace('"os"', '"machine": "uefi-tpm", "os"')}),
+      {"FAKE_SAY_virsh": "shut off"}, rs_args=["uefi.json", out], extra_norm=[(',\n  "machine": "uefi-tpm"', "")],
+      rs_check=lambda work, stdout: [] if stdout.endswith("}" + said) else [f"it does not say the machine: {stdout}"])
     A("export sudo user", "export", ["m.json", out], dict(progs, **disk), {"FAKE_SAY_virsh": "shut off", "SUDO_UID": "0", "SUDO_GID": "+0"})
     A("export running", "export", ["m.json", out], dict(progs, **disk), {"FAKE_SAY_virsh": "  running  "})
     A("export domstate fails", "export", ["m.json", out], dict(progs, **disk), {"FAKE_FAIL_virsh": "1", "FAKE_SAY_virsh": "running"})

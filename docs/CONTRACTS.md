@@ -27,7 +27,9 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   entries. Since 2026-12-02 (LIM-37) a running Instance may carry `started_network`, the mode it was started with when that
   is not `network` (a start without network); absent otherwise. Since 2026-12-13 (LIM-45) an Instance carries `display`
   (bool, after `disposable`): the manifest gives it a screen, which `limbo instance open` needs. The start route takes an
-  optional body, `{}` or `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it.
+  optional body, `{}` or `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it. Since
+  2026-12-23 (LIM-54) the answers to adding, starting and removing an instance may carry `note`, a sentence for the person who
+  asked (last key; absent when there is nothing to say).
 
 ## The event log: `events.jsonl`
 

@@ -4,7 +4,7 @@
 
 use crate::gojson;
 use crate::manifest::{self, Manifest};
-use crate::sys;
+use crate::{machine, sys};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -233,7 +233,8 @@ fn disk_el(d: &Disk) -> El {
 /// The virtiofs tag of a guest's shared folder (the guest mounts it by this name).
 pub const SHARE_TAG: &str = "limbo-exchange";
 
-/// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image.
+/// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image; what a machine with UEFI and a
+/// TPM remembers is in the folder that belongs to it ([`machine::dir`]).
 pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
     let win = m.os == manifest::OS_WINDOWS;
     let (bus, nic, root_dev, seed_dev) = if win { ("sata", "e1000e", "sda", "sdb") } else { ("virtio", "virtio", "vda", "sda") };
@@ -245,10 +246,21 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
     if !m.exchange_dir.is_empty() {
         d = d.kid(el("memoryBacking").kid(el("source").ao("type", "memfd")).kid(el("access").ao("mode", "shared")));
     }
-    d = d.kid(el("os").kid(el("type").at("arch", "x86_64").at("machine", "q35").text("hvm")));
+    let mut os = el("os").kid(el("type").at("arch", "x86_64").at("machine", "q35").text("hvm"));
+    let state = machine::dir(root_disk);
+    if m.uefi() {
+        os = os
+            .kid(el("loader").at("readonly", "yes").at("secure", "yes").at("type", "pflash").text(machine::OVMF_CODE))
+            .kid(el("nvram").at("template", machine::OVMF_VARS).text(sys::join(&[&state, "vars.fd"])));
+    }
+    d = d.kid(os);
     let mut feat = el("features").kid(el("acpi")).kid(el("apic"));
     if win {
         feat = feat.kid(el("hyperv").kid(el("relaxed").ao("state", "on")).kid(el("spinlocks").at("state", "on").at("retries", "8191")));
+    }
+    if m.uefi() {
+        // Secure Boot's firmware keeps its variables from the guest's system by it
+        feat = feat.kid(el("smm").at("state", "on"));
     }
     d = d.kid(feat);
     d = d.kid(el("cpu").ao("mode", "host-passthrough"));
@@ -335,6 +347,16 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
     }
     dev = dev.kid(el("video").kid(el("model").ao("type", if win || m.display { "vga" } else { "none" })));
     dev = dev.kid(el("memballoon").ao("model", "none"));
+    if m.uefi() {
+        dev = dev.kid(
+            el("tpm").at("model", "tpm-crb").kid(
+                el("backend")
+                    .at("type", "emulator")
+                    .at("version", "2.0")
+                    .kid(el("source").at("type", "dir").at("path", sys::join(&[&state, "tpm"]))),
+            ),
+        );
+    }
     for p in m.devices.pci() {
         dev = dev.kid(pci_hostdev(p)?);
     }
@@ -549,6 +571,24 @@ mod tests {
         assert_eq!(seen.len(), devs.len(), "two drives share a name: {devs:?}");
     }
 
+    /// LIM-54: one of the two machines, for Windows guests only.
+    #[test]
+    fn a_machine_must_be_one_of_the_two_and_a_windows_guests() {
+        for (os, machine, want) in [
+            ("windows", "uefi", "machine must be \"uefi-tpm\" or \"bios\""),
+            ("windows", "UEFI-TPM", "machine must be"),
+            ("linux", "uefi-tpm", "for Windows guests only"),
+            ("linux", "bios", "for Windows guests only"),
+        ] {
+            let doc = format!(
+                r#"{{"name":"g","os":"{os}","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"true"}},"machine":"{machine}"}}"#,
+                "0".repeat(64)
+            );
+            let e = crate::manifest::parse(doc.as_bytes()).unwrap_err();
+            assert!(e.contains(want), "{os} {machine}: {e}");
+        }
+    }
+
     #[test]
     fn a_tools_cd_path_must_be_absolute_and_clean() {
         for bad in ["tools.iso", "/m/../tools.iso", "/m//tools.iso"] {
@@ -561,12 +601,39 @@ mod tests {
         }
     }
 
+    /// LIM-54: UEFI that can do Secure Boot and a TPM 2.0, their state in a folder named after the guest's disk, and nothing
+    /// else changed; a manifest that names no machine, or a BIOS one, is defined as ever.
+    #[test]
+    fn a_new_windows_guest_gets_uefi_and_a_tpm_and_no_other_guest_does() {
+        let old = super::domain_xml(&guest("windows", ""), "/s/g.disk.qcow2").unwrap();
+        assert_eq!(super::domain_xml(&guest("windows", r#","machine":"bios""#), "/s/g.disk.qcow2").unwrap(), old);
+        let new = super::domain_xml(&guest("windows", r#","machine":"uefi-tpm""#), "/s/g.disk.qcow2").unwrap();
+        let mut want = old.clone();
+        for (before, more) in [
+            (
+                "\n  </os>",
+                "\n    <loader readonly=\"yes\" secure=\"yes\" type=\"pflash\">/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd</loader>\
+                 \n    <nvram template=\"/usr/share/edk2/x64/OVMF_VARS.4m.fd\">/s/g.disk.qcow2.machine/vars.fd</nvram>",
+            ),
+            ("\n  </features>", "\n    <smm state=\"on\"></smm>"),
+            (
+                "\n  </devices>",
+                "\n    <tpm model=\"tpm-crb\">\n      <backend type=\"emulator\" version=\"2.0\">\
+                 \n        <source type=\"dir\" path=\"/s/g.disk.qcow2.machine/tpm\"></source>\n      </backend>\n    </tpm>",
+            ),
+        ] {
+            assert!(!old.contains(more) && old.matches(before).count() == 1);
+            want = want.replace(before, &format!("{more}{before}"));
+        }
+        assert_eq!(new, want);
+    }
+
     #[test]
     fn the_saved_copy_keeps_both_and_omits_them_when_unset() {
-        let m = guest("windows", r#","display":true,"media_iso":"/m/tools.iso""#);
+        let m = guest("windows", r#","display":true,"media_iso":"/m/tools.iso","machine":"uefi-tpm""#);
         let back = crate::manifest::parse(m.json().as_bytes()).unwrap();
-        assert!(back.display && back.media_iso == "/m/tools.iso");
+        assert!(back.display && back.media_iso == "/m/tools.iso" && back.uefi());
         let j = guest("windows", "").json();
-        assert!(!j.contains("display") && !j.contains("media_iso"), "{j}");
+        assert!(!j.contains("display") && !j.contains("media_iso") && !j.contains("machine"), "{j}");
     }
 }

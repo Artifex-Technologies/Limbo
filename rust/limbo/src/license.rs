@@ -329,12 +329,16 @@ impl Store {
         Ok(e.masked())
     }
 
-    /// The id of the license a guest uses, or "".
-    pub fn assigned_to(&self, guest: &str) -> String {
+    /// The id of the license a guest uses, or "". An error where nobody can say: a record that cannot be read may be its own.
+    pub fn assigned_to(&self, guest: &str) -> Result<String, Error> {
         let _g = self.guard();
-        match self.load() {
-            Ok(all) => all.iter().find(|e| e.assigned().iter().any(|g| g == guest)).map(|e| e.id.clone()).unwrap_or_default(),
-            Err(_) => String::new(),
+        if let Some(e) = self.load()?.iter().find(|e| e.assigned().iter().any(|g| g == guest)) {
+            return Ok(e.id.clone());
+        }
+        let files = sys::read_dir_sorted(&self.dir).map_err(io)?;
+        match files.iter().filter_map(|(f, _)| f.strip_suffix(".json")).find(|id| id_ok(id) && self.read(id).is_err()) {
+            Some(id) => Err(Error::Io(format!("the record of {id} cannot be read"))),
+            None => Ok(String::new()),
         }
     }
 }

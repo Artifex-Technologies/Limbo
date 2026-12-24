@@ -433,6 +433,20 @@ an answer) needs no entry when no fixture or case reaches it.
   sign-in and deleting its password from the registry. `limbo seed` says which edition Setup installs, and when nobody
   could look for a license. `parity_manifests.rs` puts the first two into Go's text where it already adjusts one; the
   CLI differential has the three pairs in `INTENDED` and leaves the two files' sizes out of what its fake xorriso lists.
+- 2026-12-23, a Windows guest with UEFI and a TPM (LIM-54, docs/ARCHITECTURE.md section 6): the manifest key `machine`
+  (Go refuses it as unknown). A manifest without it gives Go's domain, Go's commands and Go's answers, so no fixture
+  changes. What Go never had: `limbo seed` for a Windows guest that names no machine makes the new kind's CD, so the CLI
+  differential gives the Rust limbo the same manifest with `"machine": "bios"` there; `limbo doctor` has a line each for
+  edk2-ovmf and swtpm among the dependencies, and `limbo setup` installs them, so the doctor and setup cases leave both
+  out of the comparison and check them on the Rust side (`windows_check`), with a fake `/usr/share` over the host's;
+  `limbo export` prints `"machine"` for such a guest (`export uefi`); `up` and `plan` refuse a machine that does not
+  fit; adding, starting and removing an instance may answer with a `note`; `limbo forget` knows the machines' folders.
+  Three things hold for every guest, of any machine: starts of one guest wait for each other, and so do a start and a
+  stop of it, a minute at most (ARCHITECTURE.md, "One at a time"); the daemon answers `running` to a start, a snapshot,
+  a restore, free-space and remove while somebody starts the guest by hand; and `limbo up` and `limbo down` read the
+  quarantine's records again whenever they ask, not once, because the daemon may hold the guest meanwhile: a start
+  looks a last time right before the guest would run. The tests are in `tests/windows_machine.rs` (a stand-in for
+  libvirt) and beside the code they are about.
 
 ## The switch: why not a week of shadow mode
 

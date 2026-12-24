@@ -17,6 +17,7 @@ pub mod settings;
 
 pub mod disk;
 pub mod hostfw;
+pub mod machine;
 pub mod policy;
 pub mod provision;
 pub mod virt;

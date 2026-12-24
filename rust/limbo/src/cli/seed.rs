@@ -188,7 +188,18 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
     let assigned = if io.euid == 0 { assigned_key(&m.name) } else { Err("only root can: run it with sudo".into()) };
     let key = assigned.clone().unwrap_or_default();
     let o = provision::WindowsOptions { password: gotext::lossy(trim_space(&pw)), product_key: key, host_key: hk };
-    let mut files = provision::build_windows(m, &o)?;
+    // a new Windows gets the machine it asks for, also when the manifest does not name one yet (LIM-54)
+    let mut m = m.clone();
+    if m.machine.is_empty() {
+        m.machine = manifest::MACHINE_UEFI_TPM.into();
+        let _ = writeln!(
+            io.err,
+            "machine: add this to {}'s manifest (limbo up refuses to install from this CD without it):\n  \"machine\": {}",
+            m.name,
+            gotext::quote(&m.machine)
+        );
+    }
+    let mut files = provision::build_windows(&m, &o)?;
     files.sort_by(|a, b| a.0.cmp(&b.0)); // Go writes them sorted by name since 2026-11-11 (a map's order before)
     let cd = sys::join(&[dir, "cd"]);
     sys::go_mkdir_all(&cd, 0o700)?;
@@ -212,7 +223,7 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
 /// The product key assigned to a guest in Limbo's store; empty when none is.
 fn assigned_key(guest: &str) -> Result<String, String> {
     let st = license::Store::open(license::DEFAULT_DIR, true)?;
-    let id = st.assigned_to(guest);
+    let id = st.assigned_to(guest).map_err(|e| e.to_string())?;
     if id.is_empty() {
         return Ok(id);
     }
@@ -305,6 +316,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// LIM-54: a Windows guest's manifest that names no machine gets a CD for the one Windows 11 asks for, and is told the line
+    /// to add; one that names its machine gets that one's and no word.
+    #[test]
+    fn a_new_windows_is_seeded_for_the_machine_it_asks_for() {
+        let d = scratch("windows");
+        let public = format!("ssh-ed25519 {}", "A".repeat(68));
+        write_private(&format!("{d}/{HOST_KEY_FILE}"), b"-----BEGIN OPENSSH PRIVATE KEY-----\nstand-in\n").unwrap();
+        std::fs::write(format!("{d}/{HOST_KEY_FILE}.pub"), &public).unwrap();
+        for (machine, uefi) in [("", true), (r#","machine":"uefi-tpm""#, true), (r#","machine":"bios""#, false)] {
+            let doc = format!(
+                r#"{{"name":"win","os":"windows","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey","host_key":"{public}"}}{machine}}}"#,
+                "a".repeat(64)
+            );
+            let (mut stdout, mut stderr) = (vec![], vec![]);
+            let mut io = Io {
+                env: &|_| String::new(),
+                euid: 1000,
+                stdin: &mut std::io::empty(),
+                stdin_is_char_device: false,
+                out: &mut stdout,
+                err: &mut stderr,
+            };
+            seed(&manifest::parse(doc.as_bytes()).unwrap(), &d, "", &mut io).unwrap();
+            let answer = std::fs::read_to_string(format!("{d}/cd/autounattend.xml")).unwrap();
+            assert_eq!((answer.contains("<Type>EFI</Type>"), answer.contains("LabConfig")), (uefi, !uefi), "{machine}");
+            assert_eq!(crate::machine::cd_kind(&format!("{d}/cd/autounattend.xml")) == Some(manifest::MACHINE_UEFI_TPM), uefi);
+            let said = String::from_utf8_lossy(&stderr).into_owned();
+            assert_eq!(said.contains("add this to win's manifest"), machine.is_empty(), "{said}");
+            assert_eq!(said.ends_with(":\n  \"machine\": \"uefi-tpm\"\n"), machine.is_empty(), "{said}");
+            // (LIM-53) an ordinary account may not look for a license, and does not say that there is none
+            let said = String::from_utf8_lossy(&stdout).into_owned();
+            assert!(said.starts_with(&which_edition(&Err("only root can: run it with sudo".into()))), "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// LIM-53: without a license, and where nobody could look for one, it is said what Setup installs: no edition is promised.
     #[test]
     fn the_edition_that_is_installed_is_said() {
@@ -320,6 +367,24 @@ mod tests {
         for said in [without, not_looked] {
             assert!(said.contains("is Home") && said.contains("limbo launch cannot open it") && !said.contains("evaluation"), "{said}");
         }
+    }
+
+    /// A record in the license store that cannot be read may be the guest's: nobody says then that none is assigned.
+    #[test]
+    fn a_damaged_license_record_is_no_answer() {
+        let d = scratch("licenses");
+        sys::chmod(&d, 0o700).unwrap();
+        let st = license::Store::open(&d, false).unwrap();
+        let ids = ["AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK"].map(|key| st.add("made up", key).unwrap().id);
+        st.assign(&ids[0], "win").unwrap();
+        let of = |guest: &str| st.assigned_to(guest).map_err(|e| e.to_string());
+        assert_eq!((of("win"), of("other")), (Ok(ids[0].clone()), Ok(String::new())));
+        std::fs::write(format!("{d}/{}.json", ids[1]), "{").unwrap();
+        assert_eq!(of("win"), Ok(ids[0].clone()), "its own can be read");
+        std::fs::write(format!("{d}/{}.json", ids[0]), "{").unwrap();
+        let said = which_edition(&of("win"));
+        assert!(said.contains("could not be looked up (the record of lic-") && said.contains("cannot be read)"), "{said}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// LIM-34 with the real xorriso (skipped where it is not installed): a Linux guest's CD holds user-data and

@@ -29,9 +29,12 @@ pub fn virtual_size(path: &str) -> Result<i64, String> {
 
 /// The backing file a qcow2 header records ("" when none). Never follows a link.
 pub fn backing_file(path: &str) -> Result<String, String> {
-    let mut f = open_nofollow(path).map_err(|e| crate::sys::go_path_error("open", path, &e))?;
+    backing_of(&open_nofollow(path).map_err(|e| crate::sys::go_path_error("open", path, &e))?)
+}
+
+fn backing_of(f: &std::fs::File) -> Result<String, String> {
     let mut h = [0u8; 20];
-    if f.read_exact(&mut h).is_err() || &h[0..4] != b"QFI\xfb" {
+    if f.read_exact_at(&mut h, 0).is_err() || &h[0..4] != b"QFI\xfb" {
         return Err(ERR_NOT_QCOW2.into());
     }
     let off = u64::from_be_bytes(h[8..16].try_into().unwrap_or_default());
@@ -93,6 +96,95 @@ pub fn snapshots(path: &str) -> Result<Vec<Snapshot>, String> {
         at += (40 + extra + id_len + name_len).div_ceil(8) * 8;
     }
     Ok(out)
+}
+
+/// What the start of a disk says about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// nothing was ever written there
+    Empty,
+    /// partitioned for BIOS
+    Mbr,
+    /// partitioned for UEFI
+    Gpt,
+}
+
+/// The most files of a backing chain looked through.
+const MAX_BACKING: usize = 8;
+
+/// The partition table a guest sees on its `own` disk, or on the image where it has none yet; None when that cannot be told: a
+/// file that cannot be read, a kind of qcow2 this does not know (compressed there, encrypted, an extended table), other bytes.
+/// Runs nothing, and opens plain files only. QEMU's account writes the guest's own disk, so the file below that one is `image`
+/// whatever its header names; the image's header is followed only when `checked`: its checksum is the manifest's.
+pub fn partition_table(own: Option<&str>, image: &str, checked: bool) -> Option<Table> {
+    let first = first_sectors(own, image, checked)?;
+    if &first[512..520] == b"EFI PART" {
+        return Some(Table::Gpt);
+    }
+    // (a GPT has an MBR's signature and one entry too, for programs that know no GPT)
+    let entries = first[446..510].chunks(16).any(|e| e[4] != 0);
+    match (first.iter().all(|b| *b == 0), first[510..512] == [0x55, 0xaa] && entries) {
+        (true, _) => Some(Table::Empty),
+        (_, true) => Some(Table::Mbr),
+        _ => None,
+    }
+}
+
+/// The first two sectors of the disk in a qcow2 file, as its format describes them: the header names the first table, whose
+/// first entry names the second, whose first entry names the data; what a file does not hold is in the one below it.
+fn first_sectors(own: Option<&str>, image: &str, checked: bool) -> Option<[u8; 1024]> {
+    const OFFSET: u64 = 0x00ff_ffff_ffff_fe00;
+    let mut path = own.unwrap_or(image).to_string();
+    for n in 0..MAX_BACKING {
+        let is_own = n == 0 && own.is_some();
+        // (a base image may be reached through a link, as qemu follows it)
+        let f = crate::sys::open_plain(&path, !is_own).ok()?;
+        let mut h = [0u8; 80];
+        f.read_exact_at(&mut h, 0).ok()?;
+        let n32 = |at: usize| u32::from_be_bytes(h[at..at + 4].try_into().unwrap_or_default());
+        let n64 = |at: usize| u64::from_be_bytes(h[at..at + 8].try_into().unwrap_or_default());
+        let entry = |at: u64| {
+            let mut e = [0u8; 8];
+            f.read_exact_at(&mut e, at).ok().map(|_| u64::from_be_bytes(e))
+        };
+        // an external data file, extended entries (version 3), clusters smaller than what is wanted here
+        let other = (n32(4) >= 3 && n64(72) & (1 << 2 | 1 << 4) != 0) || n32(20) < 10;
+        if &h[0..4] != b"QFI\xfb" || n32(32) != 0 || other {
+            return None;
+        }
+        let first = if n32(36) == 0 { 0 } else { entry(n64(40))? & OFFSET };
+        let second = if first == 0 { 0 } else { entry(first)? };
+        if second & 1 << 62 != 0 {
+            return None;
+        }
+        let mut out = [0u8; 1024];
+        if second & 1 != 0 {
+            // reads as zeros, whatever is there or below
+            return Some(out);
+        }
+        if second & OFFSET != 0 {
+            // the file may end inside its last cluster: the rest reads as zeros
+            let (mut n, at) = (0, second & OFFSET);
+            while n < out.len() {
+                match f.read_at(&mut out[n..], at + n as u64).ok()? {
+                    0 => break,
+                    k => n += k,
+                }
+            }
+            return Some(out);
+        }
+        let below = backing_of(&f).ok()?;
+        if below.is_empty() {
+            return Some(out);
+        }
+        path = match below {
+            _ if is_own => image.to_string(),
+            _ if !checked => return None,
+            b if b.starts_with('/') => b,
+            b => crate::sys::join(&[&crate::sys::dir(&path), &b]),
+        };
+    }
+    None
 }
 
 const MAX_WALK: usize = 100_000;
@@ -193,6 +285,86 @@ mod tests {
         let link = d.join("link.qcow2");
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert!(snapshots(link.to_str().unwrap()).is_err(), "never follows a link");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// LIM-54: what a guest's disk was installed for, from its own file or the image below it, on disks qemu-img makes.
+    #[test]
+    fn a_disks_partition_table_is_read_through_the_image_below_it() {
+        if std::process::Command::new("qemu-img").arg("--version").output().is_err() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("limbo-disk-table-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+        let run = |a: &[&str]| {
+            let o = std::process::Command::new("qemu-img").args(a).output().unwrap();
+            assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        let sectors = |mbr: bool, gpt: bool| {
+            let mut b = vec![0u8; 1 << 20];
+            if mbr || gpt {
+                b[446 + 4] = if gpt { 0xee } else { 7 };
+                b[510..512].copy_from_slice(&[0x55, 0xaa]);
+            }
+            if gpt {
+                b[512..520].copy_from_slice(b"EFI PART");
+            }
+            b
+        };
+        let mut odd = sectors(false, false);
+        odd[0] = 1;
+        // (the first sector alone does not make an empty disk, nor its mark alone a table)
+        let (mut later, mut marked) = (sectors(false, false), sectors(false, false));
+        later[600] = 1;
+        marked[510..512].copy_from_slice(&[0x55, 0xaa]);
+        let image = |n: &str| partition_table(None, &p(n), true);
+        for (name, raw, want) in [
+            ("mbr", sectors(true, false), Some(Table::Mbr)),
+            ("gpt", sectors(false, true), Some(Table::Gpt)),
+            ("zeros", sectors(false, false), Some(Table::Empty)),
+            ("odd", odd, None),
+            ("later", later, None),
+            ("marked", marked, None),
+        ] {
+            std::fs::write(p("raw"), raw).unwrap();
+            let (base, top, own) = (p(&format!("{name}.qcow2")), p(&format!("{name}-top")), p(&format!("{name}-own")));
+            run(&["convert", "-f", "raw", "-O", "qcow2", &p("raw"), &base]);
+            assert_eq!([true, false].map(|checked| partition_table(None, &base, checked)), [want; 2], "{name}");
+            // an image that says itself what is below it (a name that is not absolute counts from the file that says it), once
+            // its checksum was checked
+            run(&["create", "-q", "-f", "qcow2", "-b", &format!("{name}.qcow2"), "-F", "qcow2", &top]);
+            assert_eq!([true, false].map(|checked| partition_table(None, &top, checked)), [want, None], "{name}");
+            run(&["create", "-q", "-f", "qcow2", "-b", &top, "-F", "qcow2", &own]);
+            assert_eq!([true, false].map(|checked| partition_table(Some(&own), &top, checked)), [want, None], "{name}");
+        }
+        run(&["create", "-q", "-f", "qcow2", &p("new"), "64G"]);
+        assert_eq!(image("new"), Some(Table::Empty));
+        // below a guest's own disk is the manifest's image, whatever the disk itself names (QEMU's account writes it)
+        for named in [p("mbr.qcow2"), p("missing"), "/dev/null".into()] {
+            run(&["create", "-q", "-u", "-f", "qcow2", "-b", &named, "-F", "qcow2", &p("own"), "1G"]);
+            assert_eq!(partition_table(Some(&p("own")), &p("gpt.qcow2"), true), Some(Table::Gpt), "{named}");
+        }
+        // (a link in that disk's place is not followed, one in the image's is)
+        std::os::unix::fs::symlink("gpt.qcow2", p("link")).unwrap();
+        assert_eq!((partition_table(Some(&p("link")), &p("gpt.qcow2"), true), image("link")), (None, Some(Table::Gpt)));
+        // what is on the disk itself counts, not what is below it
+        std::fs::write(p("raw"), sectors(true, false)).unwrap();
+        run(&["convert", "-f", "raw", "-O", "qcow2", "-B", &p("gpt.qcow2"), "-F", "qcow2", &p("raw"), &p("over")]);
+        assert_eq!(partition_table(Some(&p("over")), &p("gpt.qcow2"), true), Some(Table::Mbr));
+        // what this does not know is no answer: compressed data, extended entries, tiny clusters, no qcow2, no file, a ring, and
+        // what is no plain file, which is not waited for
+        std::fs::write(p("raw"), sectors(false, true)).unwrap();
+        run(&["convert", "-c", "-f", "raw", "-O", "qcow2", &p("raw"), &p("packed")]);
+        run(&["convert", "-f", "raw", "-O", "qcow2", "-o", "extended_l2=on,cluster_size=128k", &p("raw"), &p("wide")]);
+        run(&["convert", "-f", "raw", "-O", "qcow2", "-o", "cluster_size=512", &p("raw"), &p("tiny")]);
+        run(&["create", "-q", "-f", "qcow2", "-u", "-b", "ring", "-F", "qcow2", &p("ring"), "1G"]);
+        rustix::fs::mknodat(rustix::fs::CWD, p("pipe"), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+        let _both = std::fs::OpenOptions::new().read(true).write(true).open(p("pipe")).unwrap();
+        run(&["create", "-q", "-u", "-f", "qcow2", "-b", &p("pipe"), "-F", "qcow2", &p("on-pipe"), "1G"]);
+        for name in ["packed", "wide", "tiny", "raw", "missing", "ring", "pipe", "on-pipe"] {
+            assert_eq!(image(name), None, "{name}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

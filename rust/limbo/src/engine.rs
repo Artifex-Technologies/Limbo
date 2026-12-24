@@ -8,7 +8,7 @@ use crate::image::{CheckErr, Proofs};
 use crate::manifest::{self, Manifest};
 use crate::quarantine::{self, Holder};
 use crate::virt::{self, Subnets};
-use crate::{detail, disk, exchange, gotext, hostfw, license, policy, sinkhole, sys, Detail};
+use crate::{detail, disk, exchange, gotext, hostfw, license, machine, policy, sinkhole, sys, Detail};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -24,9 +24,16 @@ const DESTROY_NOT_RUNNING: &str = "error: Requested operation is not valid: doma
 
 const NO_SUCH_FILE: &str = "No such file or directory";
 
-/// Held shared by every start, from before it takes the guest's subnet until libvirt has started it, and alone by the daemon's pass
-/// over stopped guests ([`Engine::no_start_under_way`]), so a guest that is being started is never taken for a stopped one.
+/// Held shared by every start, from before it takes the guest's subnet until it is over, and alone by the daemon's pass over
+/// stopped guests ([`Engine::no_start_under_way`]), so a guest that is being started is never taken for a stopped one.
 const STARTS_LOCK: &str = "starts.lock";
+
+/// How often a start that waits for the installation CD looks whether it is time for the key, and whether its guest is there.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// How long a start or a stop waits for another one that makes or removes the same guest's things: one that hangs must not
+/// keep a guest from being stopped.
+const OTHERS_TAKE: Duration = Duration::from_secs(60);
 
 /// `virsh destroy` failed only because the domain was not running: there was nothing to stop (LIM-36). Exactly
 /// libvirt's answer as the last line of what virsh wrote; any other failure, a different wording included, is one.
@@ -259,6 +266,10 @@ pub enum EngineErr {
     Hardware(Refused),
     NoPolicy,
     Image(CheckErr),
+    /// The guest's machine does not do (LIM-54); nothing was changed.
+    Machine(machine::Misfit),
+    /// Someone took the guest down, and what belongs to it with it, before its start was over.
+    TakenDown,
     Cmd(CmdErr),
     Other(String),
 }
@@ -270,6 +281,10 @@ impl std::fmt::Display for EngineErr {
             EngineErr::Hardware(r) => write!(f, "engine: hardware passthrough denied: {r}"),
             EngineErr::NoPolicy => f.write_str("engine: hardware passthrough denied: no host policy is configured"),
             EngineErr::Image(e) => write!(f, "{e}"),
+            EngineErr::Machine(e) => write!(f, "{e}"),
+            EngineErr::TakenDown => {
+                f.write_str("engine: the guest was taken down while its start waited for the installation CD: no key was pressed")
+            }
             EngineErr::Cmd(c) => f.write_str(&c.text),
             EngineErr::Other(s) => f.write_str(s),
         }
@@ -303,6 +318,8 @@ pub struct Engine {
     /// The responders of guests in network mode sinkhole; only `limbo serve` has them, so elsewhere such a guest is
     /// refused.
     pub sinkhole: Option<Arc<sinkhole::Service>>,
+    /// What a Windows guest with UEFI and a TPM needs to know of this computer (LIM-54).
+    pub uefi: machine::Host,
     before: Mutex<BTreeMap<String, Option<BTreeMap<String, String>>>>,
 }
 
@@ -340,6 +357,7 @@ impl Engine {
             subnets: None,
             images: None,
             sinkhole: None,
+            uefi: machine::Host::default(),
             before: Mutex::new(BTreeMap::new()),
         }
     }
@@ -374,16 +392,18 @@ impl Engine {
         }
     }
 
-    /// Verifies, configures and starts the guest. `m.subnet` is set to the guest's allocated subnet.
-    pub fn up(&self, ctx: &Ctx, m: &mut Manifest) -> Result<(), EngineErr> {
+    fn not_held(&self, g: &str) -> Result<(), EngineErr> {
+        let Some(rec) = self.holds.as_ref().and_then(|h| h.holding(g)) else { return Ok(()) };
+        let reason = format!("guest is quarantined ({}, {})", rec.id, rec.status);
+        let _ = self.events.emit(events::GATE_BLOCKED, g, detail([("reason", &reason)]));
+        Err(EngineErr::Quarantined(reason))
+    }
+
+    /// Verifies, configures and starts the guest. `m.subnet` is set to the guest's allocated subnet. True once after Windows'
+    /// installation was begun, when this start did not begin it again ([`machine::no_key`] has the words).
+    pub fn up(&self, ctx: &Ctx, m: &mut Manifest) -> Result<bool, EngineErr> {
         let g = m.name.clone();
-        if let Some(h) = &self.holds {
-            if let Some(rec) = h.holding(&g) {
-                let reason = format!("guest is quarantined ({}, {})", rec.id, rec.status);
-                let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &reason)]));
-                return Err(EngineErr::Quarantined(reason));
-            }
-        }
+        self.not_held(&g)?;
         for check in [Self::check_hardware, Self::ready_hardware] {
             if let Err(e) = check(self, m) {
                 let _ = self.events.emit(
@@ -420,9 +440,18 @@ impl Engine {
         }
         self.emit(events::IMAGE_VERIFIED, &g, detail([("sha256", &m.image.sha256), ("check", how)]))?;
         // before the subnet: the daemon's pass gives a stopped guest's back, and a start must not go on with one it read earlier
-        sys::mkdir_all(&self.state_dir, 0o700).map_err(io_other)?;
-        let starts = sys::join(&[&self.state_dir, STARTS_LOCK]);
-        let _starting = sys::lock_file_shared(&starts).map_err(|e| other(sys::go_path_error("lock", &starts, &e)))?;
+        let _starting = self.starting(&g, true).map_err(EngineErr::Other)?;
+        let Some(setting_up) = self.changing(ctx, &g).map_err(EngineErr::Other)? else {
+            return Err(EngineErr::Other(format!("engine: {g} is still being taken down: start it again when that is over")));
+        };
+        self.not_held(&g)?;
+        let installs = match self.machine_fits(ctx, m) {
+            Ok(installs) => installs,
+            Err(e) => {
+                let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e.to_string())]));
+                return Err(EngineErr::Machine(e));
+            }
+        };
         if let Some(sn) = &self.subnets {
             match sn.allocate(&g) {
                 Ok(x) => m.subnet = x,
@@ -432,20 +461,22 @@ impl Engine {
                 }
             }
         }
-        let r = self.up_defined(ctx, m);
-        if r.is_err() {
+        let r = self.up_defined(ctx, m, installs, setting_up);
+        if r.as_ref().is_err_and(|e| *e != EngineErr::TakenDown) {
             if let Some(sn) = &self.subnets {
                 let _ = sn.release(&g);
             }
         }
-        r
+        r.map(|()| m.uefi() && !installs && machine::was_begun(&sys::join(&[&self.state_dir, &virt::disk_name(m)])))
     }
 
-    fn up_defined(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+    /// `installs`: this start is the one that installs Windows on a machine with UEFI. `setting_up`: [`Engine::changing`].
+    fn up_defined(&self, ctx: &Ctx, m: &Manifest, installs: bool, setting_up: sys::FileLock) -> Result<(), EngineErr> {
         let g = &m.name;
         let root_disk = sys::join(&[&self.state_dir, &virt::disk_name(m)]);
         let net_xml = virt::network_xml(m);
-        let dom_xml = virt::domain_xml(m, &root_disk).map_err(other)?;
+        let defined = machine::with_port(m, &root_disk, installs);
+        let dom_xml = virt::domain_xml(&defined, &root_disk).map_err(other)?;
         let rules = policy::nft(m).map_err(other)?;
         let net_path = sys::join(&[&self.state_dir, &format!("{g}.network.xml")]);
         let dom_path = sys::join(&[&self.state_dir, &format!("{g}.domain.xml")]);
@@ -462,6 +493,7 @@ impl Engine {
             define.insert("usb".into(), m.devices.usb().join(","));
         }
         self.emit(events::GUEST_DEFINE, g, define)?;
+        let mut setting_up = Some(setting_up);
         let r = (|| {
             self.prepare_disk(ctx, m, &root_disk)?;
             self.virsh(ctx, &["net-define", &net_path])?;
@@ -477,13 +509,110 @@ impl Engine {
                 .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: loading firewall rules: {}", e.text), ..e }))?;
             self.open_host_firewall(ctx, m)?;
             self.virsh(ctx, &["define", &dom_path])?;
+            if m.uefi() {
+                self.let_in(ctx, &root_disk)?;
+            }
+            // (libvirt knows the guest now, so a hold that comes after this look reaches it; one before found nothing to hold)
+            self.not_held(g)?;
             self.emit(events::GUEST_START, g, Detail::new())?;
-            self.virsh(ctx, &["start", &virt::domain_name(m)])
+            self.virsh(ctx, &["start", &virt::domain_name(m)])?;
+            // (the guest is whole: whoever wants to stop it need not wait for its installation CD)
+            setting_up = None;
+            if installs {
+                self.start_the_cd(ctx, m, &defined.console_log)?;
+                machine::begun(&root_disk);
+            }
+            Ok(())
         })();
-        if r.is_err() {
+        // (what belongs to a guest that someone took down is gone with it)
+        if r.as_ref().is_err_and(|e| *e != EngineErr::TakenDown) {
+            let _changing = setting_up.or_else(|| self.changing(&Ctx::background(), g).ok().flatten());
             let _ = self.teardown(&Ctx::background(), m);
         }
         r
+    }
+
+    /// Microsoft's UEFI loader on the installation CD waits a few seconds for a key, and without one the firmware goes on and
+    /// nothing is installed. It gets one key, once, after the firmware has said that it starts the CD: in Setup or in Windows
+    /// the key would press a button, so only a start with an empty disk comes here ([`machine::fits`]). The guest may be taken
+    /// down meanwhile, and another one started: the key goes to this start's own run or to none.
+    fn start_the_cd(&self, ctx: &Ctx, m: &Manifest, log: &str) -> Result<(), EngineErr> {
+        let run = self.run_of(ctx, m)?.unwrap_or_default();
+        let by = Instant::now() + self.uefi.starts_cd;
+        loop {
+            self.still_runs(ctx, m, &run)?;
+            let said = machine::cd_starts(log);
+            if matches!(said, Ok(true)) {
+                break;
+            }
+            if Instant::now() >= by || ctx.done() {
+                let s = self.uefi.starts_cd.as_secs();
+                return Err(EngineErr::Other(match said {
+                    Err(e) => format!("engine: the firmware's messages could not be read in {log} within {s} s: {}", sys::go_err(&e)),
+                    Ok(_) => format!(
+                        "engine: the firmware did not start the installation CD {} within {s} s: is it Windows' own, for a 64-bit PC?",
+                        m.windows.iso
+                    ),
+                }));
+            }
+            std::thread::sleep(LOOK_AGAIN.min(self.uefi.starts_cd));
+        }
+        std::thread::sleep(self.uefi.asks);
+        self.still_runs(ctx, m, &run)?;
+        self.virsh(ctx, &["send-key", &run, "KEY_ENTER"]).or_else(|e| self.still_runs(ctx, m, &run).and(Err(e)))
+    }
+
+    /// The number libvirt has given the guest's run: a new one at every start, which its UUID need not be. None: it does not run.
+    fn run_of(&self, ctx: &Ctx, m: &Manifest) -> Result<Option<String>, EngineErr> {
+        let out = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "list", "--id", "--name"])).map_err(EngineErr::Cmd)?;
+        let name = virt::domain_name(m);
+        Ok(out.lines().filter_map(|l| l.trim().split_once(' ')).find(|(_, n)| n.trim() == name).map(|(id, _)| id.into()))
+    }
+
+    /// The guest's run is still the one this start made, or how it ended. Whoever takes a guest down undefines it right after it
+    /// has stopped; one that stays defined stopped by itself, and what it leaves is this start's to remove.
+    fn still_runs(&self, ctx: &Ctx, m: &Manifest, run: &str) -> Result<(), EngineErr> {
+        for _ in 0..10 {
+            match self.run_of(ctx, m)? {
+                Some(now) if now == run => return Ok(()),
+                None if self.defined(ctx, m) => std::thread::sleep(LOOK_AGAIN.min(self.uefi.starts_cd)),
+                _ => return Err(EngineErr::TakenDown),
+            }
+        }
+        Err(EngineErr::Other("engine: the guest stopped by itself before the firmware had started the installation CD".into()))
+    }
+
+    /// QEMU and swtpm may pass through the folder of the disk's machine from now on. Every swtpm runs as one account, and a guest
+    /// that powered itself off has left its folder open to it: such folders are shut before another swtpm runs.
+    fn let_in(&self, ctx: &Ctx, disk: &str) -> Result<(), EngineErr> {
+        for off in self.stopped_domains(ctx).unwrap_or_default() {
+            let Some(guest) = off.strip_prefix("limbo-") else { continue };
+            // (not one that is being started, as this one is)
+            if let Ok(Some(_alone)) = self.starting(guest, false) {
+                self.disks(guest).iter().try_for_each(|d| machine::let_in(d, false))?;
+            }
+        }
+        Ok(machine::let_in(disk, true)?)
+    }
+
+    /// The two disks a guest of this name may have: a throwaway one and its own.
+    fn disks(&self, guest: &str) -> [String; 2] {
+        let m = Manifest { name: guest.into(), ..Manifest::default() };
+        [virt::overlay_name(&m), virt::persistent_disk_name(&m)].map(|d| sys::join(&[&self.state_dir, &d]))
+    }
+
+    /// [`machine::fits`], and no guest of this name is there, running or left behind: it would be this start's to clean up when
+    /// its network is in the way. Libvirt is asked only where a machine with UEFI is at stake.
+    fn machine_fits(&self, ctx: &Ctx, m: &Manifest) -> Result<bool, machine::Misfit> {
+        let at_stake = m.uefi() || self.disks(&m.name).iter().any(|d| machine::exists(&machine::dir(d)));
+        if at_stake && self.defined(ctx, m) {
+            return Err(machine::Misfit {
+                why: format!("a guest named {} is there already: it runs, or it stopped and was not taken down", m.name),
+                by_hand: "take it down first (limbo down)".into(),
+                instance: format!("limbo instance stop {}", m.name),
+            });
+        }
+        machine::fits(&self.state_dir, m, &self.uefi, true)
     }
 
     fn prepare_disk(&self, ctx: &Ctx, m: &Manifest, overlay: &str) -> Result<(), EngineErr> {
@@ -497,6 +626,13 @@ impl Engine {
         }
         if fresh {
             let _ = std::fs::remove_file(overlay);
+            machine::remove_all(overlay)?;
+        }
+        // the machine's folder is there before its disk: a disk without one is a cut-off restore's
+        if m.uefi() && !machine::exists(&machine::dir(overlay)) {
+            machine::make(&machine::dir(overlay))?;
+        }
+        if fresh {
             self.runner
                 .run(ctx, "", "qemu-img", &s(&["create", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", overlay]))
                 .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: creating the guest's overlay: {}", e.text), ..e }))?;
@@ -515,28 +651,55 @@ impl Engine {
     /// Stops the guest and removes everything Up made; every step runs, failures joined. A guest that already stopped
     /// by itself (powered off inside, or crashed) is torn down the same way, and that is no failure.
     pub fn down(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        // (no stop fails for want of it)
+        let _changing = self.changing(ctx, &m.name);
         self.emit(events::GUEST_STOP, &m.name, Detail::new())?;
         self.teardown(ctx, m)
+    }
+
+    /// [`Engine::down`], and once nothing of the guest is left its definitions and manifest copy go as well
+    /// ([`Engine::clean_state`]), before a start that waits for this stop writes its own.
+    pub fn down_and_forget(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        let _changing = self.changing(ctx, &m.name);
+        self.emit(events::GUEST_STOP, &m.name, Detail::new())?;
+        self.teardown(ctx, m)?;
+        self.clean_state(m);
+        Ok(())
     }
 
     fn teardown(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         let mut errs: Vec<String> = vec![];
         let dn = virt::domain_name(m);
         let nn = virt::network_name(m);
-        for step in [["destroy", &dn], ["undefine", &dn], ["net-destroy", &nn], ["net-undefine", &nn]] {
-            match self.virsh(ctx, &step) {
+        // libvirt undefines no guest that has firmware variables without being told what becomes of them, and deletes a TPM's
+        // state unless told to keep it: it keeps both, and what is to go goes below. The folders say so too, for a guest whose
+        // record is gone or was changed since: whichever disk it started from, only the throwaway one's folder ever goes.
+        let disks = self.disks(&m.name);
+        let mut undefine = vec!["undefine", dn.as_str()];
+        if m.uefi() || disks.iter().any(|d| machine::exists(&machine::dir(d))) {
+            undefine.extend(["--keep-nvram", "--keep-tpm"]);
+        }
+        for step in [&["destroy", dn.as_str()][..], &undefine, &["net-destroy", &nn], &["net-undefine", &nn]] {
+            match self.virsh(ctx, step) {
                 Err(e) if step[0] == "destroy" && not_running(&e) => {}
                 Err(e) if step[0] == "net-destroy" && network_not_active(&e, &nn) => {}
-                Err(e) => errs.push(e.to_string()),
+                Err(e) => {
+                    errs.push(e.to_string());
+                    continue;
+                }
                 Ok(()) => {}
+            }
+            if step[0] == "destroy" {
+                errs.extend(disks.iter().filter_map(|d| machine::let_in(d, false).err()));
             }
         }
         if let Some(sh) = &self.sinkhole {
             sh.stop(&m.name);
         }
+        disks.iter().for_each(|d| machine::remove_log(d));
         if m.disposable {
-            if let Err(e) = self.discard_overlay(m) {
-                errs.push(e);
+            for r in [self.discard_overlay(m), self.discard_machine(m)] {
+                errs.extend(r.err());
             }
         }
         if let Err(e) = self.close_host_firewall(ctx, m) {
@@ -682,17 +845,36 @@ impl Engine {
             Err(e) => return Err(sys::go_path_error("stat", &ov, &e)),
             Ok(_) => {}
         }
-        if let Some(h) = &self.holds {
-            if let Some(rec) = h.holding(&m.name) {
-                if rec.status == quarantine::STATUS_DANGEROUS {
-                    let dir = sys::join(&[&self.state_dir, "evidence"]);
-                    sys::mkdir_all(&dir, 0o700).map_err(|e| sys::go_path_error("mkdir", &dir, &e))?;
-                    let to = sys::join(&[&dir, &format!("{}.overlay.qcow2", rec.id)]);
-                    return std::fs::rename(&ov, &to).map_err(|e| format!("rename {ov} {to}: {}", sys::go_err(&e)));
-                }
-            }
+        if let Some(to) = self.evidence(m)? {
+            return std::fs::rename(&ov, &to).map_err(|e| format!("rename {ov} {to}: {}", sys::go_err(&e)));
         }
         std::fs::remove_file(&ov).map_err(|e| sys::go_path_error("remove", &ov, &e))
+    }
+
+    /// What the machine of a disposable guest remembers goes where its disk goes.
+    fn discard_machine(&self, m: &Manifest) -> Result<(), String> {
+        let ov = sys::join(&[&self.state_dir, &virt::overlay_name(m)]);
+        let dir = machine::dir(&ov);
+        if machine::exists(&dir) {
+            if let Some(to) = self.evidence(m)?.map(|disk| machine::dir(&disk)) {
+                return std::fs::rename(&dir, &to).map_err(|e| format!("rename {dir} {to}: {}", sys::go_err(&e)));
+            }
+        }
+        machine::remove_all(&ov)
+    }
+
+    /// Where the disk of a disposable guest that is held as dangerous goes; None for every other one's. An error, and so it
+    /// stays, when nobody can tell which it is ([`quarantine::OnDisk`]).
+    fn evidence(&self, m: &Manifest) -> Result<Option<String>, String> {
+        let Some(rec) = self.holds.as_ref().and_then(|h| h.holding(&m.name)) else { return Ok(None) };
+        match rec.status.as_str() {
+            quarantine::STATUS_DANGEROUS => {}
+            quarantine::STATUS_OPEN => return Ok(None),
+            _ => return Err(format!("engine: the throwaway disk of {} stays, it may be evidence: {}", m.name, rec.id)),
+        }
+        let dir = sys::join(&[&self.state_dir, "evidence"]);
+        sys::mkdir_all(&dir, 0o700).map_err(|e| sys::go_path_error("mkdir", &dir, &e))?;
+        Ok(Some(sys::join(&[&dir, &format!("{}.overlay.qcow2", rec.id)])))
     }
 
     /// The guest exists in libvirt.
@@ -719,6 +901,37 @@ impl Engine {
         Ok(out.split('\n').map(gotext::trim_space).filter(|n| !n.is_empty()).map(String::from).collect())
     }
 
+    /// Held by a start until it is over, its clean-up included: the lock file shared, for the proof below, and in it the guest's
+    /// own place alone, so that of two starts of one guest the second begins when nothing of the first can reach it any more.
+    /// Without `wait` None while someone starts the guest.
+    pub fn starting(&self, guest: &str, wait: bool) -> Result<Option<sys::FileLock>, String> {
+        sys::mkdir_all(&self.state_dir, 0o700).map_err(|e| sys::go_err(&e))?;
+        let path = sys::join(&[&self.state_dir, STARTS_LOCK]);
+        let failed = |e: std::io::Error| sys::go_path_error("lock", &path, &e);
+        let lock = sys::lock_file_shared(&path).map_err(failed)?;
+        Ok(lock.byte(place(guest), wait).map_err(failed)?.then_some(lock))
+    }
+
+    /// Held by whoever makes or removes a guest's things, which all go by its name: by a start until its guest runs, and again
+    /// while it cleans up after itself; by a stop from its beginning to its end. The start before may be over (its guest is
+    /// gone) while the stop that ended it still removes what was the guest's, and the next start must not meet that. A stop
+    /// never waits for a start that waits, for the CD or for another start, so nobody waits in a circle. None when someone
+    /// else has it for longer than [`OTHERS_TAKE`], or at the context's end.
+    fn changing(&self, ctx: &Ctx, guest: &str) -> Result<Option<sys::FileLock>, String> {
+        sys::mkdir_all(&self.state_dir, 0o700).map_err(|e| sys::go_err(&e))?;
+        let path = sys::join(&[&self.state_dir, STARTS_LOCK]);
+        let failed = |e: std::io::Error| sys::go_path_error("lock", &path, &e);
+        let lock = sys::open_lock_file(&path).map_err(failed)?;
+        let by = Instant::now() + OTHERS_TAKE;
+        while !lock.byte(place(guest) + 1, false).map_err(failed)? {
+            if ctx.done() || Instant::now() >= by {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(Some(lock))
+    }
+
     /// The proof that nobody (`limbo up` in a terminal included) is starting a guest now, and that nobody can until it is
     /// dropped; None while someone is.
     pub fn no_start_under_way(&self) -> std::io::Result<Option<sys::FileLock>> {
@@ -732,8 +945,13 @@ impl Engine {
     }
 }
 
+/// The first of a guest's own two bytes in the lock file (FNV-1a; guests whose names meet in one only wait for each other).
+fn place(guest: &str) -> u32 {
+    guest.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) & !1
+}
+
 /// A persistent guest's kept overlay must be based on the manifest's image.
-fn kept_overlay_on(overlay: &str, base: &str) -> Result<(), String> {
+pub(crate) fn kept_overlay_on(overlay: &str, base: &str) -> Result<(), String> {
     let mut b = disk::backing_file(overlay).map_err(|e| format!("engine: reading the guest's own disk {overlay}: {e}"))?;
     if b == base {
         return Ok(());
