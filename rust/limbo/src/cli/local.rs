@@ -6,7 +6,7 @@ use super::commands::{Fail, Io};
 use super::flags::FlagSet;
 use crate::gotext::quote;
 use crate::manifest::{self, Manifest};
-use crate::{launch, license, policy, sys, virt};
+use crate::{launch, license, machine, policy, sys, virt};
 
 pub const VERSION: &str = crate::api::VERSION;
 
@@ -136,7 +136,7 @@ fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
             let _ = writeln!(io.out, "{}: ok ({} guest, network {})", m.name, m.os, m.network.mode);
             Ok(())
         }
-        "plan" => plan(&m, &o.state, io),
+        "plan" => plan(&m, &o.state, &machine::Host::default(), io),
         "seed" => {
             if o.pos.len() != 2 {
                 return Err(Fail::Msg("seed: output directory required".into()));
@@ -193,12 +193,20 @@ pub fn guest_address(m: &Manifest, state: &str) -> Result<String, String> {
 }
 
 /// plan: everything `up` would apply, changing nothing.
-fn plan(m: &Manifest, state: &str, io: &mut Io) -> Result<(), Fail> {
+fn plan(m: &Manifest, state: &str, host: &machine::Host, io: &mut Io) -> Result<(), Fail> {
     if let Err(e) = license::check(m) {
         let _ = writeln!(io.out, "# GATE: {e}");
     }
+    let disk = sys::join(&[state, &virt::disk_name(m)]);
+    let installs = match machine::fits(state, m, host, false) {
+        Ok(installs) => installs,
+        Err(e) => {
+            let _ = writeln!(io.out, "# GATE: {e}");
+            false
+        }
+    };
     let net = virt::network_xml(m);
-    let dom = virt::domain_xml(m, &sys::join(&[state, &virt::disk_name(m)]))?;
+    let dom = virt::domain_xml(&machine::with_port(m, &disk, installs), &disk)?;
     let rules = policy::nft(m)?;
     let launch_line = match launch::build(m, "<known_hosts holding the pinned key>") {
         Ok(c) => c.args.join(" "),
@@ -312,4 +320,51 @@ pub fn scan_int(s: &str) -> Option<(i64, usize)> {
         return None;
     }
     rest[..sign + digits].parse().ok().map(|n| (n, skipped + sign + digits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIM-54: `limbo plan` prints the serial port that the start which installs Windows has, and what would be refused.
+    #[test]
+    fn a_plan_shows_the_installing_start_and_its_refusals() {
+        let d = std::env::temp_dir().join(format!("limbo-plan-{}", std::process::id())).to_str().unwrap().to_string();
+        std::fs::create_dir_all(&d).unwrap();
+        // an empty qcow2 of 64 GiB: the header, and a first table that names nothing
+        let mut image = [0u8; 1 << 17];
+        image[..4].copy_from_slice(b"QFI\xfb");
+        (image[7], image[23], image[27]) = (3, 16, 16);
+        (image[39], image[45]) = (128, 1);
+        std::fs::write(format!("{d}/new.qcow2"), image).unwrap();
+        let plan = |more: &str, ready: fn() -> Result<(), String>| {
+            let doc = format!(
+                r#"{{"name":"win","os":"windows","image":{{"path":"{d}/new.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"a"}}{more}}}"#,
+                "0".repeat(64)
+            );
+            let (mut out, mut err) = (vec![], vec![]);
+            let mut io = Io {
+                env: &|_| String::new(),
+                euid: 1000,
+                stdin: &mut std::io::empty(),
+                stdin_is_char_device: false,
+                out: &mut out,
+                err: &mut err,
+            };
+            let host = machine::Host { ready, ..Default::default() };
+            super::plan(&manifest::parse(doc.as_bytes()).unwrap(), &format!("{d}/state"), &host, &mut io).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let port = format!("<source path=\"{d}/state/win.disk.qcow2.machine/firmware.log\"></source>");
+        let new = plan(r#","machine":"uefi-tpm""#, || Ok(()));
+        // (the one gate is Windows' own: no ISO and no license here)
+        assert!(new.contains(&port) && new.matches("# GATE: ").count() == 1, "{new}");
+        let small = plan(r#","machine":"uefi-tpm","cpus":1"#, || Ok(()));
+        assert!(small.contains("# GATE: Windows Setup stops on a machine below") && !small.contains(&port), "{small}");
+        let missing = plan(r#","machine":"uefi-tpm""#, || Err("no TPM here".into()));
+        assert!(missing.contains("# GATE: no TPM here: "), "{missing}");
+        let old = plan("", || Err("not asked".into()));
+        assert!(!old.contains("<serial") && old.matches("# GATE: ").count() == 1, "{old}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

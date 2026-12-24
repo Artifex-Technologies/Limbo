@@ -315,15 +315,20 @@ own Windows kernel driver, which Wine cannot load (the SCT X4: Jungo WinDriver),
 evaluation of Windows 11 Enterprise LTSC (downloaded by the owner's choice; Limbo still downloads nothing) and a bought
 license later. The path:
 
-1. `limbo seed WIN.json DIR --iso SEED.iso` writes the unattended answer file and a first-logon script
-   (`internal/provision/windows.go`) onto a small CD: the whole disk as one partition, Windows 11's TPM, Secure Boot and
-   memory checks skipped (SeaBIOS, no TPM: a lab guest, not a supported configuration), a local administrator
-   (`access.user`) with a password made once and kept in `DIR/windows-password`, no Microsoft account or online
-   screens, Remote Desktop with RemoteApp for any program, Windows' own OpenSSH server with Limbo's key and a host key
-   made on the host (pinned in the manifest, as for Linux guests). A license assigned to the guest in Limbo's store goes
-   into the answer file when seed runs as root, and its key chooses the edition: Microsoft's ordinary ISO holds several (Home,
-   Pro and others), and Setup installs the one the key is for. Without a license Windows installs keyless, from the first image
-   on the ISO (an evaluation edition).
+1. `limbo seed --iso SEED.iso WIN.json DIR` (its flags come before the manifest) writes the unattended answer file and a
+   first-logon script (`internal/provision/windows.go`) onto a small CD: the disk's partitions for the guest's machine
+   (below), a local administrator (`access.user`) with a password made once and kept in `DIR/windows-password`, no Microsoft
+   account or online screens, Remote Desktop with RemoteApp for any program, Windows' own OpenSSH server with Limbo's key and
+   a host key made on the host (pinned in the manifest, as for Linux guests). The script needs one automatic sign-in. The
+   first thing it does is to end that for good and take its password out of the registry; everything else comes after
+   (LIM-53). A license assigned to the guest in Limbo's store goes into the answer file when seed runs as root, and its key
+   chooses the edition: Microsoft's ordinary ISO holds several (Home, Pro and others), and Setup installs the one the key is
+   for. Without a license Setup installs the first edition on its ISO. On Microsoft's ordinary one that is Home, which has no
+   Remote Desktop, so `limbo launch` cannot open it. Seed says so, and says when it could not look for a license because it
+   does not run as root. The answer file then holds an empty key, because Setup may stop and ask when there is none at all
+   (LIM-53). That Setup takes an empty one is known from another project's installs from the ordinary ISO; Microsoft's page
+   for the setting allows no empty value, and no evaluation ISO has been installed with one yet (the run below had no key at
+   all).
 2. A persistent Windows instance whose base image is an empty disk, with `windows.iso` (attached as a second CD; the
    guest boots the disk first, so an empty disk falls through to it) and the seed CD: `limbo up` installs Windows,
    and the script shuts the guest down when it is done. `limbo screenshot` shows its screen meanwhile (Windows guests
@@ -339,6 +344,111 @@ Windows calls its network Public and the SSH rule made for Private dropped Limbo
 profile now). Not run yet: a licence key from the store (no licence bought yet), and `limbo launch` (RemoteApp) for a
 person; reaching the guest's desktop for a headless check needs more than RDP from an off-screen client (it stalled at
 sign-in).
+
+### The machine of a Windows guest (LIM-54, 2026-12-23)
+
+**No Windows has been installed on the new machine yet**, and nothing below has been seen with Microsoft's own CD; what has
+run is at the end of this section.
+
+The manifest's `machine` says which one a Windows guest gets (a Linux guest has none to choose):
+
+| `machine` | Firmware | TPM | Disk | Setup's checks |
+| --- | --- | --- | --- | --- |
+| `"uefi-tpm"` | UEFI (OVMF) that can do Secure Boot; no keys are enrolled, so Secure Boot is **not on** | 2.0 (swtpm) | GPT: 260 MiB EFI system partition, 16 MiB Microsoft reserved, the rest Windows | none is switched off |
+| absent, or `"bios"` | SeaBIOS | none | MBR, one partition | TPM, Secure Boot and memory switched off (a lab guest, not a supported configuration) |
+
+A disk starts only on the machine it was installed for. A guest from before keeps its manifest and its machine. A new one is
+seeded for `uefi-tpm`: when the manifest names no machine, `limbo seed` makes that CD and prints the line to add; `"bios"`
+gives the old CD. `limbo export` prints the line for the manifests that start from the image. Where Limbo can tell that
+something does not fit, `up` refuses before it changes anything, says what helps, and logs `gate.blocked`; `limbo plan` prints
+the same as `# GATE:`. It refuses when
+
+- the disk's partition table (GPT or MBR), or on an empty disk the seed CD, is for the other machine;
+- a file of `edk2-ovmf` or `swtpm` is not where Limbo looks for it (`limbo doctor` names it, `sudo limbo setup` installs the
+  packages; no other guest needs them);
+- the disk is empty and the guest is below Microsoft's minimum, where Setup would stop: 2 processors, 4096 MiB of memory, a
+  disk of 64 GB (counted in GiB, as `disk_gb` is);
+- the disk is empty and the manifest's `console_log`, where the firmware's messages are then read (below), is hidden from
+  `limbo serve`: its unit gives it no /home, /root or /run/user, and a /tmp and a /var/tmp of its own. /var/log and
+  /var/lib/limbo are seen;
+- what the machine remembers (below) is not there;
+- a guest of that name is there already: it runs, or it stopped and was not taken down (`up` only, not `plan`; a second `up`
+  of a guest without this machine is not refused here: it fails on the first one's network, and its clean-up takes the
+  running guest down).
+
+The daemon starts a registered guest from its own copy of the manifest, so there the message ends in what helps there:
+`sudo limbo instance remove NAME`, then `sudo limbo instance add FILE` with the changed file. The guest's disk and its
+snapshots stay; its settings and its owner have to be given again. Registering a Windows guest that has an empty disk and
+names no machine says so at once (`note` in the answer).
+
+Limbo reads disks here that it does not trust. QEMU's account writes the guest's own disk, so the file which that disk's
+header names below it is compared with the manifest's image and not opened; the image's own header is followed only once its
+checksum is the manifest's; and whatever is no plain file (a pipe, a device) is not opened at all. A table that cannot be read
+says nothing: a disk packed with `qemu-img convert -c` or made with `extended_l2=on` starts without a word, and an empty one
+of those without the key below, so nothing is installed. (`limbo export` makes neither.)
+
+**The key for the CD.** Microsoft's UEFI loader waits a few seconds for a key, and without one nothing is installed. When the
+disk is empty, `up` reads the guest's serial port until the firmware says that it starts the CD drive (at most 30 seconds, or
+the start fails), waits 2 seconds and sends Enter once. No other start sends a key, because in Setup or in Windows it would
+press a button; Setup's own restarts begin from the disk. The key goes to the run that this start made, by the number libvirt
+gave it, or to none: when somebody takes the guest down meanwhile, the start ends at once, says so and touches nothing more,
+because whoever did it cleans up.
+
+**One at a time.** What Limbo makes for a guest (its network, firewall table, rules, disk) goes by the guest's name, so whoever
+sets a guest up or takes it down has it alone, by two places in `starts.lock` that the kernel frees when the program ends.
+Starts of one guest wait for each other. A start and a stop do too: a stop that comes while the guest is set up waits until it
+runs (never for the CD, and never for a start that only waits its turn), and a start waits until a stop that has begun has
+removed everything. Neither waits longer than a minute for that: then the start fails and says so, and the stop goes on. The
+daemon refuses to start, snapshot, restore, free or remove a guest that somebody is starting by hand. A hold waits for nobody,
+and one given while a start sets the guest up counts: the start looks again just before the guest would run.
+
+An installation that was cut off after it wrote the partition table is not begun again. The next start says so, once, with the
+commands that free the guest's space (it says the same once after an installation that was completed, which Limbo cannot tell
+apart). A guest without `console_log` has a serial port for the installing start only; what comes out of it goes to
+`firmware.log` in the folder below, root's alone (0600), and is deleted when the guest is torn down.
+
+**What the machine remembers.** The firmware's variables and the TPM's state belong to one disk. They are in a folder beside
+it that is named after it, `NAME.disk.qcow2.machine` for a guest's own disk and `NAME.overlay.qcow2.machine` for a throwaway
+one, so two guests of one name share nothing: `vars.fd` and `tpm/`, each readable only by root and the account that runs QEMU
+or swtpm. Every guest's swtpm runs as the same account, so other accounts can pass through the folder (0711) only from just
+before its guest starts until it is taken down. Before and after, it is root's alone (0700), as the snapshots' copies always
+are; libvirt gives the files back to the two accounts at the next start. What stays open: guests that run at the same time
+(the swtpm of one could reach the state of the other, as in libvirt's own layout), and a guest that powered itself off, until
+it is taken down or another guest of this kind starts. The daemon takes a registered guest that it finds powered off down when
+it starts itself, unless the guest is held.
+
+Limbo defines a guest anew at each start, so it has libvirt keep both (`undefine --keep-nvram --keep-tpm`) and decides itself
+what becomes of them:
+
+- A persistent guest's stay from start to start. A disposable guest's go with its disk at every teardown, also one after a
+  crash; if it is held as dangerous they become evidence with the disk (`evidence/ID.overlay.qcow2.machine`).
+- A new disk never meets an old folder, and a disk with something on it does not start without its own: the start is refused.
+- A snapshot copies the folder (`NAME.disk.qcow2.machine.ID`) before the disk takes its snapshot. A restore puts the folder
+  aside (`.old`), restores the disk, and puts the copy in its place. A restore that did not begin, because something else reads
+  the disk just then, puts the folder back. Cut off in between, the guest has no folder and does not start until a snapshot is
+  restored (again) or its space is freed.
+- `limbo instance free-space`, `limbo instance remove` and `limbo forget` delete or keep them with the disk; the last two say
+  so.
+
+**Encryption.** Windows 11 may encrypt its disk by itself on such a machine, and a guest started from an exported image has
+another TPM and could never open it. The answer file sets `PreventDeviceEncryption` before Windows first starts.
+
+**Run so far** (2026-12-23, in a container without KVM: libvirt 12.10, QEMU 11.2, guests of 512 MiB and 1 GiB, edk2-ovmf 202611,
+swtpm 0.10.2, a small UEFI CD in the place of Windows'):
+
+- The key goes once to the run that the start made, and arrives. A disk with a GPT gets neither a key nor a serial port.
+- A persistent guest keeps the variable that the CD had saved, and the same TPM (its endorsement keys), from start to start. A
+  throwaway guest of the same name leaves its files as they were, byte for byte: taken down, failed, killed, held as
+  dangerous.
+- A start whose guest was taken down after 3 seconds ended within half a second and pressed no key. The next start of
+  that guest, begun while the stop was still removing things, waited for it and then had everything of its own: network,
+  firewall table and subnet (8 of 8, 6 of them with ufw switched on).
+- A guest that was held while a start set it up did not run (3 of 3).
+- After a restore the snapshot's TPM is back, and libvirt had given the files to both accounts. While a guest is off, swtpm's
+  account can read neither its folder nor a snapshot's copy.
+- A restore that could not begin, because something else had the disk open, changed nothing: the guest started as before.
+- Limbo was killed at each of its calls to libvirt and before each of its steps on the files: the next `down` left nothing of
+  a throwaway guest, and no disk met another one's TPM.
 
 ## 7. Components
 
@@ -1016,8 +1126,8 @@ the subcommand name.
 
 Not built or not verified:
 
-- **Windows guests**: gate, XML and argv are written but have never been run; no
-  Windows ISO or license exists on this machine.
+- **Windows guests**: installed and run for real on the old machine only (section 6); on the one
+  with UEFI and a TPM no Windows has been installed yet.
 - `limbo launch` (waypipe/FreeRDP) has not opened a window: waypipe is not installed
   on the owner's PC or in the guest images, and the tests run without a display.
   `limbo launch --check` was run for real (2026-11-05): the gates, the address, and
@@ -1039,8 +1149,8 @@ Not built or not verified:
   kernel's peer credentials, and the installed daemon (r38) serves them
   (`/run/limbo/user.sock`, group `limbo-users`). The Settings page is built
   (Yggdrasil `0b176b7`, Settings > Security > Limbo).
-- Windows licenses are stored, masked and assigned; nothing hands a key to a guest
-  yet, because there is no Windows installer.
+- Windows licenses are stored, masked and assigned; `limbo seed` puts an assigned key into the
+  guest's answer file (section 6), which has not been run with a real key.
 - GUI, guest agent, and the Wine backend's phase 2 (section 13). No window of a Windows program through `limbo wine` has
   been looked at yet: the real runs were headless, by rule.
 - Anything under load (many guests at once). The real-guest runs since 2026-10-14 are on bare-metal KVM.
@@ -1125,11 +1235,15 @@ as they do: root, on the state folder, with no socket route.
 
 - It refuses a guest libvirt still knows (running, paused or off) or whose network it knows, and a held guest (its files
   are evidence), both asked before it shows anything and again after the answer; also when libvirt cannot be asked, a
-  registered instance, a validation run, and a name without a record.
+  registered instance, a validation run, and a name without a record, unless folders of its machine (section 6) are there: a
+  deletion that was cut off leaves them, and so does `limbo instance remove` beside the disk it keeps.
 - It names every file it deletes and every one it leaves with the reason, asks for `yes` (`--yes` skips that), and writes
-  `guest.forget` to the log first. The record goes last, so a failed attempt can be repeated.
+  `guest.forget` to the log first. The record goes last, so a failed attempt can be repeated. When nothing would go, it only
+  lists what stays.
 - It deletes the guest's definitions, record, subnet entry and throwaway disk in the state folder, and the seed CD and the
-  console log its manifest names (with the log's older parts, `LOG.0` and so on, which libvirt starts when one is full), if they are plain files inside `/var/lib/limbo`, reached without any link, outside
-  `images`, `exchange`, `inbox` and other files of the state folder, and named by no other guest's record or instance. Its
-  own disk goes only with `--delete-disk`. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves
-  the host key pair there) stay and are listed. Its lines in the event log and a license assigned to it stay as they are.
+  console log its manifest names (with the log's older parts, `LOG.0` and so on, which libvirt starts when one is full), if
+  they are plain files inside `/var/lib/limbo`, reached without any link, outside `images`, `exchange`, `inbox` and other
+  files of the state folder, and named by no other guest's record or instance. Its own disk goes only with `--delete-disk`.
+  What a machine with UEFI and a TPM remembers (section 6) goes or stays with its disk; when that disk is gone already, it
+  goes. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves the host key pair there) stay and are
+  listed. Its lines in the event log and a license assigned to it stay as they are.

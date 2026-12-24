@@ -8,7 +8,7 @@ use super::flags::{parse_interspersed, FlagSet};
 use super::goexec;
 use crate::events::Recorder;
 use crate::image::Proofs;
-use crate::{engine, runs, sys};
+use crate::{engine, machine, runs, sys};
 use std::sync::Arc;
 
 /// deps.Required: (command, package, purpose).
@@ -49,6 +49,11 @@ pub fn packages(missing: &[(&str, &str, &str)]) -> Vec<String> {
     out
 }
 
+/// What `limbo setup` installs of what is missing: what every guest needs, and what a new Windows guest does.
+fn to_install(every: &[(&str, &str, &str)], windows: &[(&str, &str, &str)]) -> Vec<String> {
+    packages(&[every, windows].concat())
+}
+
 fn exists(p: &str) -> bool {
     std::fs::metadata(p).is_ok()
 }
@@ -72,8 +77,22 @@ fn skipped_profiles() -> Vec<runs::Skipped> {
     m.skipped_all()
 }
 
-/// One line of the Wine section: ok, or a note (never a failure: the Wine backend is optional).
-fn wine_line(good: bool, ok: &str, note: &str) -> String {
+/// The lines for what only a new Windows guest needs (LIM-54), a package each: a note with what is not found, never a failure,
+/// because Linux guests need none of it.
+fn windows_lines(missing: &[(&str, &str, &str)]) -> String {
+    let line = |(_, p, purpose): (&str, &str, &str)| {
+        let not: Vec<&str> = missing.iter().filter(|m| m.1 == p).map(|m| m.0).collect();
+        let what = format!("{} {purpose}", pad20(p));
+        let note = format!("{what}: not found: {} (sudo limbo setup installs the package; Linux guests need none)", not.join(", "));
+        optional_line(not.is_empty(), &what, &note)
+    };
+    let mut needs = machine::NEEDS.to_vec();
+    needs.dedup_by_key(|n| n.1);
+    needs.into_iter().map(line).collect()
+}
+
+/// One line of an optional section: ok, or a note, never a failure.
+fn optional_line(good: bool, ok: &str, note: &str) -> String {
     if good {
         format!("  ok       {ok}\n")
     } else {
@@ -84,11 +103,11 @@ fn wine_line(good: bool, ok: &str, note: &str) -> String {
 /// The lines for LIM-13's networks of the sandbox's own: `limbo wine --internet` and `--allow` refuse to run without
 /// /usr/bin/pasta or /usr/bin/nft. A note, never a failure: the default network (none) and host need neither.
 fn wine_net_lines(has_pasta: bool, has_nft: bool) -> String {
-    wine_line(
+    optional_line(
         has_pasta,
         "pasta (passt; the network of the sandbox's own for --internet and --allow)",
         "pasta (passt) is not installed: limbo wine --internet and --allow refuse to run without it (sudo pacman -S passt)",
-    ) + &wine_line(
+    ) + &optional_line(
         has_nft,
         "nft (the filter of that network)",
         "nft is not installed: limbo wine --internet and --allow refuse to run without it (sudo pacman -S nftables)",
@@ -98,7 +117,7 @@ fn wine_net_lines(has_pasta: bool, has_nft: bool) -> String {
 fn doctor_wine(io: &mut Io) {
     let _ = writeln!(io.out, "\nWine backend (limbo wine; optional):");
     let line = |io: &mut Io, good: bool, ok: &str, note: &str| {
-        let _ = io.out.write_all(wine_line(good, ok, note).as_bytes());
+        let _ = io.out.write_all(optional_line(good, ok, note).as_bytes());
     };
     line(
         io,
@@ -145,6 +164,8 @@ pub fn doctor(io: &mut Io) -> bool {
             let _ = writeln!(io.out, "  ok       {} {purpose}", pad20(c));
         }
     }
+    let windows = machine::missing();
+    let _ = io.out.write_all(windows_lines(&windows).as_bytes());
     let _ = writeln!(io.out, "\nSystem:");
     let mut check = |io: &mut Io, good: bool, okm: &str, bad: &str| {
         if good {
@@ -177,7 +198,7 @@ pub fn doctor(io: &mut Io) -> bool {
     }
     doctor_wine(io);
     if !miss.is_empty() {
-        let _ = writeln!(io.out, "\nFix: sudo limbo setup   (installs: {})", packages(&miss).join(" "));
+        let _ = writeln!(io.out, "\nFix: sudo limbo setup   (installs: {})", to_install(&miss, &windows).join(" "));
     }
     ok
 }
@@ -236,8 +257,7 @@ pub fn setup_cmd(args: &[String], io: &mut Io) -> Result<(), Fail> {
     if io.euid != 0 {
         return Err(Fail::Msg("setup: must run as root (it installs packages and enables services): sudo limbo setup".into()));
     }
-    let miss = missing();
-    let pkgs = packages(&miss);
+    let pkgs = to_install(&missing(), &machine::missing());
     let _ = writeln!(io.out, "Limbo setup will:");
     if !pkgs.is_empty() {
         let verb = if upgrade { "pacman -Syu --needed  (a FULL system upgrade, then these)" } else { "pacman -S --needed" };
@@ -312,6 +332,26 @@ mod tests {
         assert!(is_limbos_wine(WINE_SHIM, limbo));
         assert!(!is_limbos_wine("/usr/bin/wine", limbo));
         assert!(!is_limbos_wine("/usr/bin/limbo", None));
+    }
+
+    /// LIM-54: the UEFI firmware and the TPM of a new Windows guest, a line a package.
+    #[test]
+    fn doctor_reports_what_a_new_windows_guest_needs() {
+        let (firmware, tpm) =
+            ("edk2-ovmf            the UEFI firmware of a new Windows guest", "swtpm                the TPM 2.0 of a new Windows guest");
+        assert_eq!(windows_lines(&[]), format!("  ok       {firmware}\n  ok       {tpm}\n"));
+        // (the files by name: the package may be here and have them elsewhere)
+        let not = |files: &str| format!("not found: {files} (sudo limbo setup installs the package; Linux guests need none)");
+        let ovmf = format!("{}, {}", machine::OVMF_CODE, machine::OVMF_VARS);
+        assert_eq!(
+            windows_lines(&machine::NEEDS),
+            format!("  NOTE     {firmware}: {}\n  NOTE     {tpm}: {}\n", not(&ovmf), not("swtpm, swtpm_setup"))
+        );
+        assert_eq!(windows_lines(&machine::NEEDS[3..]), format!("  ok       {firmware}\n  NOTE     {tpm}: {}\n", not("swtpm_setup")));
+        // and setup installs it, each package once, with what every guest needs or alone
+        assert_eq!(to_install(&REQUIRED[..1], &machine::NEEDS), ["edk2-ovmf", "libvirt", "swtpm"]);
+        assert_eq!(to_install(&[], &machine::NEEDS[3..]), ["swtpm"]);
+        assert!(to_install(&[], &[]).is_empty());
     }
 
     /// LIM-13: pasta and nft, each found or not, as an ok line or a note (doctor's result does not depend on them).

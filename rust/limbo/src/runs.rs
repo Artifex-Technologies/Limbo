@@ -865,11 +865,10 @@ impl Manager {
                 disposable: true,
                 ..Manifest::default()
             });
-            if self.engine.down(&Ctx::background(), &mf).is_err() {
+            if self.engine.down_and_forget(&Ctx::background(), &mf).is_err() {
                 let _ = self.events.emit(events::RUN_ERROR, &id, detail([("code", CODE_TEARDOWN_FAILED), ("during", "startup reap")]));
                 continue;
             }
-            self.engine.clean_state(&mf);
             let _ = std::fs::remove_dir_all(sys::join(&[&dir, &id]));
             let _ = self.events.emit(events::RUN_ERROR, &id, detail([("code", CODE_GUEST_KILLED), ("during", "startup reap")]));
             n += 1;

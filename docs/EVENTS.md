@@ -23,7 +23,7 @@ backwards compatible; renaming or removing either is a contract change and needs
 | --- | --- | --- |
 | `image.verified` | base image checksum matched | `sha256`, `check` (since 2026-11-09: `full` when the image was hashed in full, `record` when a root-owned proof of an earlier full hash vouched for the unchanged file; see "Base image proofs" below) |
 | `image.rejected` | checksum mismatch, or a missing or unreadable image; nothing else was touched | `reason` |
-| `gate.blocked` | Windows guest lacked ISO/license, or the guest is quarantined | `reason` |
+| `gate.blocked` | Windows guest lacked ISO/license, or its machine does not fit its disk, its seed CD or this computer, or one with UEFI and a TPM is there already (both LIM-54, since 2026-12-23), or the guest is quarantined | `reason` |
 | `guest.define` | before network/domain definition | `os`, `network` |
 | `policy.apply` | before the firewall table loads | `table` |
 | `guest.start` | before the guest is started | — |

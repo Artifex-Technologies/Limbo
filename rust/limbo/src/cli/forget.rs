@@ -12,8 +12,8 @@ use crate::gotext::quote;
 use crate::manifest::{name_ok, Manifest};
 use crate::quarantine::Store;
 use crate::virt::{self, Subnets};
-use crate::{detail, gojson, instances, runs, sys};
-use rustix::fd::OwnedFd;
+use crate::{detail, gojson, instances, machine, runs, sys};
+use rustix::fd::{AsRawFd, OwnedFd};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
 use std::time::Duration;
 
@@ -34,22 +34,27 @@ struct Places<'a> {
     instances: &'a str,
 }
 
-/// A plain file beneath one of Limbo's folders, as it was when it was found.
+/// A plain file beneath one of Limbo's folders, or the folder of a guest's machine, as it was when it was found.
 struct Found {
     path: String,
     what: &'static str,
     dir: OwnedFd,
     name: String,
     id: (u64, u64),
+    folder: bool,
 }
 
 impl Found {
-    /// Deletes the file that was named, from the folder it was found in: not one put in its place since.
+    /// Deletes the file (or folder) that was named, from the folder it was found in: not one put in its place since.
     fn delete(&self) -> Result<(), String> {
         let failed = |e: rustix::io::Errno| sys::go_path_error("remove", &self.path, &e.into());
         let st = rustix::fs::statat(&self.dir, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(failed)?;
         if (st.st_dev, st.st_ino) != self.id {
             return Err(format!("remove {}: it is another file now", self.path));
+        }
+        if self.folder {
+            let found_in = format!("/proc/self/fd/{}", self.dir.as_raw_fd());
+            return std::fs::remove_dir_all(sys::join(&[&found_in, &self.name])).map_err(|e| sys::go_path_error("remove", &self.path, &e));
         }
         rustix::fs::unlinkat(&self.dir, self.name.as_str(), AtFlags::empty()).map_err(failed)
     }
@@ -58,6 +63,14 @@ impl Found {
 /// `path` beneath `root`, with no link on the way and a plain file at its end; None when there is no such file. The error
 /// says why the file is not touched.
 fn beneath(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, String> {
+    match find(root, path, what)? {
+        Some(f) if f.folder => Err("not a plain file".into()),
+        f => Ok(f),
+    }
+}
+
+/// As [`beneath`], and it may be a folder.
+fn find(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, String> {
     let rel = path.strip_prefix(root).and_then(|r| r.strip_prefix('/')).ok_or("outside Limbo's folders")?;
     let (parent, name) = rel.rsplit_once('/').unwrap_or((".", rel));
     let not_read = |e: rustix::io::Errno| format!("cannot be read: {}", sys::go_err(&e.into()));
@@ -75,12 +88,13 @@ fn beneath(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, 
         Err(rustix::io::Errno::NOENT) => return Ok(None),
         Err(e) => return Err(not_read(e)),
     };
-    match FileType::from_raw_mode(st.st_mode) {
-        FileType::RegularFile => {}
+    let folder = match FileType::from_raw_mode(st.st_mode) {
+        FileType::RegularFile => false,
+        FileType::Directory => true,
         FileType::Symlink => return Err("a link".into()),
         _ => return Err("not a plain file".into()),
-    }
-    Ok(Some(Found { path: path.into(), what, dir, name: name.into(), id: (st.st_dev, st.st_ino) }))
+    };
+    Ok(Some(Found { path: path.into(), what, dir, name: name.into(), id: (st.st_dev, st.st_ino), folder }))
 }
 
 /// What is deleted, in this order, and what stays, each with its reason.
@@ -192,9 +206,26 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
     plan.add(&overlay, beneath(p.state, &overlay, "its throwaway disk"));
     let disk = in_state(&virt::persistent_disk_name(m));
     match (beneath(p.state, &disk, "its own disk"), named_by(&others, &disk)) {
-        (Ok(Some(_)), Some(g)) => plan.stays.push((disk, format!("its own disk; guest {g} uses it too"))),
-        (Ok(Some(_)), None) if !delete_disk => plan.stays.push((disk, "its own disk; --delete-disk deletes it too".into())),
+        (Ok(Some(_)), Some(g)) => plan.stays.push((disk.clone(), format!("its own disk; guest {g} uses it too"))),
+        (Ok(Some(_)), None) if !delete_disk => plan.stays.push((disk.clone(), "its own disk; --delete-disk deletes it too".into())),
         (f, _) => plan.add(&disk, f),
+    }
+    // what a machine remembers belongs to its disk and goes, or stays, with it (LIM-54)
+    let of_disk =
+        [(&overlay, "its throwaway disk's firmware variables and TPM state"), (&disk, "its firmware variables and its TPM's state")];
+    for (disk, own) in of_disk {
+        let stays = plan.stays.iter().any(|(s, _)| s == disk);
+        for dir in machine::folders(disk) {
+            let what = match dir.strip_prefix(&machine::dir(disk)) {
+                Some("") => own,
+                Some(".new" | ".old") => "firmware variables and TPM state left by a restore that was cut off",
+                _ => "firmware variables and TPM state of a snapshot",
+            };
+            match find(p.state, &dir, what) {
+                Ok(Some(_)) if stays => plan.stays.push((dir, format!("{what}; it stays with the disk"))),
+                f => plan.add(&dir, f),
+            }
+        }
     }
     if !m.exchange_dir.is_empty() {
         plan.stays.push((m.exchange_dir.clone(), "its shared folder, which is yours".into()));
@@ -246,6 +277,13 @@ fn gone_from_libvirt(runner: &dyn Runner, m: &Manifest, record: &str) -> Result<
     Ok(())
 }
 
+/// A machine's folders are here (LIM-54): without a record, a deletion that was cut off left them, or an instance was removed
+/// and its disk kept.
+fn left_behind(state: &str, name: &str) -> bool {
+    let m = Manifest { name: name.into(), ..Manifest::default() };
+    [virt::overlay_name(&m), virt::persistent_disk_name(&m)].iter().any(|d| !machine::folders(&sys::join(&[state, d])).is_empty())
+}
+
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("forget");
     fs.string("state-dir", &default_state_dir(io), "the state folder the guest was started with");
@@ -279,12 +317,19 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(sys::go_path_error("lstat", &entry, &e).into()),
     }
-    let m = engine::load_guest(p.state, name)?;
-    not_held(p, name)?;
     let record = engine::manifest_path(p.state, name);
+    let (m, record) = if machine::exists(&record) || !left_behind(p.state, name) {
+        (engine::load_guest(p.state, name)?, record)
+    } else {
+        (Manifest { name: name.into(), ..Manifest::default() }, "MANIFEST".into())
+    };
+    not_held(p, name)?;
     gone_from_libvirt(runner, &m, &record)?;
     let plan = plan(p, &m, delete_disk)?;
-    let _ = writeln!(io.out, "This deletes what guest {name} left:");
+    // (without a record there may be nothing but a disk that stays)
+    if !plan.delete.is_empty() {
+        let _ = writeln!(io.out, "This deletes what guest {name} left:");
+    }
     for f in &plan.delete {
         let _ = writeln!(io.out, "  {}  ({})", quote(&f.path), f.what);
     }
@@ -295,6 +340,9 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
         }
     }
     let _ = io.out.flush();
+    if plan.delete.is_empty() {
+        return Ok(());
+    }
     if !yes {
         let _ = write!(io.err, "Type yes to go on: ");
         let _ = io.err.flush();
@@ -463,6 +511,103 @@ mod tests {
         let h = Host::new("disk");
         h.forget("lab", true, None).0.unwrap();
         assert_eq!(h.left(), ["guest/ssh_host_ed25519_key"]);
+    }
+
+    /// The folders a guest's machines may have left (LIM-54): of its throwaway disk, and of its own, a snapshot's and two that
+    /// restores left among them; each with its words.
+    const FOLDERS: [(&str, &str); 5] = [
+        ("lab.overlay.qcow2.machine", "its throwaway disk's firmware variables and TPM state"),
+        ("lab.disk.qcow2.machine", "its firmware variables and its TPM's state"),
+        ("lab.disk.qcow2.machine.limbo-20261201T120000Z", "firmware variables and TPM state of a snapshot"),
+        ("lab.disk.qcow2.machine.new", "firmware variables and TPM state left by a restore that was cut off"),
+        ("lab.disk.qcow2.machine.old", "firmware variables and TPM state left by a restore that was cut off"),
+    ];
+
+    impl Host {
+        fn with_machines(tag: &str) -> Host {
+            let h = Host::new(tag);
+            for f in FOLDERS.iter().map(|f| f.0).chain(["lab-2.disk.qcow2.machine", "other.disk.qcow2.machine"]) {
+                std::fs::create_dir_all(format!("{}/state/{f}/tpm", h.root)).unwrap();
+                h.write(&format!("state/{f}/vars.fd"), "x");
+            }
+            h
+        }
+        /// Those of the guest's folders that are left, after everything it printed was checked against them.
+        fn machines_left(&self, out: &str) -> Vec<&'static str> {
+            let (gone, stays) = out.split_once("This stays:\n").unwrap_or((out, ""));
+            for (f, what) in FOLDERS {
+                let line = format!("/state/{f}\"  ({what}");
+                let (listed, not) = if self.has(&format!("state/{f}")) { (stays, gone) } else { (gone, stays) };
+                assert!(listed.contains(&line) && !not.contains(&line), "{f}: {out}");
+            }
+            for f in ["lab-2", "other"] {
+                assert!(self.has(&format!("state/{f}.disk.qcow2.machine/vars.fd")), "another guest's");
+            }
+            FOLDERS.into_iter().map(|f| f.0).filter(|f| self.has(&format!("state/{f}"))).collect()
+        }
+    }
+
+    /// LIM-54: what a machine remembers goes with its disk or stays with it, and is named either way; without a disk it
+    /// belongs to nothing and goes.
+    #[test]
+    fn what_a_guests_machine_remembers_goes_or_stays_with_its_disk() {
+        let of_its_own = FOLDERS[1..].iter().map(|f| f.0).collect::<Vec<_>>();
+        for (case, delete_disk, stays) in [("kept", false, true), ("deleted", true, false), ("used", true, true), ("gone", false, false)] {
+            let h = Host::with_machines(&format!("machine-{case}"));
+            if case == "used" {
+                h.record("other", "guest/other.iso", "guest/other.log");
+                let other = std::fs::read_to_string(format!("{}/state/other.manifest.json", h.root)).unwrap();
+                h.write("state/other.manifest.json", &other.replace("/images/base.qcow2", "/state/lab.disk.qcow2"));
+            }
+            if case == "gone" {
+                std::fs::remove_file(format!("{}/state/lab.disk.qcow2", h.root)).unwrap();
+            }
+            let (r, out) = h.forget("lab", delete_disk, None);
+            r.unwrap();
+            assert_eq!(h.has("state/lab.disk.qcow2"), stays, "{case}");
+            assert_eq!(h.machines_left(&out), if stays { of_its_own.clone() } else { vec![] }, "{case}");
+        }
+        // a link in a folder's place is not followed, and stays
+        let h = Host::new("machine-link");
+        h.write("outside/vars.fd", "x");
+        symlink("../outside", format!("{}/state/{}", h.root, FOLDERS[1].0)).unwrap();
+        let (r, out) = h.forget("lab", true, None);
+        r.unwrap();
+        assert!(h.has("outside/vars.fd") && out.contains(&format!("/state/{}\"  (a link)", FOLDERS[1].0)), "{out}");
+    }
+
+    /// LIM-54: without a record (an instance that was removed, a deletion that was cut off) a guest is still known by such
+    /// folders, under the same rules; a damaged record is one, and says more than they do.
+    #[test]
+    fn folders_that_a_cut_off_deletion_left_are_forgotten_without_a_record() {
+        let h = Host::with_machines("leftovers");
+        let record = format!("{}/state/lab.manifest.json", h.root);
+        std::fs::write(&record, "{").unwrap();
+        assert!(h.forget("lab", true, None).0.unwrap_err().contains("no record of a running guest"));
+        std::fs::remove_file(&record).unwrap();
+        *h.libvirt.lock().unwrap() = vec![Some("limbo-lab\n")];
+        assert!(h.forget("lab", true, None).0.unwrap_err().contains("was not taken down"));
+        *h.libvirt.lock().unwrap() = vec![Some("\n")];
+        // the disk of an instance that was removed without it
+        let (r, out) = h.forget("lab", false, None);
+        r.unwrap();
+        assert!(h.machines_left(&out).len() == 4 && h.has("state/lab.disk.qcow2"), "{out}");
+        // nothing else goes, so nothing is asked and nothing claimed
+        let (r, out) = h.forget("lab", false, Some(""));
+        r.unwrap();
+        assert!(out.starts_with("This stays:\n") && out.lines().count() == 6 && h.has("state/lab.disk.qcow2"), "{out}");
+        h.held_meanwhile.store(true, Ordering::Relaxed);
+        assert!(h.forget("lab", true, Some("yes\n")).0.unwrap_err().contains("is held"));
+        assert!(h.has("state/lab.disk.qcow2"));
+
+        let h = Host::with_machines("leftovers-alone");
+        for f in EVERYTHING {
+            std::fs::remove_file(format!("{}/{f}", h.root)).unwrap();
+        }
+        let (r, out) = h.forget("lab", false, None);
+        r.unwrap();
+        assert_eq!(h.machines_left(&out), [""; 0]);
+        assert!(h.forget("lab", false, None).0.unwrap_err().contains("no record"));
     }
 
     /// Libvirt's log keeper starts a new console log when one is full: the older parts go with it, a file that only looks

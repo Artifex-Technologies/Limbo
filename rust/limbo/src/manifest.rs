@@ -14,6 +14,10 @@ pub const NET_INTERNET_ONLY: &str = "internet-only";
 /// No route out: the guest's DNS and connections reach a logging responder on the host's side of its own bridge
 /// (docs/SINKHOLE.md, since 2026-11-18).
 pub const NET_SINKHOLE: &str = "sinkhole";
+/// A Windows guest's machine (LIM-54): UEFI firmware that can do Secure Boot and a TPM 2.0, as Windows 11 asks for, or the
+/// BIOS every guest had before, which a manifest that names no machine still means.
+pub const MACHINE_UEFI_TPM: &str = "uefi-tpm";
+pub const MACHINE_BIOS: &str = "bios";
 pub const CLIP_OFF: &str = "off";
 pub const CLIP_TEXT: &str = "text";
 pub const MAX_DISK_GB: i64 = 4096;
@@ -125,6 +129,9 @@ pub struct Manifest {
     pub display: bool,
     /// A read-only CD for the guest (for example a folder of tools made into an ISO); an absolute, clean path.
     pub media_iso: String,
+    /// A Windows guest's machine: [`MACHINE_UEFI_TPM`], [`MACHINE_BIOS`], or empty for a guest from before the key. Its disk
+    /// was installed for one of them and starts on that one only.
+    pub machine: String,
 }
 go_struct!(Manifest as "manifest.Manifest" {
     name: "name" => "string", os: "os" => "string", image: "image" => "manifest.Image", cpus: "cpus" => "int",
@@ -133,7 +140,7 @@ go_struct!(Manifest as "manifest.Manifest" {
     disposable: "disposable" => "bool", console_log: "console_log" => "string", subnet: "subnet" => "int",
     access: "access" => "manifest.Access", app: "app" => "manifest.App", provision: "provision" => "manifest.Provision",
     windows: "windows" => "manifest.Windows", devices: "devices" => "manifest.Devices", display: "display" => "bool",
-    media_iso: "media_iso" => "string",
+    media_iso: "media_iso" => "string", machine: "machine" => "string",
 });
 
 fn opt_strs(v: &Option<Vec<String>>) -> String {
@@ -187,6 +194,7 @@ impl Manifest {
             .raw("devices", &Obj::new().raw("pci", &opt_strs(&self.devices.pci)).raw("usb", &opt_strs(&self.devices.usb)).end())
             .bool_omit("display", self.display)
             .str_omit("media_iso", &self.media_iso)
+            .str_omit("machine", &self.machine)
             .end()
     }
 
@@ -210,6 +218,11 @@ impl Manifest {
                 }
             }
         }
+    }
+
+    /// The machine Windows 11 asks for.
+    pub fn uefi(&self) -> bool {
+        self.machine == MACHINE_UEFI_TPM
     }
 
     /// Only the name.
@@ -259,6 +272,12 @@ impl Manifest {
         }
         if !self.media_iso.is_empty() && !clean_abs(&self.media_iso) {
             return Err("manifest: media_iso must be an absolute, clean path".into());
+        }
+        if !["", MACHINE_UEFI_TPM, MACHINE_BIOS].contains(&self.machine.as_str()) {
+            return Err("manifest: machine must be \"uefi-tpm\" or \"bios\"".into());
+        }
+        if !self.machine.is_empty() && self.os != OS_WINDOWS {
+            return Err("manifest: machine is for Windows guests only".into());
         }
         if !self.provision.host_key.is_empty() && !host_key_ok(&self.provision.host_key) {
             return Err("manifest: provision.host_key must be one line \"ssh-ed25519 AAAA...\" (as limbo seed prints it)".into());

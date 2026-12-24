@@ -6,6 +6,15 @@ mod common;
 use common::{fixture, s, Diffs};
 use limbo::{gojson, hostfw, manifest, policy, provision, virt};
 
+/// What LIM-53 put before Go's first-logon script.
+const END_OF_SIGN_IN: &str = r"# the automatic sign-in was for this script alone: off for good, and its password out of the registry, before anything that
+# takes long or may be cut off (LIM-53)
+$logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Set-ItemProperty -Path $logon -Name AutoAdminLogon -Value '0'
+Remove-ItemProperty -Path $logon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+
+";
+
 fn errtext<T>(r: &Result<T, String>) -> String {
     match r {
         Ok(_) => String::new(),
@@ -105,6 +114,15 @@ fn manifests_virt_policy_provision_match_go() {
                         let (from, end) = (a.find("          <InstallFrom>").unwrap(), "</InstallFrom>\n");
                         let to = a.find(end).unwrap() + end.len();
                         a.replace_range(from..to, "");
+                    }
+                    // LIM-53: without a key an empty one, so Setup does not stop to ask; and the script first ends the automatic sign-in
+                    if let Some(a) = want.get_mut("autounattend.xml").filter(|_| opts.product_key.is_empty()) {
+                        let eula = "        <AcceptEula>true</AcceptEula>\n";
+                        let empty = "        <ProductKey>\n          <Key></Key>\n          <WillShowUI>OnError</WillShowUI>\n        </ProductKey>\n";
+                        *a = a.replacen(eula, &format!("{eula}{empty}"), 1);
+                    }
+                    if let Some(a) = want.get_mut(provision::SETUP_SCRIPT) {
+                        a.insert_str(0, &END_OF_SIGN_IN.replace('\n', "\r\n"));
                     }
                     d.eq(&format!("{what} files"), &format!("{got:#?}"), &format!("{want:#?}"));
                 }

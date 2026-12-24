@@ -9,7 +9,7 @@ fn pkgbuild_optdepends_cover_every_required_package() {
     let start = text.find("\noptdepends=(").expect("no optdepends block in the PKGBUILD");
     let block = &text[start..start + text[start..].find("\n)").expect("the optdepends block ends")];
     let depends = text.lines().find(|l| l.starts_with("depends=(")).expect("no depends line in the PKGBUILD");
-    for (cmd, pkg, _) in limbo::cli::setup::REQUIRED {
+    for (cmd, pkg, _) in limbo::cli::setup::REQUIRED.into_iter().chain(limbo::machine::NEEDS) {
         assert!(block.contains(&format!("'{pkg}:")), "package {pkg:?} (needed for {cmd}) is missing from the PKGBUILD's optdepends");
         assert!(!depends.contains(&format!("'{pkg}'")), "{pkg:?} is a hard dependency; Limbo is meant to ship without its runtime");
     }

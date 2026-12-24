@@ -24,6 +24,8 @@ optdepends=(
 	'nftables: each guest firewall (installed by `limbo setup`)'
 	'openssh: validation runs (installed by `limbo setup`)'
 	'libisoburn: builds the cloud-init seed disk (installed by `limbo setup`)'
+	'edk2-ovmf: the UEFI firmware of a new Windows guest (installed by `limbo setup`)'
+	'swtpm: the TPM 2.0 of a new Windows guest (installed by `limbo setup`)'
 	'waypipe: seamless windows for Linux guests'
 	'freerdp: seamless windows for Windows guests (RemoteApp)'
 	'virt-viewer: the screen of a guest whose profile has "display": true'

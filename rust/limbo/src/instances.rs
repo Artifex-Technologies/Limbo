@@ -3,13 +3,13 @@
 //! rules here hold whoever asks: an owner's instance only by them (or root), a held guest never except by root, a held
 //! guest's disk is evidence.
 
-use crate::engine::{Ctx, Engine};
+use crate::engine::{Ctx, Engine, EngineErr};
 use crate::events::Emitter;
 use crate::gojson::{self, Obj};
 use crate::gotime::Time;
 use crate::manifest::{self, Allow, Manifest, Network};
 use crate::quarantine::Holder;
-use crate::{detail, disk, go_struct, gotext, sys, virt, Detail, Refusal};
+use crate::{detail, disk, go_struct, gotext, machine, sys, virt, Detail, Refusal};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex};
@@ -198,6 +198,8 @@ pub struct View {
     pub pending: bool,
     pub license: String,
     pub overrides: Overrides,
+    /// What the person who added or started it should know, said once (LIM-54): empty otherwise.
+    pub note: String,
 }
 
 impl View {
@@ -254,6 +256,7 @@ impl View {
             .bool("pending", self.pending)
             .str("license", &self.license)
             .raw("overrides", &self.overrides.json())
+            .str_omit("note", &self.note)
             .end()
     }
 }
@@ -494,6 +497,7 @@ impl Service {
             pending: false,
             license: String::new(),
             overrides: o.clone(),
+            note: String::new(),
         };
         if v.running {
             v.state = "running".into();
@@ -686,6 +690,9 @@ impl Service {
         if how != Start::AsSet {
             m = Self::without_network(name, m, how)?;
         }
+        // (a guest that someone is starting by hand right now was not left behind, and one that runs by the time this is held is
+        // seen to run)
+        let alone = self.no_start_of(name)?;
         if self.running().contains(&virt::domain_name(&m)) {
             return Err(refuse(
                 409,
@@ -709,16 +716,28 @@ impl Service {
             let prev = self.started_from(name).unwrap_or_else(|_| m.clone());
             let _ = self.guests.down(&ctx, &prev);
         }
-        if let Err(err) = self.guests.up(&ctx, &mut m) {
-            return Err(refuse(
-                500,
-                CODE_START_FAILED,
-                "see 'limbo doctor' and the Limbo log",
-                format!("instance {} did not start: {err}", gotext::quote(name)),
-            ));
-        }
+        drop(alone);
+        let begun = self.guests.up(&ctx, &mut m).map_err(|err| {
+            let (why, remedy) = match &err {
+                EngineErr::Machine(misfit) => (misfit.why.clone(), misfit.instance.as_str()),
+                _ => (err.to_string(), "see 'limbo doctor' and the Limbo log"),
+            };
+            refuse(500, CODE_START_FAILED, remedy, format!("instance {} did not start: {why}", gotext::quote(name)))
+        })?;
         drop(_g);
-        self.get(name, c)
+        let mut v = self.get(name, c)?;
+        if begun {
+            v.note = machine::no_key(&format!("limbo instance stop {name}; limbo instance free-space {name}"));
+        }
+        Ok(v)
+    }
+
+    /// Held against a start by hand (`limbo up`), which knows nothing of the instance's lock: refused while there is one.
+    fn no_start_of(&self, name: &str) -> Result<sys::FileLock, Refusal> {
+        self.guests.starting(name, false).map_err(internal)?.ok_or_else(|| {
+            let q = gotext::quote(name);
+            refuse(409, CODE_RUNNING, "wait until it runs, or stop it", format!("instance {q} is being started already"))
+        })
     }
 
     pub fn stop(&self, name: &str, c: &Caller) -> Result<View, Refusal> {
@@ -732,7 +751,7 @@ impl Service {
             _ => return Err(refuse(409, CODE_NOT_RUNNING, "nothing to do", format!("instance {q} is not running"))),
         };
         self.audit(EVENT_REQUEST, name, c, detail([("action", "stop")]))?;
-        if let Err(err) = self.guests.down(&ctx, &m) {
+        if let Err(err) = self.guests.down_and_forget(&ctx, &m) {
             return Err(refuse(
                 500,
                 CODE_STOP_FAILED,
@@ -740,7 +759,6 @@ impl Service {
                 format!("instance {q} did not stop cleanly: {err}"),
             ));
         }
-        self.guests.clean_state(&m);
         drop(_g);
         self.get(name, c)
     }
@@ -781,11 +799,8 @@ impl Service {
                 Ok(_) => continue,
                 Err(e) => return say(format!("libvirt cannot be asked which guests are off, so their networks stay: {}", e.text)),
             }
-            match self.guests.down(&Ctx::background().with_timeout(TEAR_DOWN), m) {
-                Ok(()) => {
-                    self.guests.clean_state(m);
-                    say(format!("{name} had stopped by itself: its network and firewall table are removed"));
-                }
+            match self.guests.down_and_forget(&Ctx::background().with_timeout(TEAR_DOWN), m) {
+                Ok(()) => say(format!("{name} had stopped by itself: its network and firewall table are removed")),
                 Err(e) => say(format!(
                     "{name} had stopped by itself, but not everything it left could be removed: {e}; to try again: sudo limbo down {}",
                     crate::engine::manifest_path(&self.state_dir, name)
@@ -922,6 +937,7 @@ impl Service {
         }
         let l = self.lock(name);
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let _alone = self.no_start_of(name)?;
         let m = &e.manifest;
         if self.running().contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
             return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
@@ -933,7 +949,8 @@ impl Service {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                 Err(Refusal::new(Some(500), "internal", "", sys::go_path_error("remove", &p, &err)))
             }
-            _ => Ok(n),
+            // after the disk: what belongs to a disk that is gone never starts a guest
+            _ => machine::remove_all(&p).map(|()| n).map_err(internal),
         }
     }
 
@@ -958,11 +975,24 @@ impl Service {
     }
 
     /// Keeps the instance's disk as it is now (`qemu-img snapshot -c`), to go back to later. Only while it is stopped,
-    /// never for a held guest, at most MAX_SNAPSHOTS.
+    /// never for a held guest, at most MAX_SNAPSHOTS. What a machine with UEFI and a TPM remembers is copied before
+    /// (LIM-54): the disk's own list says which snapshots there are, so one that is on it is whole.
     pub fn snapshot(&self, name: &str, c: &Caller) -> Result<Snapshot, Refusal> {
         let l = self.lock(name);
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
-        let (e, p) = self.stopped_disk(name, c)?;
+        let (e, p, _alone) = self.stopped_disk(name, c)?;
+        let own = machine::dir(&p);
+        if e.manifest.uefi() && !machine::exists(&own) {
+            return Err(refuse(
+                409,
+                CODE_NO_DISK,
+                "restore a snapshot of it (again), or free its space",
+                format!(
+                    "the firmware variables and the TPM's state that belong to the disk of instance {} are not there",
+                    gotext::quote(name)
+                ),
+            ));
+        }
         let have = self.own_snapshots(&e.manifest);
         if have.len() >= MAX_SNAPSHOTS {
             return Err(refuse(
@@ -979,29 +1009,78 @@ impl Service {
             return Err(refuse(409, CODE_EXISTS, "try again in a second", format!("snapshot {id} was just taken")));
         }
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "snapshot"), ("snapshot", &id)]))?;
-        self.qemu_img(&["snapshot", "-c", &id, &p])?;
+        tidy_machines(&p);
+        let copy = machine::snapshot_dir(&p, &id);
+        let made = if machine::exists(&own) { machine::copy(&own, &copy).map_err(internal) } else { Ok(()) };
+        if let Err(err) = made.and_then(|()| self.qemu_img(&["snapshot", "-c", &id, &p])) {
+            let _ = machine::remove(&copy);
+            return Err(err);
+        }
         Ok(Snapshot { id, taken: Time::from_unix(now.unix(), 0).utc() })
     }
 
     /// Puts the instance's disk back as it was when a snapshot was taken (`qemu-img snapshot -a`): what changed since is
-    /// gone. The snapshot stays.
+    /// gone. The snapshot stays. What a machine with UEFI and a TPM remembers goes back with it (LIM-54): it is taken away
+    /// before the disk changes and put back after, and without it the guest does not start
+    /// ([`Engine::up`](crate::engine::Engine::up)), so wherever this is cut off, a disk never meets another time's TPM.
     pub fn restore(&self, name: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
         let l = self.lock(name);
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
-        let (e, p) = self.stopped_disk(name, c)?;
+        let (e, p, _alone) = self.stopped_disk(name, c)?;
         self.known_snapshot(&e.manifest, name, id)?;
+        let own = machine::dir(&p);
+        let copy = machine::snapshot_dir(&p, id);
+        let has = machine::exists(&copy);
+        if !has && (e.manifest.uefi() || machine::exists(&own)) {
+            return Err(refuse(
+                409,
+                CODE_NO_DISK,
+                "choose another snapshot, or free its space",
+                format!("the firmware variables and the TPM's state that belong to snapshot {id} are not there"),
+            ));
+        }
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "restore"), ("snapshot", id)]))?;
-        self.qemu_img(&["snapshot", "-a", id, &p])
+        if !has {
+            return self.qemu_img(&["snapshot", "-a", id, &p]);
+        }
+        let (new, old) = (format!("{own}.new"), format!("{own}.old"));
+        machine::copy(&copy, &new).map_err(|e| {
+            let _ = machine::remove(&new);
+            internal(e)
+        })?;
+        let mv = |from: &str, to: &str| {
+            std::fs::rename(from, to).map_err(|e| internal(sys::go_path_error("rename", from, &e)))?;
+            machine::sync_dir(&self.state_dir).map_err(internal)
+        };
+        let aside = machine::exists(&own);
+        if aside {
+            machine::remove(&old).map_err(internal)?;
+            mv(&own, &old)?;
+        }
+        let as_it_is = || std::fs::symlink_metadata(&p).ok().map(|m| sys::Stat::of(&m));
+        let before = as_it_is();
+        if let Err(e) = self.qemu_img(&["snapshot", "-a", id, &p]) {
+            // (nothing was written, as when someone else reads the disk right now: its machine still belongs to it)
+            if aside && before.is_some() && before == as_it_is() {
+                mv(&old, &own)?;
+                let _ = machine::remove(&new);
+            }
+            return Err(e);
+        }
+        mv(&new, &own)?;
+        let _ = machine::remove(&old);
+        Ok(())
     }
 
     /// Deletes a snapshot (`qemu-img snapshot -d`); the disk as it is now stays.
     pub fn forget_snapshot(&self, name: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
         let l = self.lock(name);
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
-        let (e, p) = self.stopped_disk(name, c)?;
+        let (e, p, _alone) = self.stopped_disk(name, c)?;
         self.known_snapshot(&e.manifest, name, id)?;
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "forget_snapshot"), ("snapshot", id)]))?;
-        self.qemu_img(&["snapshot", "-d", id, &p])
+        self.qemu_img(&["snapshot", "-d", id, &p])?;
+        machine::remove(&machine::snapshot_dir(&p, id)).map_err(internal)
     }
 
     fn known_snapshot(&self, m: &Manifest, name: &str, id: &str) -> Result<(), Refusal> {
@@ -1016,9 +1095,9 @@ impl Service {
         ))
     }
 
-    /// The instance as its owner (or root) may change it, not held, stopped, with its own disk: the entry and the disk's
-    /// path. The caller holds the instance's lock.
-    fn stopped_disk(&self, name: &str, c: &Caller) -> Result<(Entry, String), Refusal> {
+    /// The instance as its owner (or root) may change it, not held, stopped, with its own disk: the entry, the disk's path, and
+    /// what keeps it from being started meanwhile. The caller holds the instance's lock.
+    fn stopped_disk(&self, name: &str, c: &Caller) -> Result<(Entry, String, sys::FileLock), Refusal> {
         let e = self.may_change(name, c)?;
         let q = gotext::quote(name);
         if let Some(h) = self.hold(name) {
@@ -1029,6 +1108,7 @@ impl Service {
                 format!("instance {q} is held ({})", h.id),
             ));
         }
+        let alone = self.no_start_of(name)?;
         let m = &e.manifest;
         if self.running().contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
             return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
@@ -1037,7 +1117,7 @@ impl Service {
         if disk::virtual_size(&p).is_err() {
             return Err(refuse(409, CODE_NO_DISK, "start it once first", format!("instance {q} has no disk of its own yet")));
         }
-        Ok((e, p))
+        Ok((e, p, alone))
     }
 
     fn qemu_img(&self, args: &[&str]) -> Result<(), Refusal> {
@@ -1105,10 +1185,27 @@ impl Service {
         std::fs::rename(&tmp, self.entry_path(&pm.name)).map_err(internal)?;
         let _ = self.audit(EVENT_ADD, &pm.name, c, detail([("owner", owner)]));
         let e = Entry { manifest: pm.clone(), owner: owner.into() };
-        Ok(self.view(&pm, "instance", Some(&e), &Overrides::default(), &HashSet::new(), c))
+        let mut v = self.view(&pm, "instance", Some(&e), &Overrides::default(), &HashSet::new(), c);
+        // LIM-54: said now, not only when the seed CD does not fit
+        let own = sys::join(&[&self.state_dir, &virt::persistent_disk_name(&pm)]);
+        let own = Some(own.as_str()).filter(|d| machine::exists(d));
+        if pm.os == manifest::OS_WINDOWS
+            && pm.machine.is_empty()
+            && disk::partition_table(own, &pm.image.path, false) == Some(disk::Table::Empty)
+        {
+            v.note = format!(
+                "nothing is installed on its disk yet, and its manifest names no machine, so it gets a BIOS and no TPM, which Windows 11 \
+                 does not support. For a new Windows add \"machine\": \"uefi-tpm\" to the manifest now, then: sudo limbo instance remove \
+                 {0}; sudo limbo instance add FILE. For the old machine say \"machine\": \"bios\"",
+                pm.name
+            );
+        }
+        Ok(v)
     }
 
-    pub fn remove(&self, name: &str, delete_disk: bool, c: &Caller) -> Result<(), Refusal> {
+    /// Forgets an instance, with or without its own disk. What it returns says where the disk went when a machine with UEFI and
+    /// a TPM belongs to it (LIM-54), and is empty for every other instance.
+    pub fn remove(&self, name: &str, delete_disk: bool, c: &Caller) -> Result<String, Refusal> {
         if !c.admin {
             return Err(refuse(403, CODE_BAD_REQUEST, "use the password (sudo or pkexec)", "only root removes instances".into()));
         }
@@ -1116,6 +1213,7 @@ impl Service {
         let l = self.lock(name);
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
         let q = gotext::quote(name);
+        let _alone = self.no_start_of(name)?;
         if self.guests.defined(&Ctx::background(), &e.manifest) {
             return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
         }
@@ -1133,10 +1231,32 @@ impl Service {
         std::fs::remove_file(self.entry_path(name))
             .map_err(|err| Refusal::new(Some(500), "internal", "", sys::go_path_error("remove", &self.entry_path(name), &err)))?;
         let _ = std::fs::remove_file(self.override_path(name));
+        let own = sys::join(&[&self.state_dir, &virt::persistent_disk_name(&e.manifest)]);
+        let machine = machine::folders(&own);
         if delete_disk {
-            let _ = std::fs::remove_file(sys::join(&[&self.state_dir, &virt::persistent_disk_name(&e.manifest)]));
+            let _ = std::fs::remove_file(&own);
+            machine::remove_all(&own).map_err(internal)?;
         }
-        Ok(())
+        Ok(match (machine.is_empty(), delete_disk) {
+            (true, _) => String::new(),
+            (_, true) => "its own disk was deleted, with its firmware variables and its TPM's state".into(),
+            (_, false) => format!("its own disk stays, with its firmware variables and its TPM's state: {}", machine.join(", ")),
+        })
+    }
+}
+
+fn internal(e: String) -> Refusal {
+    Refusal::new(Some(500), "internal", "", e)
+}
+
+/// Deletes what a snapshot or a restore that was cut off left beside a disk whose machine is whole: every folder but the
+/// machine's own and those of the snapshots the disk holds.
+fn tidy_machines(disk: &str) {
+    let Ok(on_disk) = disk::snapshots(disk) else { return };
+    let mut belong: Vec<String> = on_disk.iter().map(|s| machine::snapshot_dir(disk, &s.name)).collect();
+    belong.push(machine::dir(disk));
+    for d in machine::folders(disk).iter().filter(|d| !belong.contains(d)) {
+        let _ = machine::remove(d);
     }
 }
 

@@ -89,7 +89,8 @@ What the page would do:
 
 Whether a key is valid stays between you and Microsoft. Limbo only checks that one was given.
 
-Status: the Windows code in Limbo is written but has never run, so the license part is the last thing to build.
+Status: a license can be stored, assigned and masked, and `limbo seed`, run as root, puts the key of an assigned one into the
+answer file for the guest's Windows. No real key has been used yet.
 
 ## Figures without a password
 
@@ -104,10 +105,6 @@ The page shows figures (instances, states, disk use, memory) even with the switc
   force from the guest's next start. The address lists are set on the command line only.
 - A one-click `limbo report` (2026-11-07: Settings > Limbo, "Save a report…", Yggdrasil b735099). Since 2026-11-25
   `limbo report --plain` writes its timeline in plain words, one sentence an event, for the page to ask for.
-
-## Known limitations
-
-No snapshots ("go back to how it was yesterday").
 
 ## Decided
 
@@ -157,7 +154,7 @@ Every failure is a JSON object, with an HTTP status:
 | `unknown_caller` | 403 | the kernel did not say who is connecting | show the error |
 | `not_owner` | 403 | the instance belongs to another account | show "belongs to OWNER"; offer the password |
 | `held_by_heimdall` | 409 | Heimdall (or a person) holds the guest | link to Heimdall's page (Settings > Security) |
-| `running` | 409 | must be stopped first (start of a running guest, free space, remove) | offer Stop |
+| `running` | 409 | must be stopped first (start of a running guest, snapshots, free space, remove), or somebody is starting it right now | offer Stop |
 | `not_running` | 409 | stop of a stopped guest | refresh |
 | `not_an_instance` | 409 | a run or a hand-started guest: shown, not changed here | no buttons on that row |
 | `exists` | 409 | instance or license already there | |
@@ -166,7 +163,7 @@ Every failure is a JSON object, with an HTTP status:
 | `bad_request` | 400 | malformed body, unknown key, bad name | |
 | `bad_key` / `bad_name` | 400 | license key not five groups of five; name empty, too long, or containing a key | |
 | `not_found` | 404 | no such instance, license or outbox | refresh |
-| `start_failed` / `stop_failed` | 500 | libvirt or the firewall refused; message says why | show it; `limbo doctor` |
+| `start_failed` / `stop_failed` | 500 | libvirt or the firewall refused, or a Windows guest's machine does not fit (below); message says why | show it with the remedy |
 | `scanner_unavailable` | 503 | ClamAV could not scan: the file stays in the outbox | show it |
 | `infected` | 409 | ClamAV knew the file: it was held, not handed out | show it; it is on Heimdall's page once Heimdall takes it |
 | `too_large` / `not_a_file` / `copy_failed` | 413/400/500 | outbox file problems | |
@@ -230,6 +227,9 @@ registered instances kept elsewhere; the other figures are parts of it.
   network now" or the like; `network` is what it gets at its next start. Absent otherwise.
 - `license`: the id of the Windows license assigned to it, or `""`.
 - `overrides`: what was changed from the manifest (keys absent when unchanged).
+- `note` (since 2026-12-23, LIM-54): only in the answer to adding or starting the instance, and only when there is something
+  the person should know now: a Windows guest with an empty disk was added whose manifest names no machine, or the
+  installation of its Windows was begun before and this start did not begin it again. Show it as it is.
 
 `GET /v1/licenses` → `{"licenses": [{"id": "lic-1a2b3c4d", "name": "Windows 11 Pro, old PC", "masked": "XXXXX-XXXXX-XXXXX-XXXXX-7K2QF",
 "added": "RFC 3339 time", "assigned": ["win11"]}]}`. Keys are always masked here.
@@ -270,6 +270,13 @@ disk back as it was and deletes what changed since; the snapshot stays. The ids 
 time); snapshots made by hand in the same file are neither listed nor touched. Each change is in events.jsonl as
 `instance.change` with `changed` and `snapshot`.
 
+**A Windows guest with UEFI and a TPM** (LIM-54, 2026-12-23, ARCHITECTURE.md section 6): its firmware variables and TPM state are
+one with its disk. A snapshot holds them, a restore brings them back, free-space deletes them. When they are missing (a restore
+was cut off), start, snapshot and a restore without them are refused (the last two with `no_disk`) and the message says what to do.
+A start is also refused when the machine does not fit the disk, the seed CD or this computer; the remedy names the commands that
+help. The start that installs Windows answers only after the firmware has started the CD, up to 32 seconds later than other starts,
+and a stop sent to the daemon meanwhile waits for that. A hold does not wait.
+
 ### Root only (admin.sock; from the page: `pkexec limbo ...`)
 
 | Route | Body | Answer | CLI |
@@ -277,7 +284,7 @@ time); snapshots made by hand in the same file are neither listed nor touched. E
 | `POST /v1/settings` | `{"ask_password": true\|false}` | `{"ask_password": ...}` | `limbo settings password on\|off` |
 | `POST /v1/settings/defaults` | `{"default_cpus": N, "default_memory_mb": N}` (both; 0 is Limbo's own) | the same | `limbo settings defaults CPUS MEMORY_MB` |
 | `POST /v1/instances` | `{"manifest": {...}, "owner": "account"}` | Instance | `limbo instance add MANIFEST [--owner USER]` (owner defaults to the sudo/pkexec user) |
-| `DELETE /v1/instances/{name}` | `{"delete_disk": false}` | `{"removed": "name"}` | `limbo instance remove NAME [--delete-disk]` |
+| `DELETE /v1/instances/{name}` | `{"delete_disk": false}` | `{"removed": "name"}`; with `"note": "..."` for a guest whose machine has UEFI and a TPM: where its firmware variables and TPM state went (since 2026-12-23) | `limbo instance remove NAME [--delete-disk]` |
 | `POST /v1/licenses` | `{"name": "...", "key": "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"}` | License (masked) | `limbo license add --name NAME`, key on stdin |
 | `DELETE /v1/licenses/{id}` | none | `{"removed": "id"}` | `limbo license remove ID` |
 | `GET /v1/licenses/{id}/key` | none | `{"id": "...", "key": "..."}` | `limbo license reveal ID` |
@@ -299,8 +306,8 @@ them when set (`default_cpus`, `default_memory_mb`).
 A license key is never put on a command line (the process table is readable by every account): the page pipes it to
 `pkexec limbo license add --name NAME` on stdin. It is stored in `/etc/limbo/licenses/<id>.json` (folder 0700, file 0600), shown
 masked everywhere except `GET /v1/licenses/{id}/key`, never logged (events carry the id only), and never reachable from Heimdall's or
-Sarina's sockets. It is meant to reach a guest only while its Windows installs; that installer does not exist yet (no Windows ISO or
-license has been available to build it against), so today a key is stored and assigned, never sent anywhere.
+Sarina's sockets. A guest gets the key assigned to it only in the answer file for its installation: `sudo limbo seed` writes that
+into its folder and onto the seed CD, both for root alone (0600).
 
 ### Files from a guest
 
