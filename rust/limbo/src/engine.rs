@@ -35,6 +35,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// keep a guest from being stopped.
 const OTHERS_TAKE: Duration = Duration::from_secs(60);
 
+/// How long libvirt has to say which guests there are: whoever asks, and whoever waits for them, must not hang with it.
+pub const ASK_LIBVIRT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+
 /// `virsh destroy` failed only because the domain was not running: there was nothing to stop (LIM-36). Exactly
 /// libvirt's answer as the last line of what virsh wrote; any other failure, a different wording included, is one.
 fn not_running(e: &EngineErr) -> bool {
@@ -171,12 +174,18 @@ fn cmd_err(name: &str, args: &[String], what: &str, stderr: &[u8]) -> String {
     format!("{name} {}: {what}: {}", args.join(" "), gotext::trim_space(&gotext::lossy(stderr)))
 }
 
+/// A command is not begun once its context is over.
+fn not_over(ctx: &Ctx, name: &str, args: &[String]) -> Result<(), CmdErr> {
+    if !ctx.done() {
+        return Ok(());
+    }
+    let why = if ctx.cancelled() { "context canceled" } else { "context deadline exceeded" };
+    Err(CmdErr { text: cmd_err(name, args, why, b""), not_found: false })
+}
+
 impl Runner for Exec {
     fn run(&self, ctx: &Ctx, stdin: &str, name: &str, args: &[String]) -> Result<(), CmdErr> {
-        if ctx.done() {
-            let why = if ctx.cancelled() { "context canceled" } else { "context deadline exceeded" };
-            return Err(CmdErr { text: cmd_err(name, args, why, b""), not_found: false });
-        }
+        not_over(ctx, name, args)?;
         let Some(path) = exchange::look_path(name) else {
             let nf = not_found(name);
             return Err(CmdErr { text: cmd_err(name, args, &nf.text, b""), not_found: true });
@@ -214,6 +223,7 @@ impl Runner for Exec {
     }
 
     fn output(&self, ctx: &Ctx, name: &str, args: &[String]) -> Result<String, CmdErr> {
+        not_over(ctx, name, args)?;
         let Some(path) = exchange::look_path(name) else {
             let nf = not_found(name);
             return Err(CmdErr { text: cmd_err(name, args, &nf.text, b""), not_found: true });
@@ -268,8 +278,12 @@ pub enum EngineErr {
     Image(CheckErr),
     /// The guest's machine does not do (LIM-54); nothing was changed.
     Machine(machine::Misfit),
+    /// A guest of this name runs already (LIM-62), whoever started it; nothing was changed.
+    Runs(String),
     /// Someone took the guest down, and what belongs to it with it, before its start was over.
     TakenDown,
+    /// The guest could not be stopped, or libvirt did not say that it is off: what belongs to it was left as it is.
+    MayRun(String),
     Cmd(CmdErr),
     Other(String),
 }
@@ -282,10 +296,17 @@ impl std::fmt::Display for EngineErr {
             EngineErr::NoPolicy => f.write_str("engine: hardware passthrough denied: no host policy is configured"),
             EngineErr::Image(e) => write!(f, "{e}"),
             EngineErr::Machine(e) => write!(f, "{e}"),
+            EngineErr::Runs(g) => {
+                write!(f, "engine: a guest named {g} runs already, and nothing was changed: to start it anew, stop it first (limbo down)")
+            }
             EngineErr::TakenDown => {
                 f.write_str("engine: the guest was taken down while its start waited for the installation CD: no key was pressed")
             }
             EngineErr::Cmd(c) => f.write_str(&c.text),
+            EngineErr::MayRun(why) => write!(
+                f,
+                "{why}\nengine: the guest may still run, so its network, its firewall and its disk stay: once libvirt answers, take it down again"
+            ),
             EngineErr::Other(s) => f.write_str(s),
         }
     }
@@ -399,11 +420,22 @@ impl Engine {
         Err(EngineErr::Quarantined(reason))
     }
 
+    fn runs_already(&self, g: &str) -> EngineErr {
+        let e = EngineErr::Runs(g.into());
+        let _ = self.events.emit(events::GATE_BLOCKED, g, detail([("reason", &e.to_string())]));
+        e
+    }
+
     /// Verifies, configures and starts the guest. `m.subnet` is set to the guest's allocated subnet. True once after Windows'
     /// installation was begun, when this start did not begin it again ([`machine::no_key`] has the words).
     pub fn up(&self, ctx: &Ctx, m: &mut Manifest) -> Result<bool, EngineErr> {
         let g = m.name.clone();
         self.not_held(&g)?;
+        // Said before anything else is found wrong: a guest that runs has its device in use and its approval may be over. The question
+        // that decides, and that needs an answer, comes below, once nobody else can start it.
+        if matches!(self.active(ctx, m), Ok(true)) {
+            return Err(self.runs_already(&g));
+        }
         for check in [Self::check_hardware, Self::ready_hardware] {
             if let Err(e) = check(self, m) {
                 let _ = self.events.emit(
@@ -414,10 +446,8 @@ impl Engine {
                 return Err(e);
             }
         }
-        if !m.devices.pci().is_empty() {
-            let b = self.hardware.as_ref().map(|h| h.before(m));
-            self.before.lock().unwrap_or_else(|e| e.into_inner()).insert(g.clone(), b);
-        }
+        // (a run is taken down after a start that is refused below, too, and its device's driver is compared then)
+        self.note_driver(m, false);
         if let Err(e) = self.sinkhole_ready(m) {
             let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e)]));
             return Err(EngineErr::Other(e));
@@ -445,6 +475,19 @@ impl Engine {
             return Err(EngineErr::Other(format!("engine: {g} is still being taken down: start it again when that is over")));
         };
         self.not_held(&g)?;
+        // From here on a start that fails takes down what there is of the guest, and one that throws its disk away has done that before:
+        // never those of a guest that runs. When libvirt does not say who runs it can be one.
+        match self.active(ctx, m) {
+            Ok(false) => {}
+            Ok(true) => return Err(self.runs_already(&g)),
+            // (a start that was stopped, or whose time is up, was not refused)
+            Err(e) if ctx.done() => return Err(e),
+            Err(e) => {
+                let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e.to_string())]));
+                return Err(e);
+            }
+        }
+        self.note_driver(m, true);
         let installs = match self.machine_fits(ctx, m) {
             Ok(installs) => installs,
             Err(e) => {
@@ -462,7 +505,7 @@ impl Engine {
             }
         }
         let r = self.up_defined(ctx, m, installs, setting_up);
-        if r.as_ref().is_err_and(|e| *e != EngineErr::TakenDown) {
+        if r.as_ref().is_err_and(|e| !matches!(e, EngineErr::TakenDown | EngineErr::MayRun(_))) {
             if let Some(sn) = &self.subnets {
                 let _ = sn.release(&g);
             }
@@ -524,12 +567,17 @@ impl Engine {
             }
             Ok(())
         })();
-        // (what belongs to a guest that someone took down is gone with it)
-        if r.as_ref().is_err_and(|e| *e != EngineErr::TakenDown) {
-            let _changing = setting_up.or_else(|| self.changing(&Ctx::background(), g).ok().flatten());
-            let _ = self.teardown(&Ctx::background(), m);
+        match r {
+            // (what belongs to a guest that someone took down is gone with it)
+            Err(e) if e != EngineErr::TakenDown => {
+                let _changing = setting_up.or_else(|| self.changing(&Ctx::background(), g).ok().flatten());
+                match self.teardown(&Ctx::background(), m) {
+                    Err(EngineErr::MayRun(why)) => Err(EngineErr::MayRun(format!("{e}\n{why}"))),
+                    _ => Err(e),
+                }
+            }
+            r => r,
         }
-        r
     }
 
     /// Microsoft's UEFI loader on the installation CD waits a few seconds for a key, and without one the firmware goes on and
@@ -601,13 +649,13 @@ impl Engine {
         [virt::overlay_name(&m), virt::persistent_disk_name(&m)].map(|d| sys::join(&[&self.state_dir, &d]))
     }
 
-    /// [`machine::fits`], and no guest of this name is there, running or left behind: it would be this start's to clean up when
-    /// its network is in the way. Libvirt is asked only where a machine with UEFI is at stake.
+    /// [`machine::fits`], and no guest of this name was left behind: it would be this start's to clean up when its network is in
+    /// the way. Libvirt is asked only where a machine with UEFI is at stake.
     fn machine_fits(&self, ctx: &Ctx, m: &Manifest) -> Result<bool, machine::Misfit> {
         let at_stake = m.uefi() || self.disks(&m.name).iter().any(|d| machine::exists(&machine::dir(d)));
         if at_stake && self.defined(ctx, m) {
             return Err(machine::Misfit {
-                why: format!("a guest named {} is there already: it runs, or it stopped and was not taken down", m.name),
+                why: format!("a guest named {} is there already: it stopped and was not taken down", m.name),
                 by_hand: "take it down first (limbo down)".into(),
                 instance: format!("limbo instance stop {}", m.name),
             });
@@ -649,7 +697,8 @@ impl Engine {
     }
 
     /// Stops the guest and removes everything Up made; every step runs, failures joined. A guest that already stopped
-    /// by itself (powered off inside, or crashed) is torn down the same way, and that is no failure.
+    /// by itself (powered off inside, or crashed) is torn down the same way, and that is no failure. One that may still run keeps
+    /// what belongs to it ([`EngineErr::MayRun`]).
     pub fn down(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         // (no stop fails for want of it)
         let _changing = self.changing(ctx, &m.name);
@@ -685,6 +734,9 @@ impl Engine {
                 Err(e) if step[0] == "net-destroy" && network_not_active(&e, &nn) => {}
                 Err(e) => {
                     errs.push(e.to_string());
+                    if step[0] == "destroy" && !matches!(self.active(ctx, m), Ok(false)) {
+                        return Err(EngineErr::MayRun(errs.concat()));
+                    }
                     continue;
                 }
                 Ok(()) => {}
@@ -723,6 +775,19 @@ impl Engine {
             Ok(())
         } else {
             Err(EngineErr::Other(errs.join("\n")))
+        }
+    }
+
+    /// Writes down which driver a passed-on device has before the guest gets it, for [`Engine::settle_hardware`]. `alone`: nobody else
+    /// has the guest; before that is known, what the start of one that is there wrote down stays.
+    fn note_driver(&self, m: &Manifest, alone: bool) {
+        if m.devices.pci().is_empty() {
+            return;
+        }
+        let now = self.hardware.as_ref().map(|h| h.before(m));
+        let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
+        if alone || !before.contains_key(&m.name) {
+            before.insert(m.name.clone(), now);
         }
     }
 
@@ -938,9 +1003,19 @@ impl Engine {
         sys::try_lock_file(&sys::join(&[&self.state_dir, STARTS_LOCK]))
     }
 
-    /// The libvirt domains running now, in one virsh call.
+    fn active(&self, ctx: &Ctx, m: &Manifest) -> Result<bool, EngineErr> {
+        Ok(self.running_domains(ctx).map_err(EngineErr::Cmd)?.contains(&virt::domain_name(m)))
+    }
+
+    /// The libvirt domains that run now, in one virsh call. A paused one is among them: it is there as much, with all that is in its
+    /// memory. (QEMU itself pauses a guest whose disk finds no room.)
     pub fn running_domains(&self, ctx: &Ctx) -> Result<std::collections::HashSet<String>, CmdErr> {
-        let out = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "list", "--name", "--state-running"]))?;
+        let ask = ctx.with_timeout(ASK_LIBVIRT);
+        let out =
+            self.runner.output(&ask, "virsh", &s(&["-c", CONNECT, "list", "--name"])).map_err(|e| match ask.done() && !ctx.done() {
+                true => CmdErr { text: format!("virsh -c {CONNECT} list --name: no answer within {} s", ASK_LIBVIRT.as_secs()), ..e },
+                false => e,
+            })?;
         Ok(out.split('\n').map(gotext::trim_space).filter(|n| !n.is_empty()).map(String::from).collect())
     }
 }
@@ -979,7 +1054,7 @@ pub struct FakeRunner {
     pub calls: Mutex<Vec<(String, Vec<String>, String)>>,
     /// a command line ("virsh -c qemu:///system start limbo-x") that fails, with its stderr
     pub fail: Mutex<BTreeMap<String, String>>,
-    /// what `virsh ... list --name --state-running` prints
+    /// what `virsh ... list --name` prints
     pub running: Mutex<String>,
 }
 
@@ -1003,6 +1078,33 @@ impl Runner for FakeRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LIM-62: a libvirt that takes the question and never answers it holds up nobody for longer than that. A start that was stopped
+    /// meanwhile is told so in the words it had before.
+    #[test]
+    fn who_runs_is_not_asked_for_ever() {
+        struct Hangs;
+        impl Runner for Hangs {
+            fn run(&self, _: &Ctx, _: &str, _: &str, _: &[String]) -> Result<(), CmdErr> {
+                Ok(())
+            }
+            fn output(&self, ctx: &Ctx, _: &str, _: &[String]) -> Result<String, CmdErr> {
+                for _ in 0..1000 {
+                    if ctx.done() {
+                        return Err(CmdErr { text: "ended".into(), not_found: false });
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                panic!("it is still waited for")
+            }
+        }
+        let eng = Engine::new(Arc::new(Hangs), Arc::new(events::Recorder::default()), "/nonexistent");
+        let late = eng.running_domains(&Ctx::background()).unwrap_err().text;
+        assert_eq!(late, "virsh -c qemu:///system list --name: no answer within 1 s");
+        let (ctx, stop) = Ctx::background().with_cancel();
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(eng.running_domains(&ctx).unwrap_err().text, "ended");
+    }
 
     /// LIM-36: only libvirt's own answer for an inactive domain, as virsh's last line, counts as "already stopped".
     #[test]
@@ -1088,7 +1190,9 @@ mod tests {
         e.sinkhole = Some(Arc::new(sh));
         let err = e.up(&Ctx::background(), &mut m).unwrap_err().to_string();
         assert!(err.contains("needs the account limbo-no-such-account-x"), "{err}");
-        assert!(runner.calls.lock().unwrap().is_empty(), "nothing was set up");
+        // (who runs is asked first, and changes nothing)
+        let asked = s(&["-c", CONNECT, "list", "--name"]);
+        assert!(runner.calls.lock().unwrap().iter().all(|(name, args, _)| name == "virsh" && *args == asked), "nothing was set up");
         let evs = rec.events.lock().unwrap();
         assert_eq!(evs.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["gate.blocked", "gate.blocked"]);
     }

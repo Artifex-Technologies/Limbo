@@ -101,6 +101,9 @@ struct Libvirt {
     /// the domains it knows, with their XML, and those that run, with the number of their run
     domains: BTreeMap<String, String>,
     running: BTreeMap<String, u32>,
+    /// one of those that run is paused; libvirt does not answer who runs
+    paused: bool,
+    silent: bool,
     runs: u32,
     /// what the firmware writes at the next starts
     firmware: String,
@@ -251,7 +254,8 @@ impl Libvirt {
                 runs.sort();
                 runs.into_iter().map(|(run, d)| format!("{run} {d}")).collect()
             }
-            ["--name", "--state-running"] => self.running.keys().cloned().collect(),
+            ["--name", "--state-running"] if self.paused => vec![],
+            ["--name"] | ["--name", "--state-running"] => self.running.keys().cloned().collect(),
             ["--name", "--inactive", "--without-managed-save"] => off.cloned().collect(),
             _ => panic!("virsh list {how:?}"),
         };
@@ -290,6 +294,9 @@ impl Runner for Stand {
         let failed = |text: String| CmdErr { text, not_found: false };
         // Limbo is killed here (no panic message: this is no failure of the test)
         let killed = || std::panic::resume_unwind(Box::new("cut"));
+        if l.silent && name == "virsh" {
+            return Err(failed(format!("{line}: exit status 1: error: failed to connect to the hypervisor")));
+        }
         if is(&l.fails) {
             return Err(failed(format!("{line}: exit status 1: error: made to fail")));
         }
@@ -309,6 +316,9 @@ impl Runner for Stand {
         let (line, a) = self.asked(name, args);
         assert!(a[0] == "list", "{line}");
         let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if l.silent {
+            return Err(CmdErr { text: format!("{line}: exit status 1: error: failed to connect to the hypervisor"), not_found: false });
+        }
         let (answer, then) = (l.lists(&a[1..]), l.then.take_if(|t| line.starts_with(&t.at)));
         drop(l);
         if let Some(t) = then {
@@ -366,6 +376,21 @@ impl Host {
     /// Limbo in another terminal, on a computer that is another one in `set`.
     fn another(&self, set: impl Fn(&mut machine::Host)) -> Arc<Engine> {
         Arc::new(Self::engine(&self.dir, &self.virt, &self.events, &self.store, set))
+    }
+
+    /// The daemon's answers.
+    fn server(&self) -> Server {
+        Server {
+            store: self.store.clone(),
+            actions: Arc::new(EngineActions(self.eng.clone())),
+            events: self.events.clone(),
+            runs: None,
+            instances: Some(self.svc.clone()),
+            licenses: None,
+            settings: None,
+            exchange: None,
+            kvm: || false,
+        }
     }
 
     fn image(&self, name: &str, on: On, backing: &str, gb: u64) {
@@ -654,6 +679,9 @@ fn a_guest_from_before_starts_as_it_did() {
         assert_eq!(
             calls,
             [
+                // (at first, and once nobody else can start it)
+                "virsh list --name".into(),
+                "virsh list --name".into(),
                 format!("qemu-img create -f qcow2 -b {d}/images/win.qcow2 -F qcow2 {own}"),
                 format!("virsh net-define {d}/state/win.network.xml"),
                 "virsh net-start limbo-win".into(),
@@ -1101,8 +1129,8 @@ fn a_guest_that_stops_by_itself_before_the_cd_is_cleaned_up() {
     }
 }
 
-/// A second start of a guest that is there, running or stopped and not taken down, is refused and touches nothing of it: at
-/// once, or once the first start, which it waited for, is over.
+/// A second start of a guest that is there, running or (with UEFI) stopped and not taken down, is refused and touches nothing of
+/// it: at once, or once the first start, which it waited for, is over.
 #[test]
 fn a_guest_that_is_there_is_not_started_over() {
     for (on, disposable) in [(On::Nothing, false), (On::Uefi, false), (On::Uefi, true)] {
@@ -1118,7 +1146,7 @@ fn a_guest_that_is_there_is_not_started_over() {
         let folder = if disposable { THROWAWAY } else { OWN };
         let (run, was) = (h.libvirt().running["limbo-win"], h.remembers(folder));
         let refused = |e: String| {
-            assert!(e.contains("a guest named win is there already") && e.ends_with("take it down first (limbo down)"), "{e}");
+            assert!(e.contains("a guest named win runs already") && e.ends_with("stop it first (limbo down)"), "{e}");
             assert_eq!((h.libvirt().running.get("limbo-win").copied(), h.remembers(folder)), (Some(run), was.clone()));
             assert!(h.open() == [folder] && h.eng.subnets.as_ref().unwrap().lookup("win").is_some());
         };
@@ -1137,6 +1165,371 @@ fn a_guest_that_is_there_is_not_started_over() {
         h.down(&m).unwrap();
         h.up(&m).unwrap();
     }
+}
+
+/// LIM-62: whatever machine a guest has, a second `limbo up` says that it runs and changes nothing: also when the first is still
+/// under way, when the guest is paused, and when the daemon started it. One that stopped starts, as ever.
+#[test]
+fn a_second_start_leaves_a_guest_that_runs_as_it_is() {
+    for (machine, on) in [("", On::Bios), ("bios", On::Bios), ("uefi-tpm", On::Uefi)] {
+        for disposable in [false, true] {
+            let what = format!("{machine:?}, disposable: {disposable}");
+            let h = Host::new(on);
+            let m = h.manifest(&Win { machine, disposable, ..Win::default() });
+            let (eng, m2, (tx, rx)) = (h.another(|_| {}), m.clone(), mpsc::channel());
+            h.meanwhile("virsh start", 0, move || {
+                std::thread::spawn(move || tx.send(eng.up(&Ctx::background(), &mut m2.clone())));
+                std::thread::sleep(Duration::from_millis(300));
+            });
+            h.up(&m).unwrap();
+            let files = |h: &Host| -> Vec<(String, Vec<u8>)> {
+                let read = |f: String| std::fs::read(h.state(&f)).ok().map(|b| (f, b));
+                sys::read_dir_sorted(&h.state("")).unwrap().into_iter().filter_map(|f| read(f.0)).collect()
+            };
+            let (run, was) = (h.libvirt().running["limbo-win"], files(&h));
+            let refused = |e: EngineErr| {
+                assert_eq!(e, EngineErr::Runs("win".into()), "{what}");
+                let l = h.libvirt();
+                assert_eq!((l.running.get("limbo-win"), l.networks.get("limbo-win")), (Some(&run), Some(&true)), "{what}");
+            };
+            let blocked = |h: &Host| {
+                let last = h.events.events.lock().unwrap().last().cloned().unwrap();
+                assert_eq!((last.0.as_str(), last.1.as_str()), (limbo::events::GATE_BLOCKED, "win"), "{what}");
+            };
+            refused(rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap_err());
+            blocked(&h);
+            h.calls();
+            for paused in [false, true] {
+                h.libvirt().paused = paused;
+                refused(h.eng.up(&Ctx::background(), &mut m.clone()).unwrap_err());
+                assert!(h.calls().is_empty() && files(&h) == was, "{what}");
+            }
+            blocked(&h);
+            h.libvirt().paused = false;
+            h.down(&m).unwrap();
+            h.up(&m).unwrap();
+        }
+    }
+}
+
+/// LIM-62: a start by hand of a guest that the daemon has just started, for the guests from before the key.
+#[test]
+fn a_guest_that_the_daemon_started_is_not_started_over_by_hand() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win::default());
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    h.svc.add(&m, "", &root).unwrap();
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    let run = h.libvirt().running["limbo-win"];
+    let e = h.up(&m).unwrap_err();
+    assert_eq!(e, "engine: a guest named win runs already, and nothing was changed: to start it anew, stop it first (limbo down)");
+    assert_eq!(h.libvirt().running["limbo-win"], run);
+    // nor does the daemon take a paused one for one that was left behind
+    h.libvirt().paused = true;
+    let e = h.svc.start("win", &root, instances::Start::AsSet).unwrap_err();
+    assert_eq!((e.code.as_str(), e.status, h.libvirt().running["limbo-win"]), (instances::CODE_RUNNING, Some(409), run), "{}", e.message);
+    // and says that it runs, so that Stop is offered
+    let v = h.svc.get("win", &root).unwrap();
+    assert!(v.running && v.state == "running", "{}", v.state);
+    h.libvirt().paused = false;
+    // and the daemon says so of one that was started by hand between its look and its start, in its own words
+    h.svc.stop("win", &root).unwrap();
+    let (terminal, mut m2, (tx, rx)) = (h.another(|_| {}), m.clone(), mpsc::channel());
+    let what = move || {
+        std::thread::spawn(move || tx.send(terminal.up(&Ctx::background(), &mut m2)));
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    h.libvirt().then = Some(Meanwhile { at: "virsh list --name".into(), after: 0, what: Box::new(what) });
+    let daemon = h.svc.start("win", &root, instances::Start::AsSet);
+    let hand = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(daemon.is_ok() != hand.is_ok(), "one of the two");
+    if let Err(e) = daemon {
+        assert_eq!((e.code.as_str(), e.status), (instances::CODE_RUNNING, Some(409)), "{}", e.message);
+    }
+    assert_eq!(h.libvirt().running.len(), 1);
+}
+
+/// LIM-62: when libvirt does not say who runs, nothing is started: it could be this guest.
+#[test]
+fn nothing_starts_while_libvirt_does_not_say_who_runs() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win::default());
+    h.up(&m).unwrap();
+    h.calls();
+    h.libvirt().silent = true;
+    let e = h.up(&m).unwrap_err();
+    assert!(e.contains("virsh list --name"), "{e}");
+    let last = h.events.events.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((last.0.as_str(), last.1.as_str()), (limbo::events::GATE_BLOCKED, "win"));
+    assert!(h.calls().is_empty() && h.libvirt().running.len() == 1);
+    // nor does the daemon take it for one that was left behind
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    h.svc.add(&m, "", &root).unwrap();
+    let e = h.svc.start("win", &root, instances::Start::AsSet).unwrap_err();
+    assert!(e.message.starts_with("libvirt did not say which guests run") && e.message.contains("virsh list --name"), "{}", e.message);
+    assert!(h.calls().is_empty() && h.libvirt().running.len() == 1);
+}
+
+/// LIM-62: what belongs to a guest is neither deleted nor changed while libvirt does not say who runs: it can be one that runs.
+#[test]
+fn nothing_of_a_guest_is_deleted_while_libvirt_does_not_say_who_runs() {
+    let h = Host::new(On::Uefi);
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    h.svc.add(&h.manifest(&Win { machine: "uefi-tpm", ..Win::default() }), "", &root).unwrap();
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    h.svc.stop("win", &root).unwrap();
+    let kept = h.svc.snapshot("win", &root).unwrap().id;
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    let disk = h.state("win.disk.qcow2");
+    let was = (std::fs::read(&disk).unwrap(), h.remembers(OWN));
+    let there = |h: &Host| (std::fs::read(&disk).unwrap(), h.remembers(OWN)) == was && h.svc.get("win", &root).is_ok();
+    h.calls();
+    h.events.events.lock().unwrap().clear();
+    h.libvirt().silent = true;
+    let r = [
+        ("free space", h.svc.free_space("win", &root).err()),
+        ("remove", h.svc.remove("win", false, &root).err()),
+        ("remove with its disk", h.svc.remove("win", true, &root).err()),
+        ("snapshot", h.svc.snapshot("win", &root).err()),
+        ("restore", h.svc.restore("win", &kept, &root).err()),
+        ("forget", h.svc.forget_snapshot("win", &kept, &root).err()),
+        ("stop", h.svc.stop("win", &root).err()),
+    ];
+    for (what, e) in r {
+        let e = e.unwrap_or_else(|| panic!("{what} was done"));
+        assert!(e.message.starts_with("libvirt did not say which guests run") && e.status == Some(500), "{what}: {}", e.message);
+        assert!(e.remedy.contains("virsh -c qemu:///system list"), "{what}: {}", e.remedy);
+    }
+    assert!(there(&h) && !h.calls().iter().any(|c| c.starts_with("qemu-img")) && h.events.events.lock().unwrap().is_empty());
+    h.libvirt().silent = false;
+    assert_eq!(h.svc.free_space("win", &root).unwrap_err().code, instances::CODE_RUNNING);
+    // (one that went off by itself is there until it is cleared away)
+    let on = std::mem::take(&mut h.libvirt().running);
+    assert_eq!(h.svc.free_space("win", &root).unwrap_err().code, instances::CODE_RUNNING);
+    h.libvirt().running = on;
+    h.svc.stop("win", &root).unwrap();
+    h.svc.free_space("win", &root).unwrap();
+}
+
+/// LIM-62: what is looked at while the guest is off is done before anybody can start it, by hand too.
+#[test]
+fn a_start_by_hand_waits_for_the_snapshot() {
+    let h = Host::new(On::Bios);
+    let (m, root) = (h.manifest(&Win::default()), Caller { admin: true, uid: 0, user: "root".into() });
+    h.svc.add(&m, "", &root).unwrap();
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    h.svc.stop("win", &root).unwrap();
+    h.calls();
+    let (terminal, mut m2, (tx, rx)) = (h.another(|_| {}), m.clone(), mpsc::channel());
+    let what = move || {
+        std::thread::spawn(move || tx.send(terminal.up(&Ctx::background(), &mut m2)));
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    h.libvirt().then = Some(Meanwhile { at: "virsh list --name".into(), after: 0, what: Box::new(what) });
+    h.svc.snapshot("win", &root).unwrap();
+    rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    let calls = h.calls();
+    let at = |what: &str| calls.iter().position(|c| c.starts_with(what)).unwrap_or_else(|| panic!("{what}: {calls:#?}"));
+    assert!(at("qemu-img snapshot -c") < at("virsh start"), "{calls:#?}");
+}
+
+/// LIM-62: a guest that could not be stopped, or of which libvirt does not say that it is off, keeps its disk, its network, its
+/// firewall and its subnet. Once that is known the same stop takes everything.
+#[test]
+fn a_guest_that_may_still_run_keeps_what_belongs_to_it() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win { disposable: true, ..Win::default() });
+    let subnet = || h.eng.subnets.as_ref().unwrap().lookup("win");
+    let whole = |h: &Host, said: &str| {
+        let calls = h.calls();
+        assert!(said.contains("may still run") && calls.iter().all(|c| c.starts_with("virsh destroy")), "{said}: {calls:#?}");
+        assert!(h.libvirt().running.len() == 1 && h.libvirt().networks["limbo-win"] && subnet().is_some());
+        assert!(machine::exists(&h.state("win.overlay.qcow2")));
+    };
+    h.up(&m).unwrap();
+    h.calls();
+    h.libvirt().silent = true;
+    whole(&h, &h.down(&m).unwrap_err());
+    h.libvirt().silent = false;
+    h.libvirt().fails = Some("virsh destroy".into());
+    whole(&h, &h.down(&m).unwrap_err());
+    // it is off, whatever else is wrong
+    let ran = std::mem::take(&mut h.libvirt().running);
+    let e = h.down(&m).unwrap_err();
+    assert!(e.contains("made to fail") && !e.contains("may still run"), "{e}");
+    assert!(!machine::exists(&h.state("win.overlay.qcow2")) && subnet().is_none() && h.libvirt().networks.is_empty());
+    assert!(h.calls().iter().any(|c| c.starts_with("nft delete table")) && ran.len() == 1);
+}
+
+/// LIM-62: a start that fails after the guest runs, because libvirt has stopped answering, says that the guest may run and leaves it
+/// what it has: the next start sees that it runs, and a stop takes everything.
+#[test]
+fn a_start_that_fails_without_an_answer_leaves_the_guest_whole() {
+    let h = Host::new(On::Nothing);
+    let m = h.manifest(&Win { machine: "uefi-tpm", ..Win::default() });
+    let virt = h.virt.clone();
+    h.meanwhile("virsh list --id", 0, move || virt.lock().unwrap().silent = true);
+    let e = h.up(&m).unwrap_err();
+    assert!(e.contains("virsh list --id") && e.contains("may still run"), "{e}");
+    assert!(h.eng.subnets.as_ref().unwrap().lookup("win").is_some() && !h.calls().iter().any(|c| c.starts_with("nft delete")));
+    h.libvirt().silent = false;
+    assert_eq!(h.eng.up(&Ctx::background(), &mut m.clone()), Err(EngineErr::Runs("win".into())));
+    h.down(&m).unwrap();
+    assert!(h.libvirt().networks.is_empty() && h.eng.subnets.as_ref().unwrap().lookup("win").is_none());
+}
+
+/// LIM-62: Stop goes by who runs, too: when libvirt fails to describe the guest once, and when Limbo's record of the start is gone.
+#[test]
+fn a_stop_never_says_of_a_guest_that_runs_that_it_does_not() {
+    let h = Host::new(On::Bios);
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    h.svc.add(&h.manifest(&Win::default()), "", &root).unwrap();
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    h.libvirt().fails = Some("virsh dominfo".into());
+    assert!(!h.svc.stop("win", &root).unwrap().running && h.libvirt().running.is_empty());
+    h.libvirt().fails = None;
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    std::fs::remove_file(h.state("win.manifest.json")).unwrap();
+    let e = h.svc.stop("win", &root).unwrap_err();
+    assert_eq!((e.code.as_str(), e.status), (instances::CODE_STOP_FAILED, Some(500)));
+    assert!(e.message.starts_with("instance \"win\" runs, but") && e.remedy.contains("limbo down"), "{} ({})", e.message, e.remedy);
+    h.libvirt().running.clear();
+    assert_eq!(h.svc.stop("win", &root).unwrap_err().code, instances::CODE_NOT_RUNNING);
+}
+
+/// LIM-62: the record of a dangerous guest is closed only when libvirt says that the guest is gone: its throwaway disk is kept no longer
+/// then.
+#[test]
+fn a_hold_is_closed_only_when_the_guest_is_known_to_be_gone() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win { disposable: true, ..Win::default() });
+    h.up(&m).unwrap();
+    let srv = h.server();
+    let ask = |path: &str, body: &str| {
+        let (method, raw_path, body) = ("POST".into(), format!("/v1/quarantine{path}"), body.as_bytes().to_vec());
+        let r = srv.handle(Principal::Admin, Peer::default(), &Request { method, raw_path, body, body_too_large: false, cap: 0 });
+        let Body::Bytes(b) = &r.body else { panic!("a file") };
+        (r.status, String::from_utf8_lossy(b).into_owned())
+    };
+    let (_, said) = ask("", r#"{"guest":"win","reason":"odd","level":"isolate"}"#);
+    let id = between(&said, "\"id\":\"", "\"").unwrap();
+    assert_eq!(ask(&format!("/{id}/verdict"), r#"{"verdict":"dangerous","by":"me"}"#).0, 200);
+    let close = || ask(&format!("/{id}/close"), r#"{"by":"me"}"#);
+    assert_eq!(close().0, 409);
+    // (without Limbo's record too, and when only the list has it)
+    std::fs::rename(h.state("win.manifest.json"), h.state("aside")).unwrap();
+    h.libvirt().fails = Some("virsh dominfo".into());
+    assert_eq!(close().0, 409);
+    h.libvirt().fails = None;
+    h.libvirt().silent = true;
+    let (status, said) = close();
+    assert!(status == 500 && said.contains("stays open") && said.contains("failed to connect to the hypervisor"), "{status} {said}");
+    h.libvirt().silent = false;
+    std::fs::rename(h.state("aside"), h.state("win.manifest.json")).unwrap();
+    // one that is off and still there
+    let runs = std::mem::take(&mut h.libvirt().running);
+    assert_eq!(close().0, 409);
+    h.libvirt().running = runs;
+    h.down(&m).unwrap();
+    assert_eq!(close().0, 200);
+}
+
+/// LIM-62: that a guest runs is said before anything else is found wrong with a second start: what it needs is in use by itself, or was
+/// there only as it was started.
+#[test]
+fn that_a_guest_runs_is_said_first() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win::default());
+    h.up(&m).unwrap();
+    let mut sinkhole = m.clone();
+    sinkhole.network.mode = limbo::manifest::NET_SINKHOLE.into();
+    let mut card = m.clone();
+    card.devices.pci = Some(vec!["0000:01:00.0".into()]);
+    let (mut iso, mut image) = (m.clone(), m.clone());
+    iso.windows.iso = format!("{}/gone.iso", h.dir);
+    image.image.path = format!("{}/gone.qcow2", h.dir);
+    for (what, m) in [("sinkhole", sinkhole), ("device", card), ("installation CD", iso), ("image", image)] {
+        h.events.events.lock().unwrap().clear();
+        assert_eq!(h.eng.up(&Ctx::background(), &mut m.clone()), Err(EngineErr::Runs("win".into())), "{what}");
+        let events: Vec<String> = h.events.events.lock().unwrap().iter().map(|e| e.0.clone()).collect();
+        assert_eq!(events, [limbo::events::GATE_BLOCKED], "{what}");
+    }
+    h.down(&m).unwrap();
+}
+
+/// LIM-62: a start that is stopped before it asks who runs was refused by nobody, and no command is begun for it.
+#[test]
+fn a_start_that_was_stopped_is_none_that_was_refused() {
+    let h = Host::new(On::Bios);
+    let mut m = h.manifest(&Win::default());
+    let mut eng = Host::engine(&h.dir, &h.virt, &h.events, &h.store, |_| {});
+    eng.runner = Arc::new(limbo::engine::Exec);
+    let (over, stop) = Ctx::background().with_cancel();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let late = Ctx::background().with_timeout(Duration::ZERO);
+    for (ctx, why) in [(over, "context canceled"), (late, "context deadline exceeded")] {
+        let e = eng.up(&ctx, &mut m).unwrap_err().to_string();
+        assert!(e.contains("virsh -c qemu:///system list --name") && e.contains(why), "{e}");
+        // (it is not even looked for)
+        let e = limbo::engine::Runner::run(&*eng.runner, &ctx, "", "no-such-program", &[]).unwrap_err();
+        assert!(e.text.contains(why) && !e.not_found, "{e:?}");
+    }
+    let events: Vec<String> = h.events.events.lock().unwrap().iter().map(|e| e.0.clone()).collect();
+    assert!(!events.iter().any(|e| e == limbo::events::GATE_BLOCKED), "{events:?}");
+}
+
+/// LIM-62: which driver a passed-on device had is written down as its guest starts, and compared once the guest is down. A second start
+/// would write down the one it has while the guest runs, and the computer would want a restart for nothing. A run is taken down also after
+/// its start was refused: the driver is written down for that one too, and is not what a later start goes by.
+#[test]
+fn a_second_start_leaves_the_record_of_the_guest_s_device() {
+    const CARD: &str = "0000:01:00.0";
+    let h = Host::new(On::Bios);
+    let root = format!("{}/root", h.dir);
+    let put = |f: &str, text: &str| {
+        std::fs::create_dir_all(sys::dir(&format!("{root}/{f}"))).unwrap();
+        std::fs::write(format!("{root}/{f}"), text).unwrap();
+    };
+    put("etc/os-release", "ID=labyrinth\n");
+    put("etc/limbo/host-policy.json", &format!(r#"{{"pci_allow":["{CARD}"]}}"#));
+    put(&format!("sys/bus/pci/devices/{CARD}/iommu_group/devices/{CARD}"), "");
+    std::fs::create_dir_all(h.state("")).unwrap();
+    let approval = h.state("passthrough-approval.json");
+    std::fs::write(&approval, format!(r#"{{"devices":["{CARD}"],"expires":"2999-01-01T00:00:00Z","by":"me"}}"#)).unwrap();
+    std::fs::set_permissions(&approval, PermissionsExt::from_mode(0o600)).unwrap();
+    let mut policy = limbo::hostpolicy::Policy::new(&h.state(""), &format!("{}/run", h.dir));
+    policy.root = root.clone();
+    policy.open_files = Some(Box::new(Default::default));
+    let virt = h.virt.clone();
+    let own = Arc::new(Mutex::new("nvidia"));
+    let off = own.clone();
+    policy.driver = Some(Box::new(move |_| if virt.lock().unwrap().running.is_empty() { *off.lock().unwrap() } else { "vfio-pci" }.into()));
+    let mut eng = Host::engine(&h.dir, &h.virt, &h.events, &h.store, |_| {});
+    eng.hardware = Some(Arc::new(policy));
+    let mut m = h.manifest(&Win::default());
+    m.devices.pci = Some(vec![CARD.into()]);
+    eng.up(&Ctx::background(), &mut m).unwrap();
+    assert_eq!(eng.up(&Ctx::background(), &mut m.clone()), Err(EngineErr::Runs("win".into())));
+    // (libvirt answers only when it is asked again)
+    h.libvirt().silent = true;
+    let virt = h.virt.clone();
+    h.meanwhile("virsh list --name", 1, move || virt.lock().unwrap().silent = false);
+    assert_eq!(eng.up(&Ctx::background(), &mut m.clone()), Err(EngineErr::Runs("win".into())));
+    eng.down(&Ctx::background(), &m).unwrap();
+    let stuck = || h.events.events.lock().unwrap().iter().any(|e| e.0 == limbo::events::HARDWARE_STUCK);
+    assert!(!stuck(), "the card is back with its driver");
+    let mut other = m.clone();
+    other.image.sha256 = "0".repeat(64);
+    let refused = |eng: &Engine| assert!(matches!(eng.up(&Ctx::background(), &mut other.clone()), Err(EngineErr::Image(_))));
+    refused(&eng);
+    // from now on it is kept for guests
+    *own.lock().unwrap() = "vfio-pci";
+    eng.up(&Ctx::background(), &mut m).unwrap();
+    eng.down(&Ctx::background(), &m).unwrap();
+    assert!(!stuck(), "the card has the driver it had when the guest started");
+    refused(&eng);
+    let _ = eng.down(&Ctx::background(), &m);
+    assert!(!stuck(), "the card never left its driver");
 }
 
 /// Up, down, and up again while the first start still waits for the CD: the first ends, and only then the second begins, with
@@ -1195,11 +1588,12 @@ fn a_guest_that_was_just_started_by_hand_is_not_cleared_away() {
             std::thread::spawn(move || tx.send(terminal.up(&Ctx::background(), &mut m)));
             std::thread::sleep(Duration::from_millis(400));
         };
-        h.libvirt().then = Some(Meanwhile { at: "virsh list --name --state-running".into(), after: 0, what: Box::new(what) });
+        h.libvirt().then = Some(Meanwhile { at: "virsh list --name".into(), after: 0, what: Box::new(what) });
         let daemon = h.svc.start("win", &root, instances::Start::AsSet).map_err(|e| e.message);
         let hand = rx.recv_timeout(Duration::from_secs(20)).unwrap().map_err(|e| e.to_string());
         assert!(daemon.is_ok() != hand.is_ok(), "{:?} {hand:?}", daemon.err());
-        assert!(daemon.err().or(hand.err()).unwrap().contains("a guest named win is there already"));
+        let said = daemon.err().or(hand.err()).unwrap();
+        assert!(said.contains("a guest named win runs already") || said == "instance \"win\" is already running", "{said}");
         assert!(h.libvirt().running.len() == 1 && !h.calls().iter().any(|c| c.starts_with("virsh destroy")));
     }
 }
@@ -1584,17 +1978,7 @@ fn what_the_machine_remembers_goes_or_stays_with_the_disk() {
     h.svc.add(&m, "", &root).unwrap();
     h.svc.snapshot("win", &root).unwrap();
     // over the socket too the answer says it
-    let srv = Server {
-        store: h.store.clone(),
-        actions: Arc::new(EngineActions(h.eng.clone())),
-        events: h.events.clone(),
-        runs: None,
-        instances: Some(h.svc.clone()),
-        licenses: None,
-        settings: None,
-        exchange: None,
-        kvm: || false,
-    };
+    let srv = h.server();
     let (method, raw_path, body) = ("DELETE".into(), "/v1/instances/win".into(), br#"{"delete_disk":true}"#.to_vec());
     let r = srv.handle(Principal::Admin, Peer::default(), &Request { method, raw_path, body, body_too_large: false, cap: 0 });
     let Body::Bytes(gone) = &r.body else { panic!("a file") };

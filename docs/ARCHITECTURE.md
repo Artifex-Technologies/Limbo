@@ -372,9 +372,17 @@ the same as `# GATE:`. It refuses when
   `limbo serve`: its unit gives it no /home, /root or /run/user, and a /tmp and a /var/tmp of its own. /var/log and
   /var/lib/limbo are seen;
 - what the machine remembers (below) is not there;
-- a guest of that name is there already: it runs, or it stopped and was not taken down (`up` only, not `plan`; a second `up`
-  of a guest without this machine is not refused here: it fails on the first one's network, and its clean-up takes the
-  running guest down).
+- a guest of that name stopped and was not taken down (`up` only, not `plan`).
+
+A guest that runs, or is paused, is never started over, whatever machine it has and whoever started it: `up` asks libvirt
+first, says that the guest runs and changes nothing. When libvirt does not say who runs, or not within 20 seconds, nothing is
+started, and nothing that belongs to a guest is deleted, restored or removed: it can be one that runs. That holds for `limbo down`,
+for the end of a run and for a start that failed as well: a guest that could not be stopped, and that libvirt does not say is off,
+keeps its disk, its network, its firewall and its record, and the same stop takes them once libvirt answers. The record of a guest
+that was found dangerous is closed only when libvirt says that the guest is gone. Until LIM-62 a second `up` of a guest without
+this machine failed on the first one's network, and its clean-up took the running guest down; the daemon took a paused guest for
+one that was left behind, and removed it; while libvirt did not answer, "Free space" deleted the disk of a guest that ran; and
+`limbo down` then took the firewall and a throwaway disk from under one.
 
 The daemon starts a registered guest from its own copy of the manifest, so there the message ends in what helps there:
 `sudo limbo instance remove NAME`, then `sudo limbo instance add FILE` with the changed file. The guest's disk and its

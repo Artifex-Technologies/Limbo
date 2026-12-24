@@ -1122,6 +1122,9 @@ def act_cases():
     # file identity (each run's folder is made afresh) and hash time
     norm = [(r'"time":"[^"]*"', '"time":"T"'), (r"limbo-known-hosts-[0-9]+", "limbo-known-hosts-N"),
             (r'"(dev|ino|mtime_ns|ctime_ns)": ?[0-9]+', r'"\1":0'), (r'"(hashed_at|refused_at)": ?"[^"]*"', r'"\1":"T"')]
+    # who runs, asked before each start since LIM-62 (docs/RUST_PORT.md, "Changed since the Go build left"): only the Rust limbo asks,
+    # and only in these words; it only asks
+    rs_norm = [(r"(?m)^virsh -c qemu:///system list --name\n", "")]
 
     def A(name, cmd, args, files=None, env=None, answers=(), stdin=b"", user=False, state=True, extra=None, rs_args=None, rs_check=None,
           extra_norm=()):
@@ -1132,7 +1135,7 @@ def act_cases():
         e.update(env or {})
         a = (["--state-dir", "{W}/st", "--i-know"] if state else []) + list(args)
         cs.append({"name": "act " + name, "cmd": cmd, "args": a, "answers": list(answers), "env": e, "stdin": stdin,
-                   "files": {**base, **(files or {}), **(extra or {})}, "nsrun": True, "norm": norm + list(extra_norm),
+                   "files": {**base, **(files or {}), **(extra or {})}, "nsrun": True, "norm": norm + list(extra_norm), "rs_norm": rs_norm,
                    "rs_args": a[:len(a) - len(args)] + list(rs_args or args), "rs_check": rs_check})
 
     up = {"st/subnets.json": '{"lab": 7}'}
@@ -1166,7 +1169,9 @@ def act_cases():
     A("up one arg", "up", [], progs)
     A("down", "down", ["m.json"], dict(progs, **up))
     A("down not up", "down", ["m.json"], progs)
-    A("down all fail", "down", ["m.json"], dict(progs, **up), {"FAKE_FAIL_virsh": "1", "FAKE_FAIL_nft": "2", "FAKE_ERR_virsh": "error: no domain"})
+    # (only the question who runs is answered: without that answer the Rust limbo keeps what belongs to the guest, LIM-62)
+    A("down all fail", "down", ["m.json"], dict(progs, **up, **{"bin/virsh*": fake("virsh", 'case "$*" in *" list --name") exit 0 ;; esac\n')}),
+      {"FAKE_FAIL_virsh": "1", "FAKE_FAIL_nft": "2", "FAKE_ERR_virsh": "error: no domain"})
     A("down disposable", "down", ["m.json"], dict(progs, **up, **{"st/lab.overlay.qcow2": "ov"}),
       extra={"m.json": lab.replace('"os"', '"disposable": true, "os"')})
     A("down missing deps", "down", ["m.json"], {"bin/virsh*": progs["bin/virsh*"]})
@@ -2333,6 +2338,7 @@ def run_one(binary, case, base, rust=False):
     if case.get("userns"):
         # uid 0 in a user namespace: the files made here are root's there (no real root)
         argv = [shutil.which("unshare") or "/usr/bin/unshare", "-r"] + argv
+    norm = case.get("norm", []) + (case.get("rs_norm", []) if rust else [])
     stdin = case["stdin"]
     master = None
     try:
@@ -2350,7 +2356,6 @@ def run_one(binary, case, base, rust=False):
                 p = subprocess.run(argv, cwd=work, env=env, stdin=dn, capture_output=True, timeout=30)
         else:
             p = subprocess.run(argv, cwd=work, env=env, input=stdin, capture_output=True, timeout=30)
-        norm = case.get("norm", [])
         res = {"stdout": normalize(p.stdout, norm).decode("utf-8", "backslashreplace"),
                "stderr": normalize(p.stderr, norm).decode("utf-8", "backslashreplace"),
                "exit": p.returncode}
@@ -2366,11 +2371,13 @@ def run_one(binary, case, base, rust=False):
         if master is not None:
             os.close(master)
     res["requests"] = srv.requests
-    res["files"] = snapshot(work, case.get("norm", []))
+    res["files"] = snapshot(work, norm)
     if rust:
         # the lock the Rust limbo's starts hold (LIM-39, docs/RUST_PORT.md): empty and root's alone, or it is a difference
-        empty = "file 600 " + hashlib.sha256(b"").hexdigest()[:16]
-        res["files"] = {k: v for k, v in res["files"].items() if (os.path.basename(k), v) != ("starts.lock", empty)}
+        # (and the log of the fake programs where a refused start only asked libvirt something, which is left out of it: LIM-62)
+        nothing = hashlib.sha256(b"").hexdigest()[:16]
+        left_out = [("starts.lock", "file 600 " + nothing), ("calls.log", "file 644 " + nothing)]
+        res["files"] = {k: v for k, v in res["files"].items() if (os.path.basename(k), v) not in left_out}
     if case.get("rs_check"):
         # the Rust limbo's evidence, checked above; Go never writes it; and the files the case's check reads (rs_own)
         res["files"] = {k: v for k, v in res["files"].items()

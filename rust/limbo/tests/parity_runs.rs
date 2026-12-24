@@ -480,6 +480,10 @@ fn runs_match_go() {
         if !quiet {
             let mut calls: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (cmd, stdin) in runner.calls.lock().unwrap().iter() {
+                // whether the guest runs already, asked before each start since LIM-62 (as in parity_engine.rs)
+                if cmd == "virsh -c qemu:///system list --name (output)" {
+                    continue;
+                }
                 calls.entry(run_of(&[cmd, stdin])).or_default().push(norm(&format!("{cmd}\n{stdin}")));
             }
             let want: BTreeMap<String, Vec<String>> = o["calls"]

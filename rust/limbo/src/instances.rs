@@ -65,9 +65,11 @@ pub const EVENT_REMOVE: &str = "instance.remove";
 
 const HOST_RESERVE_MB: i64 = 2048;
 
-/// How long the pass at the daemon's start waits for libvirt's answer, and for one guest's teardown (LIM-39): the sockets
-/// open only after it.
-const ASK_LIBVIRT: Duration = Duration::from_secs(20);
+/// What says why libvirt does not answer: 'limbo doctor' only looks whether virsh is there.
+pub(crate) const ASK_YOURSELF: &str =
+    "see that libvirt runs (sudo virsh -c qemu:///system list; sudo limbo setup turns it on), then try again";
+
+/// How long the pass at the daemon's start waits for one guest's teardown (LIM-39): the sockets open only after it.
 const TEAR_DOWN: Duration = Duration::from_secs(60);
 
 /// How an instance starts (LIM-37).
@@ -467,8 +469,21 @@ impl Service {
         manifest::load(&sys::join(&[&self.state_dir, &format!("{name}.manifest.json")]))
     }
 
-    fn running(&self) -> HashSet<String> {
-        self.guests.running_domains(&Ctx::background()).unwrap_or_default()
+    fn running(&self) -> Result<HashSet<String>, Refusal> {
+        self.guests.running_domains(&Ctx::background()).map_err(|e| {
+            let why = format!("libvirt did not say which guests run, so nothing was changed: {}", e.text);
+            Refusal::new(Some(500), "internal", ASK_YOURSELF, why)
+        })
+    }
+
+    /// Refused while the guest is there, running or left behind, and while libvirt does not say: then it can be one that runs, and
+    /// what is to be deleted or changed is its disk.
+    fn not_there(&self, m: &Manifest) -> Result<(), Refusal> {
+        if self.running()?.contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
+            let why = format!("instance {} is running", gotext::quote(&m.name));
+            return Err(refuse(409, CODE_RUNNING, "stop it first", why));
+        }
+        Ok(())
     }
 
     fn view(&self, m: &Manifest, kind: &str, e: Option<&Entry>, o: &Overrides, running: &HashSet<String>, c: &Caller) -> View {
@@ -545,7 +560,8 @@ impl Service {
 
     /// Every instance, then every other guest Limbo has running, sorted by kind then name.
     pub fn list(&self, c: &Caller) -> Vec<View> {
-        let running = self.running();
+        // (a list is better than none while libvirt does not answer)
+        let running = self.running().unwrap_or_default();
         let mut out = vec![];
         let mut seen = HashSet::new();
         for (file, _) in sys::read_dir_sorted(&self.dir).unwrap_or_default() {
@@ -693,13 +709,12 @@ impl Service {
         // (a guest that someone is starting by hand right now was not left behind, and one that runs by the time this is held is
         // seen to run)
         let alone = self.no_start_of(name)?;
-        if self.running().contains(&virt::domain_name(&m)) {
-            return Err(refuse(
-                409,
-                CODE_RUNNING,
-                "stop it first, or leave it running",
-                format!("instance {} is already running", gotext::quote(name)),
-            ));
+        let runs = || {
+            let why = format!("instance {} is already running", gotext::quote(name));
+            refuse(409, CODE_RUNNING, "stop it first, or leave it running", why)
+        };
+        if self.running()?.contains(&virt::domain_name(&m)) {
+            return Err(runs());
         }
         let mut d = detail([("action", "start")]);
         if how != Start::AsSet {
@@ -719,6 +734,8 @@ impl Service {
         drop(alone);
         let begun = self.guests.up(&ctx, &mut m).map_err(|err| {
             let (why, remedy) = match &err {
+                // (someone started it by hand a moment ago)
+                EngineErr::Runs(_) => return runs(),
                 EngineErr::Machine(misfit) => (misfit.why.clone(), misfit.instance.as_str()),
                 _ => (err.to_string(), "see 'limbo doctor' and the Limbo log"),
             };
@@ -748,7 +765,18 @@ impl Service {
         let q = gotext::quote(name);
         let m = match self.started_from(name) {
             Ok(m) if self.guests.defined(&ctx, &m) => m,
-            _ => return Err(refuse(409, CODE_NOT_RUNNING, "nothing to do", format!("instance {q} is not running"))),
+            record => {
+                // (nor is it said of a guest that libvirt does not speak of)
+                let runs = self.running()?.contains(&virt::domain_name(&Manifest { name: name.into(), ..Manifest::default() }));
+                match record {
+                    Ok(m) if runs => m,
+                    Err(why) if runs => {
+                        let why = format!("instance {q} runs, but Limbo's record of its start cannot be read: {why}");
+                        return Err(refuse(500, CODE_STOP_FAILED, "root can take it down: limbo down with its manifest", why));
+                    }
+                    _ => return Err(refuse(409, CODE_NOT_RUNNING, "nothing to do", format!("instance {q} is not running"))),
+                }
+            }
         };
         self.audit(EVENT_REQUEST, name, c, detail([("action", "stop")]))?;
         if let Err(err) = self.guests.down_and_forget(&ctx, &m) {
@@ -794,7 +822,7 @@ impl Service {
         for m in &started {
             let name = &m.name;
             // asked again for each guest: someone may have started one with virsh while the one before was torn down
-            match self.guests.stopped_domains(&Ctx::background().with_timeout(ASK_LIBVIRT)) {
+            match self.guests.stopped_domains(&Ctx::background().with_timeout(crate::engine::ASK_LIBVIRT)) {
                 Ok(off) if off.contains(&virt::domain_name(m)) => {}
                 Ok(_) => continue,
                 Err(e) => return say(format!("libvirt cannot be asked which guests are off, so their networks stay: {}", e.text)),
@@ -939,9 +967,7 @@ impl Service {
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
         let _alone = self.no_start_of(name)?;
         let m = &e.manifest;
-        if self.running().contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
-            return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
-        }
+        self.not_there(m)?;
         let p = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
         let n = disk::allocated(&p);
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "free_space")]))?;
@@ -1110,9 +1136,7 @@ impl Service {
         }
         let alone = self.no_start_of(name)?;
         let m = &e.manifest;
-        if self.running().contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
-            return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
-        }
+        self.not_there(m)?;
         let p = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
         if disk::virtual_size(&p).is_err() {
             return Err(refuse(409, CODE_NO_DISK, "start it once first", format!("instance {q} has no disk of its own yet")));
@@ -1214,9 +1238,7 @@ impl Service {
         let _g = l.lock().unwrap_or_else(|x| x.into_inner());
         let q = gotext::quote(name);
         let _alone = self.no_start_of(name)?;
-        if self.guests.defined(&Ctx::background(), &e.manifest) {
-            return Err(refuse(409, CODE_RUNNING, "stop it first", format!("instance {q} is running")));
-        }
+        self.not_there(&e.manifest)?;
         if delete_disk {
             if let Some(h) = self.hold(name) {
                 return Err(refuse(

@@ -235,6 +235,10 @@ pub trait Actions: Send + Sync {
         self.guest(name)
     }
     fn defined(&self, m: &Manifest) -> bool;
+    /// Whether the guest of this name runs, or why that is not known (LIM-62).
+    fn runs(&self, _name: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     fn hold(&self, m: &Manifest, level: &str) -> Result<(), String>;
     fn release(&self, m: &Manifest) -> Result<(), String>;
     fn down(&self, m: &Manifest) -> Result<(), String>;
@@ -276,6 +280,10 @@ impl Actions for EngineActions {
     }
     fn defined(&self, m: &Manifest) -> bool {
         self.0.defined(&crate::engine::Ctx::background(), m)
+    }
+    fn runs(&self, name: &str) -> Result<bool, String> {
+        let running = self.0.running_domains(&crate::engine::Ctx::background()).map_err(|e| e.text)?;
+        Ok(running.contains(&crate::virt::domain_name(&Manifest { name: name.into(), ..Manifest::default() })))
     }
     fn hold(&self, m: &Manifest, level: &str) -> Result<(), String> {
         self.0.hold(&crate::engine::Ctx::background(), m, level).map_err(|e| e.to_string())
@@ -938,13 +946,12 @@ impl Server {
         let by = format!("{} (peer {})", gotext::trim_space(&r.by), cx.peer.text());
         let id = cx.val("id");
         if let Ok(cur) = self.store.get(&id) {
-            if let Ok(m) = self.actions.guest_to_hold(&cur.guest) {
-                if self.actions.defined(&m) {
-                    return Err(plain(
-                        409,
-                        format!("guest {} still exists; tear it down before closing its record", gotext::quote(&cur.guest)),
-                    ));
-                }
+            let q = gotext::quote(&cur.guest);
+            let runs = self.actions.runs(&cur.guest).map_err(|e| {
+                plain(500, format!("whether guest {q} still runs is not known, so its record stays open: {e}; {}", instances::ASK_YOURSELF))
+            })?;
+            if runs || self.actions.guest_to_hold(&cur.guest).is_ok_and(|m| self.actions.defined(&m)) {
+                return Err(plain(409, format!("guest {q} still exists; tear it down before closing its record")));
             }
         }
         let rec = self.store.close(&id, &by).map_err(state_err)?;
