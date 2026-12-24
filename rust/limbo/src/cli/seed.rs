@@ -185,18 +185,9 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
         }
         Err((_, e)) => return Err(Fail::Msg(e)),
     };
-    let mut key = String::new();
-    if io.euid == 0 {
-        if let Ok(st) = license::Store::open(license::DEFAULT_DIR, true) {
-            let id = st.assigned_to(&m.name);
-            if !id.is_empty() {
-                if let Ok(k) = st.reveal(&id) {
-                    key = k;
-                }
-            }
-        }
-    }
-    let o = provision::WindowsOptions { password: gotext::lossy(trim_space(&pw)), product_key: key.clone(), host_key: hk };
+    let assigned = if io.euid == 0 { assigned_key(&m.name) } else { Err("only root can: run it with sudo".into()) };
+    let key = assigned.clone().unwrap_or_default();
+    let o = provision::WindowsOptions { password: gotext::lossy(trim_space(&pw)), product_key: key, host_key: hk };
     let mut files = provision::build_windows(m, &o)?;
     files.sort_by(|a, b| a.0.cmp(&b.0)); // Go writes them sorted by name since 2026-11-11 (a map's order before)
     let cd = sys::join(&[dir, "cd"]);
@@ -207,13 +198,7 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
         write_private(&p, body)?;
         on_cd.push(p);
     }
-    if !key.is_empty() {
-        let _ =
-            writeln!(io.out, "the license assigned to this guest goes into its answer file: Windows installs the edition its key is for");
-    } else {
-        let _ =
-            writeln!(io.out, "no license is assigned to this guest: its Windows installs without a product key (an evaluation edition)");
-    }
+    let _ = writeln!(io.out, "{}", which_edition(&assigned));
     let _ = writeln!(io.out, "the local account {}'s password is in {pw_path} (limbo launch asks for it)", gotext::quote(&m.access.user));
     if iso.is_empty() {
         let _ = writeln!(io.out, "wrote {cd}; add --iso PATH to build the seed CD");
@@ -222,6 +207,30 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
     seed_cd(iso, &on_cd, |f| xorriso(iso, "LIMBOSEED", f))?;
     let _ = writeln!(io.out, "wrote seed CD {iso} (Windows Setup finds autounattend.xml on it)");
     Ok(())
+}
+
+/// The product key assigned to a guest in Limbo's store; empty when none is.
+fn assigned_key(guest: &str) -> Result<String, String> {
+    let st = license::Store::open(license::DEFAULT_DIR, true)?;
+    let id = st.assigned_to(guest);
+    if id.is_empty() {
+        return Ok(id);
+    }
+    st.reveal(&id).map_err(|e| e.to_string())
+}
+
+/// What Windows Setup will install. Without a key it no longer stops to ask for one (LIM-53), so that there is none, or that
+/// nobody could look, has to be said here.
+fn which_edition(key: &Result<String, String>) -> String {
+    let first = "Windows Setup installs the first edition on its ISO, without a product key. On Microsoft's ordinary ISO that is \
+                 Home, which has no Remote Desktop, so limbo launch cannot open it";
+    match key {
+        Ok(k) if !k.is_empty() => {
+            "the license assigned to this guest goes into its answer file: Windows installs the edition its key is for".into()
+        }
+        Ok(_) => format!("no license is assigned to this guest: {first}"),
+        Err(why) => format!("whether a license is assigned to this guest could not be looked up ({why}). Without one {first}"),
+    }
 }
 
 /// newPassword: 20 characters without look-alikes, at least one lower case letter, capital and digit.
@@ -294,6 +303,23 @@ mod tests {
         assert!(std::fs::symlink_metadata(&iso).is_err(), "no CD is left after a failed build");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "not to be touched");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// LIM-53: without a license, and where nobody could look for one, it is said what Setup installs: no edition is promised.
+    #[test]
+    fn the_edition_that_is_installed_is_said() {
+        let with = which_edition(&Ok("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE".into()));
+        assert!(with.contains("the edition its key is for") && !with.contains("AAAAA"), "{with}");
+        let without = which_edition(&Ok(String::new()));
+        assert!(
+            without.starts_with("no license is assigned to this guest: Windows Setup installs the first edition on its ISO"),
+            "{without}"
+        );
+        let not_looked = which_edition(&Err("only root can: run it with sudo".into()));
+        assert!(not_looked.contains("could not be looked up (only root can: run it with sudo)"), "{not_looked}");
+        for said in [without, not_looked] {
+            assert!(said.contains("is Home") && said.contains("limbo launch cannot open it") && !said.contains("evaluation"), "{said}");
+        }
     }
 
     /// LIM-34 with the real xorriso (skipped where it is not installed): a Linux guest's CD holds user-data and

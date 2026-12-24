@@ -428,6 +428,11 @@ an answer) needs no entry when no fixture or case reaches it.
   into the fixture by hand, on purpose: its Go writer is in no repository. The daemon differential reads the mode of the
   one such CD its Go daemon leaves as 0600, which the Rust daemon's must be. `runs.rs`'s test checks the mode before
   xorriso's first byte, the failed build, and that the guest's definition leaves the CD's label to libvirt.
+- 2026-12-23, the Windows answer file and first-logon script (LIM-53): without a license the answer file has an empty
+  `ProductKey` (Go left the element out, and Setup may stop to ask), and the script begins with ending the automatic
+  sign-in and deleting its password from the registry. `limbo seed` says which edition Setup installs, and when nobody
+  could look for a license. `parity_manifests.rs` puts the first two into Go's text where it already adjusts one; the
+  CLI differential has the three pairs in `INTENDED` and leaves the two files' sizes out of what its fake xorriso lists.
 
 ## The switch: why not a week of shadow mode
 

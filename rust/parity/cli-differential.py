@@ -742,7 +742,8 @@ def seed_cases(L):
     xorriso)."""
     bins = {"bin/ssh-keygen*": FAKE_KEYGEN, "bin/xorriso*": FAKE_XORRISO, "kg/ssh-keygen*": FAKE_KEYGEN, "empty/": ""}
     env = {"PATH": "{W}/bin"}
-    pw = [(r"\A[a-km-zA-HJ-NP-Z2-9]{20}\n\Z", "PW\n"), (r"<Value>[a-km-zA-HJ-NP-Z2-9]{20}</Value>", "<Value>PW</Value>")]
+    pw = [(r"\A[a-km-zA-HJ-NP-Z2-9]{20}\n\Z", "PW\n"), (r"<Value>[a-km-zA-HJ-NP-Z2-9]{20}</Value>", "<Value>PW</Value>"),
+          (r"(autounattend\.xml|limbo-setup\.ps1) \d+\n", r"\1\n")]  # their sizes on the CD: LIM-53 (INTENDED) changes both
     lin = dict(bins, **{"m.json": MANIFEST})
     pinned = dict(bins, **{"m.json": mf(provision={"ssh_public_key": "ssh-ed25519 AAAAkey me@host", "host_key": FAKE_PUB + " limbo-lab"})})
     other_pin = dict(bins, **{"m.json": mf(provision={"ssh_public_key": "ssh-ed25519 AAAAkey me@host",
@@ -801,7 +802,7 @@ def seed_cases(L):
     S("seed win password folder", ["m.json", "out"], dict(wfiles, **{"out/windows-password/": ""}))
     S("seed win cd is file", ["m.json", "out"], dict(wfiles, **{"out/windows-password": good, "out/cd": "x"}))
     S("seed win cd file folder", ["m.json", "out"], dict(wfiles, **{"out/windows-password": good, "out/cd/limbo-setup.ps1/": ""}))
-    S("seed win iso", ["--iso", "w.iso", "m.json", "out"], dict(wfiles, **{"out/windows-password": good}))
+    S("seed win iso", ["--iso", "w.iso", "m.json", "out"], dict(wfiles, **{"out/windows-password": good}), norm=pw)
     S("seed win iso fails", ["--iso", "w.iso", "m.json", "out"], dict(wfiles, **{"out/windows-password": good}), {"FAKE_XORRISO": "fail"})
     S("seed win long name", ["m.json", "out"], dict(bins, **{"m.json": win.replace('"win"', '"abcdefghijkl"'),
                                                              "out/windows-password": good}))
@@ -2195,6 +2196,25 @@ INTENDED = [
     ("| limbo wine [options] -- PROGRAM [ARGS]\n", "| limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]\n"),
     # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo analyze FILE"),
+]
+# An answer file without a license has an empty key, and limbo seed says what Setup then installs and that only root can look
+# for a license; the first-logon script begins with the end of the automatic sign-in, which Go's text does not have, so it is
+# left out of ours (its lines end in CRLF). LIM-53, docs/RUST_PORT.md
+INTENDED += [
+    ("        <AcceptEula>true</AcceptEula>\n      </UserData>",
+     "        <AcceptEula>true</AcceptEula>\n        <ProductKey>\n          <Key></Key>\n          <WillShowUI>OnError</WillShowUI>\n"
+     "        </ProductKey>\n      </UserData>"),
+    ("no license is assigned to this guest: its Windows installs without a product key (an evaluation edition)",
+     "whether a license is assigned to this guest could not be looked up (only root can: run it with sudo). Without one Windows "
+     "Setup installs the first edition on its ISO, without a product key. On Microsoft's ordinary ISO that is Home, which has no "
+     "Remote Desktop, so limbo launch cannot open it"),
+    (r"""# the automatic sign-in was for this script alone: off for good, and its password out of the registry, before anything that
+# takes long or may be cut off (LIM-53)
+$logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Set-ItemProperty -Path $logon -Name AutoAdminLogon -Value '0'
+Remove-ItemProperty -Path $logon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+
+""".replace("\n", "\r\n"), ""),
 ]
 # limbo doctor reports pasta and nft (LIM-13, 2026-12-02, docs/RUST_PORT.md): two lines after bubblewrap's, which Go's
 # output does not have, so the pairs are keyed on bubblewrap's line and the one after it (wine's): the doctor and setup

@@ -315,15 +315,20 @@ own Windows kernel driver, which Wine cannot load (the SCT X4: Jungo WinDriver),
 evaluation of Windows 11 Enterprise LTSC (downloaded by the owner's choice; Limbo still downloads nothing) and a bought
 license later. The path:
 
-1. `limbo seed WIN.json DIR --iso SEED.iso` writes the unattended answer file and a first-logon script
-   (`internal/provision/windows.go`) onto a small CD: the whole disk as one partition, Windows 11's TPM, Secure Boot and
-   memory checks skipped (SeaBIOS, no TPM: a lab guest, not a supported configuration), a local administrator
-   (`access.user`) with a password made once and kept in `DIR/windows-password`, no Microsoft account or online
-   screens, Remote Desktop with RemoteApp for any program, Windows' own OpenSSH server with Limbo's key and a host key
-   made on the host (pinned in the manifest, as for Linux guests). A license assigned to the guest in Limbo's store goes
-   into the answer file when seed runs as root, and its key chooses the edition: Microsoft's ordinary ISO holds several (Home,
-   Pro and others), and Setup installs the one the key is for. Without a license Windows installs keyless, from the first image
-   on the ISO (an evaluation edition).
+1. `limbo seed --iso SEED.iso WIN.json DIR` (its flags come before the manifest) writes the unattended answer file and a
+   first-logon script (`internal/provision/windows.go`) onto a small CD: the whole disk as one partition, Windows 11's TPM,
+   Secure Boot and memory checks skipped (SeaBIOS, no TPM: a lab guest, not a supported configuration), a local administrator
+   (`access.user`) with a password made once and kept in `DIR/windows-password`, no Microsoft account or online screens,
+   Remote Desktop with RemoteApp for any program, Windows' own OpenSSH server with Limbo's key and a host key made on the host
+   (pinned in the manifest, as for Linux guests). The script needs one automatic sign-in. The first thing it does is to end
+   that for good and take its password out of the registry; everything else comes after (LIM-53). A license assigned to the
+   guest in Limbo's store goes into the answer file when seed runs as root, and its key chooses the edition: Microsoft's
+   ordinary ISO holds several (Home, Pro and others), and Setup installs the one the key is for. Without a license Setup
+   installs the first edition on its ISO. On Microsoft's ordinary one that is Home, which has no Remote Desktop, so
+   `limbo launch` cannot open it. Seed says so, and says when it could not look for a license because it does not run as root.
+   The answer file then holds an empty key, because Setup may stop and ask when there is none at all (LIM-53). That Setup
+   takes an empty one is known from another project's installs from the ordinary ISO; Microsoft's page for the setting allows
+   no empty value, and no evaluation ISO has been installed with one yet (the run below had no key at all).
 2. A persistent Windows instance whose base image is an empty disk, with `windows.iso` (attached as a second CD; the
    guest boots the disk first, so an empty disk falls through to it) and the seed CD: `limbo up` installs Windows,
    and the script shuts the guest down when it is done. `limbo screenshot` shows its screen meanwhile (Windows guests

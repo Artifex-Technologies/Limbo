@@ -173,19 +173,26 @@ pub fn build_windows(m: &Manifest, o: &WindowsOptions) -> Result<Vec<(String, Ve
         computer = crate::gotext::byte_prefix(&computer, 15);
     }
     // Microsoft's ordinary ISO holds several editions, and Setup installs the one its key is for: naming an image beside the
-    // key as well would refuse every other edition's (LIM-50). An evaluation ISO has no key to go by, so there it is the first.
-    let (image, key) = if o.product_key.is_empty() {
-        (FIRST_IMAGE, String::new())
-    } else {
-        let key = format!(
-            "\n        <ProductKey>\n          <Key>{}</Key>\n          <WillShowUI>Never</WillShowUI>\n        </ProductKey>",
-            o.product_key
-        );
-        ("", key)
-    };
+    // key as well would refuse every other edition's (LIM-50). Without a key it is the first one, whatever that is, and the key
+    // is empty, not left out, or Setup may stop and ask for one (LIM-53). That Setup takes an empty key was seen with the
+    // ordinary ISO; Microsoft's page allows none, and with an evaluation ISO it has not been tried.
+    let (image, show) = if o.product_key.is_empty() { (FIRST_IMAGE, "OnError") } else { ("", "Never") };
     let (user, pass) = (xml_esc(&m.access.user), xml_esc(&o.password));
-    let answer =
-        fill(ANSWER_FILE, &[image.into(), key, computer, user.clone(), pass.clone(), user, pass, SETUP_SCRIPT.into(), SETUP_SCRIPT.into()]);
+    let answer = fill(
+        ANSWER_FILE,
+        &[
+            image.into(),
+            o.product_key.clone(),
+            show.into(),
+            computer,
+            user.clone(),
+            pass.clone(),
+            user,
+            pass,
+            SETUP_SCRIPT.into(),
+            SETUP_SCRIPT.into(),
+        ],
+    );
     let mut public = crate::cli::commands::trim_space(public).to_vec();
     public.push(b'\n');
     Ok(vec![
@@ -266,7 +273,11 @@ const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
         </OSImage>
       </ImageInstall>
       <UserData>
-        <AcceptEula>true</AcceptEula>%s
+        <AcceptEula>true</AcceptEula>
+        <ProductKey>
+          <Key>%s</Key>
+          <WillShowUI>%s</WillShowUI>
+        </ProductKey>
       </UserData>
     </component>
   </settings>
@@ -338,7 +349,13 @@ const ANSWER_FILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 "#;
 
 /// The first-logon script (Go's setupScript), written with CRLF line ends.
-const SETUP_SCRIPT_TEXT: &str = r#"$ErrorActionPreference = 'Continue'
+const SETUP_SCRIPT_TEXT: &str = r#"# the automatic sign-in was for this script alone: off for good, and its password out of the registry, before anything that
+# takes long or may be cut off (LIM-53)
+$logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Set-ItemProperty -Path $logon -Name AutoAdminLogon -Value '0'
+Remove-ItemProperty -Path $logon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+
+$ErrorActionPreference = 'Continue'
 Start-Transcript -Path C:\limbo-setup.log
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -388,3 +405,29 @@ New-Item -ItemType File -Force -Path C:\limbo-setup.done | Out-Null
 Stop-Transcript
 shutdown /s /t 15 /c "Limbo: setup finished"
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(product_key: &str) -> String {
+        let doc = format!(
+            r#"{{"name":"win","os":"windows","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey"}}}}"#,
+            "0".repeat(64)
+        );
+        let pair = (b"-----BEGIN OPENSSH PRIVATE KEY-----".to_vec(), b"ssh-ed25519 AAAA".to_vec());
+        let o = WindowsOptions { password: "not-a-real-one".into(), product_key: product_key.into(), host_key: Some(pair) };
+        let files = build_windows(&manifest::parse(doc.as_bytes()).unwrap(), &o).unwrap();
+        String::from_utf8(files.into_iter().next().unwrap().1).unwrap()
+    }
+
+    /// LIM-53: without a license the key is there and empty, so Setup does not stop to ask for one; with one it is that key.
+    #[test]
+    fn setup_is_never_left_to_ask_for_a_key() {
+        for (key, shows) in [("", "OnError"), ("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "Never")] {
+            let a: String = answer(key).split_whitespace().collect();
+            assert!(a.contains(&format!("<ProductKey><Key>{key}</Key><WillShowUI>{shows}</WillShowUI></ProductKey>")), "{a}");
+            assert_eq!(a.contains("<Key>/IMAGE/INDEX</Key><Value>1</Value>"), key.is_empty());
+        }
+    }
+}
