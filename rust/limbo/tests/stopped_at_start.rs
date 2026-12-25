@@ -3,6 +3,8 @@
 //! not one that is held, not one Limbo's records do not know, and none at all when libvirt cannot be asked. Libvirt is a
 //! stand-in that keeps each domain's state and answers `virsh list` by its flags; nothing real is run.
 
+#[allow(dead_code)]
+mod common;
 use limbo::engine::{CmdErr, Ctx, Engine, Runner};
 use limbo::events::Recorder;
 use limbo::instances::{Caller, Service};
@@ -253,7 +255,7 @@ fn a_guest_being_started_keeps_its_network() {
 
     // the engine's start does hold it until libvirt has started the guest, and no longer
     let img = format!("{}/base.qcow2", h.dir);
-    std::fs::write(&img, "a base image").unwrap();
+    std::fs::write(&img, common::image()).unwrap();
     let mut m = guest("late", false);
     m.image.sha256 = limbo::image::hash_open(&std::fs::File::open(&img).unwrap()).unwrap();
     m.image.path = img;
@@ -272,7 +274,7 @@ fn a_start_during_the_pass_keeps_its_subnet() {
     let mut eng = Engine::new(h.libvirt.clone(), h.events.clone(), &format!("{}/state", h.dir));
     eng.subnets = Some(subnets(&h));
     let img = format!("{}/base.qcow2", h.dir);
-    std::fs::write(&img, "a base image").unwrap();
+    std::fs::write(&img, common::image()).unwrap();
     let mut m = guest("late", false);
     m.image.sha256 = limbo::image::hash_open(&std::fs::File::open(&img).unwrap()).unwrap();
     m.image.path = img;

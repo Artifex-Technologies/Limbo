@@ -96,15 +96,15 @@ impl Response {
     pub fn time(&self, short: Duration) -> Duration {
         match self.body {
             Body::Bytes(_) => short,
-            Body::File(_, n) => short + Duration::from_secs(n / SLOWEST),
+            Body::File(_, n, _) => short + Duration::from_secs(n / SLOWEST),
         }
     }
 }
 
 pub enum Body {
     Bytes(Vec<u8>),
-    /// a file streamed after the headers (exchange take), with its length
-    File(std::fs::File, u64),
+    /// a file streamed after the headers (exchange take), with its length and what is let go of once it is sent
+    File(std::fs::File, u64, Box<dyn std::any::Any + Send>),
 }
 
 impl Response {
@@ -276,7 +276,7 @@ pub fn write_response<W: Write>(mut w: W, req_method: &str, resp: Response) -> i
     }
     let len = match &resp.body {
         Body::Bytes(b) => b.len() as u64,
-        Body::File(_, n) => *n,
+        Body::File(_, n, _) => *n,
     };
     if resp.header("Content-Length").is_none() {
         head.push_str(&format!("Content-Length: {len}\r\n"));
@@ -288,7 +288,7 @@ pub fn write_response<W: Write>(mut w: W, req_method: &str, resp: Response) -> i
     }
     match resp.body {
         Body::Bytes(b) => w.write_all(&b)?,
-        Body::File(mut f, n) => {
+        Body::File(mut f, n, _until_sent) => {
             io::copy(&mut (&mut f).take(n), &mut w)?;
         }
     }
@@ -429,8 +429,10 @@ mod tests {
     #[test]
     fn a_file_has_the_time_of_a_slow_disk() {
         let short = Duration::from_secs(60);
-        let of =
-            |n: u64| Response { status: 200, headers: vec![], body: Body::File(std::fs::File::open("/dev/null").unwrap(), n) }.time(short);
+        let of = |n: u64| {
+            Response { status: 200, headers: vec![], body: Body::File(std::fs::File::open("/dev/null").unwrap(), n, Box::new(())) }
+                .time(short)
+        };
         assert_eq!([of(0), of(SLOWEST - 1), of(100 * SLOWEST)].map(|d| d.as_secs()), [60, 60, 160]);
         assert_eq!(Response::json(200, String::new()).time(short), short);
         // a time that is over is told as one

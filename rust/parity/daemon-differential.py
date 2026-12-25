@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import socket
@@ -54,6 +55,8 @@ case "$me" in
   virsh)
     shift 2
     mkdir -p "$R/virsh/defined" "$R/virsh/running"
+    # a start with files that are given as open ones (LIM-61, only the Rust limbo): two commands of virsh in one argument
+    case "$1" in dom-fd-associate*) set -- start "${1##*; start }" ;; esac
     case "$1" in
       define) n=$(sed -n 's:.*<name>\(.*\)</name>.*:\1:p' "$2" | head -1); touch "$R/virsh/defined/$n" ;;
       start) [ -e "$R/virsh/defined/$2" ] || { echo "error: failed to get domain '$2'" >&2; exit 1; }; touch "$R/virsh/running/$2"
@@ -74,11 +77,12 @@ case "$me" in
     esac ;;
   qemu-img)
     if [ "$1" = "create" ]; then
-      out="${@: -1}"; base="$5"
+      # (the Rust limbo's has -u, and the size at the end: LIM-61)
+      if [ "$2" = "-u" ]; then out="${@: -2:1}"; base="$6"; else out="${@: -1}"; base="$5"; fi
       python3 -I -c 'import struct,sys; b=sys.argv[2].encode(); h=b"QFI\xfb"+struct.pack(">I",3)+struct.pack(">Q",104)+struct.pack(">I",len(b))+b"\0"*4+struct.pack(">Q",10<<30)+b"\0"*(104-32)+b; open(sys.argv[1],"wb").write(h)' "$out" "$base"
     fi ;;
   xorriso)
-    while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { : > "$2"; }; shift; done ;;
+    while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { head -c 32769 /dev/zero; printf CD001; } > "$2"; shift; done ;;
   ssh)
     cmd="${@: -1}"
     [ "$cmd" = "true" ] && exit 0
@@ -549,6 +553,8 @@ def inner(args):
            "--settings", os.path.join(root, "etc-limbo", "settings.json"), "--licenses-dir", os.path.join(root, "licenses"),
            "--limbo-root", os.path.join(root, "limbo"), "--exchange-root", os.path.join(root, "limbo", "exchange")]
     err = open(os.path.join(root, "daemon.err"), "wb")
+    # what systemd gives a service; Go's runtime raises it as far as it may go, and so does the Rust limbo (LIM-61)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (1024, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
     t0 = time.time()
     p = subprocess.Popen(cmd, env=env, cwd=root, stdout=err, stderr=err)
     socks = {n: os.path.join(root, "run", n + ".sock") for n in ("admin", "control", "agent", "user")}
@@ -562,6 +568,7 @@ def inner(args):
     time.sleep(args.settle)
     fig = {"start_seconds": round(started, 3), "after_start": proc_figures(p.pid)}
     modes = {n: oct(stat.S_IMODE(os.stat(s).st_mode)) for n, s in socks.items()}
+    open_files = "raised" if resource.prlimit(p.pid, resource.RLIMIT_NOFILE)[0] > 1024 else "1024"
     img = os.path.join(images, "base.qcow2")
     sha = hashlib.sha256(open(img, "rb").read()).hexdigest()
     results, qids, lics, runs = [], [], [], []
@@ -652,7 +659,7 @@ def inner(args):
                 rel = os.path.relpath(full, root)
                 data = open(full, "rb").read()
                 files[rel] = {"mode": oct(stat.S_IMODE(os.stat(full).st_mode)), "data": data.decode("utf-8", "replace")}
-    report = {"results": results, "socket_modes": modes, "exit": code, "sockets_left": left, "figures": fig,
+    report = {"results": results, "socket_modes": modes, "open_files": open_files, "exit": code, "sockets_left": left, "figures": fig,
               "stderr": open(os.path.join(root, "daemon.err"), errors="replace").read(),
               "tools": open(os.path.join(root, "tools.log"), errors="replace").read() if os.path.exists(os.path.join(root, "tools.log")) else "",
               "events": open(os.path.join(root, "state", "events.jsonl"), errors="replace").read(),
@@ -809,6 +816,13 @@ def normalise(rep, root, images, rust):
         # whether an instance has a screen (LIM-45, docs/RUST_PORT.md "Changed since the Go build left"): only the Rust
         # limbo's view has it, right after disposable; rust/limbo/src/instances.rs's tests check its content
         s = re.sub(r'("disposable": ?(?:true|false)), ?"display": ?(?:true|false)', r"\1", s)
+        if rust:
+            # qemu-img opens a guest's own disk and nothing else, and libvirt gets as open files what lies where others than root
+            # can change it, as / is in this namespace (LIM-61, the same list)
+            s = re.sub(r"(?m)^qemu-img create -u (.*) 10737418240$", r"qemu-img create \1", s)
+            s = re.sub(r'(?m)^qemu-img resize json:\{"driver":"qcow2","file":\{"driver":"file","filename":"([^"]*)"\},"backing":null\} ',
+                       r"qemu-img resize -f qcow2 \1 ", s)
+            s = re.sub(r"(?m)^(virsh -c qemu:///system )(?:dom-fd-associate limbo-\S+ --name [a-z]+ --pass-fds \d+; )+start ", r"\1start ", s)
         return s
 
     def walk(x):
@@ -818,7 +832,7 @@ def normalise(rep, root, images, rust):
             return [walk(v) for v in x]
         return n(x)
 
-    out = walk({k: rep[k] for k in ("results", "socket_modes", "exit", "sockets_left", "stderr", "tools", "events", "files",
+    out = walk({k: rep[k] for k in ("results", "socket_modes", "open_files", "exit", "sockets_left", "stderr", "tools", "events", "files",
                                     "passthrough") if k in rep})
     # the events log as one line per event, its keys parsed (Go and Rust both write sorted detail keys)
     out["events"] = [l for l in out["events"].split("\n") if l]

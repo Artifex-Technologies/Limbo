@@ -294,7 +294,7 @@ fn runs_match_go() {
         let dir = tempdir();
         let state = format!("{dir}/state");
         let sub = |x: &str| x.replace("$T", &dir);
-        write_file(&format!("{dir}/base.img"), b"abc", 0o600);
+        write_file(&format!("{dir}/base.img"), &common::image(), 0o600);
         for (n, b) in smap(&sc["images"]) {
             write_file(&format!("{dir}/{n}"), b.as_bytes(), 0o600);
         }
@@ -303,7 +303,7 @@ fn runs_match_go() {
             mkdir(&prof_dir, 0o755);
         }
         for (n, b) in smap(&sc["profiles"]) {
-            write_file(&format!("{prof_dir}/{n}"), sub(&b).as_bytes(), 0o644);
+            write_file(&format!("{prof_dir}/{n}"), common::on_our_image(&sub(&b)).as_bytes(), 0o644);
         }
 
         let runner = Arc::new(PRunner::default());
@@ -427,11 +427,12 @@ fn runs_match_go() {
                     String::new()
                 }
                 "write" => {
-                    write_file(&format!("{dir}/{}", s(&st["path"])), sub(&s(&st["body"])).as_bytes(), 0o600);
+                    let body = sub(&s(&st["body"])).into_bytes();
+                    write_file(&format!("{dir}/{}", s(&st["path"])), &if body == b"abc" { common::image() } else { body }, 0o600);
                     String::new()
                 }
                 "put" => {
-                    write_file(&format!("{prof_dir}/{}", s(&st["path"])), sub(&s(&st["body"])).as_bytes(), 0o644);
+                    write_file(&format!("{prof_dir}/{}", s(&st["path"])), common::on_our_image(&sub(&s(&st["body"]))).as_bytes(), 0o644);
                     String::new()
                 }
                 "rm" => {
@@ -461,7 +462,7 @@ fn runs_match_go() {
             reps.push((id.clone(), n));
         }
         let norm = |x: &str| {
-            let mut x = x.replace(&dir, "$T");
+            let mut x = common::as_go_had_it(&x.replace(&dir, "$T"));
             for (a, b) in &reps {
                 x = x.replace(a.as_str(), b);
             }

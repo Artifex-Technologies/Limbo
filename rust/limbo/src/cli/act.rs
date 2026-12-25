@@ -15,6 +15,7 @@ use crate::manifest::Manifest;
 use crate::quarantine::{OnDisk, Store};
 use crate::virt::{self, Subnets};
 use crate::{detail, disk, gojson, launch, license, machine, sys};
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 /// deps.Preflight: every runtime command on PATH, or what is missing and the one command that fixes it.
@@ -268,17 +269,25 @@ fn strs(v: &[&str]) -> Vec<String> {
 }
 
 /// The guest's own disk in STATE for `qemu-img`, which opens the files that a disk names as root (LIM-61). QEMU's account has written
-/// this one, so it is one that names the manifest's image and nothing else; and whoever may write to the image's folder can have put
-/// another there since the guest was started, so it is the image that the manifest means.
-fn own_disk(m: &Manifest, state: &str) -> Result<String, Fail> {
+/// this one, so it is one that names the manifest's image and nothing else; and whoever may write to the image's folder can put another
+/// there at any time, so it is given the file that was proven, which stays open as long as the second result is there.
+fn own_disk(m: &Manifest, state: &str) -> Result<(String, std::fs::File), Fail> {
     let disk = sys::join(&[state, &virt::disk_name(m)]);
     if std::fs::metadata(&disk).is_err() {
         return Err(Fail::Msg(format!("export: {} has no disk in {state} (a disposable guest's disk is gone after down)", m.name)));
     }
     engine::kept_overlay_on(&disk, &m.image.path).map_err(Fail::Msg)?;
     let proofs = Proofs::new(&sys::join(&[state, image::PROOFS_FILE]), 0);
-    proofs.check(&m.image.path, &m.image.sha256).1.map_err(|e| Fail::Msg(format!("export: {e}")))?;
-    Ok(disk::source(&disk, Some(&m.image.path)))
+    let path = &m.image.path;
+    let image = proofs.check_open(path, &m.image.sha256).1.map_err(|e| Fail::Msg(format!("export: {e}")))?;
+    let below = disk::backing_of(&image).map_err(|e| Fail::Msg(format!("export: the image {path}: {e}")))?;
+    if !below.is_empty() {
+        let theirs = sys::way("", path).map_err(|e| sys::go_path_error("open", path, &e))?.open;
+        engine::below_fits("", m, theirs, below).map_err(|e| Fail::Msg(format!("export: {e}")))?;
+        return Ok((disk::source(&[&disk, path], false), image));
+    }
+    sys::keep_open(image.as_raw_fd()).map_err(|e| sys::go_err(&e))?;
+    Ok((disk::source(&[&disk, &format!("/dev/fd/{}", image.as_raw_fd())], true), image))
 }
 
 /// export: a stopped guest's disk as one standalone image at `out`, with its SHA-256 for a manifest.
@@ -297,7 +306,7 @@ pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), F
             gotext::lossy(commands::trim_space(&st))
         )));
     }
-    let disk = own_disk(m, state)?;
+    let (disk, _open) = own_disk(m, state)?;
     let (b, r) = goexec::combined_output("qemu-img", &strs(&["convert", "-O", "qcow2", &disk, out]));
     if let Err(e) = r {
         return Err(Fail::Msg(format!("qemu-img convert: {e}: {}", gotext::lossy(&b))));
@@ -347,7 +356,7 @@ mod tests {
         let why = |m: &Manifest| match own_disk(m, &state) {
             Err(Fail::Msg(why)) => why,
             Err(_) => "another error".into(),
-            Ok(disk) => disk,
+            Ok((disk, _)) => disk,
         };
         assert!(why(&m).contains("lab has no disk in"));
         let disk = format!("{state}/{}", virt::disk_name(&m));

@@ -1,6 +1,8 @@
 //! LIM-42: the agent socket ends a run that was started over it, and no other. Against stand-ins (no virsh, qemu-img, nft,
 //! xorriso or ssh runs): the guest's command goes on until it is broken off, or until the test lets it end.
 
+#[allow(dead_code)]
+mod common;
 use limbo::api::{Actions, Peer, Principal, Server};
 use limbo::engine::{Ctx, Engine, FakeRunner};
 use limbo::events::{Recorder, RUN_END};
@@ -95,7 +97,7 @@ fn host() -> Host {
         std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
     }
     let img = format!("{d}/base.qcow2");
-    std::fs::write(&img, b"a base image for LIM-42\n").unwrap();
+    std::fs::write(&img, common::image()).unwrap();
     std::fs::write(format!("{d}/inbox/found.bin"), b"a sample").unwrap();
     let sha = limbo::image::hash_open(&std::fs::File::open(&img).unwrap()).unwrap();
     let profile = format!(

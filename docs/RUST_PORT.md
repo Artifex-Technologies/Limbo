@@ -459,16 +459,33 @@ an answer) needs no entry when no fixture or case reaches it.
   `parity_engine.rs`, `parity_runs.rs` and both differentials; every other command is compared as before. Where a case makes every
   command of virsh fail (`down all fail` in cli-differential.py), the stand-in still answers who runs, since Go goes on there
   without an answer and the Rust limbo does not. The tests are in `tests/windows_machine.rs`.
-- 2026-12-24, no request holds a connection for ever (LIM-61, docs/ARCHITECTURE.md section 6, "The files that a manifest
-  names", "When libvirt does not answer", "What a start finds from a cut" and "Each socket for itself"). Go opened whatever a
-  manifest named, waited for `virsh` and for ClamAV without an end, took no answer from libvirt for "there is no such guest", and
-  had one lock for everything that changes an instance. The commands are Go's but for these: before a start the Rust limbo asks
-  which networks there are (`virsh net-list --all --name`), a line that the comparisons leave out as they do LIM-62's; and
-  `qemu-img snapshot` and `qemu-img convert` get the disk as `json:{...}`, the first with nothing below it and the second with the
-  manifest's image (the comparison takes that form for the disk's path). A domain whose image is a qcow2 file with nothing below it
-  says so with an empty `<backingStore/>`; the images of the comparisons are none, so their domains are Go's. `limbo export`
-  looks at the disk and the image before `qemu-img` does, so the export cases have a disk with a real header. A `console_log`
-  in a folder that others than root can change, and a CD behind a link in one, are refused, where Go started.
+- 2026-12-24, no request holds a connection for ever, and no account uses up or misleads the daemon (LIM-61,
+  docs/ARCHITECTURE.md section 6, from "The files that a manifest names" to "What a request can use up"). Go opened whatever
+  a manifest named, waited for `virsh` and for ClamAV without an end, took no answer from libvirt for "there is no such
+  guest", and had one lock for everything that changes an instance. What differs from Go's commands, files and answers:
+  - before a start the Rust limbo asks which networks there are (`virsh net-list --all --name`), a line that the comparisons
+    leave out as they do LIM-62's;
+  - `qemu-img` opens a guest's own disk and nothing else: `create` has `-u` and the image's size at the end, `resize` and
+    `snapshot` get the disk as `json:{...}` with nothing below it, and `convert` (`limbo export`) as `json:{...}` on the
+    image as an open file (`/dev/fd/N`). The comparisons read these forms as Go's, and their images are qcow2 headers now,
+    since another image is refused before anything is made;
+  - a domain whose image has nothing below it says so with an empty `<backingStore/>`, and an image or a CD that lies where
+    others than root can change something is given to QEMU as an open file: `virsh "dom-fd-associate ...; start ..."` in the
+    place of `virsh start`, a `fdgroup` and `relabel="no"` in the domain. `/` is not root's in the comparisons'
+    namespaces, so all their images are given like that, and they read it as Go's;
+  - a CD, an image or a read-only `exchange_dir` behind a link in a folder that others than root can change, a `console_log`
+    in such a folder, and an image on another image there are refused, where Go started;
+  - the command line's `up`, `export` and the like are compared with processes of their own (`unshare -p`), because the Rust
+    limbo looks from process 1's root;
+  - `isolate` takes the link down although the firewall or the event log failed, and names every failure; Go stopped at the
+    first. A hold is applied although its record could not be written, and the answer says so; Go answered with the error
+    alone and applied nothing (`parity_engine.rs` has the exception by name, `no_room.rs` the full file system);
+  - a guest that libvirt saved with its memory goes on at its next start, and a stop gives its memory up (`undefine` once more,
+    with `--managed-save`). Go failed at both and removed the guest's network. Libvirt is asked for saved guests
+    (`virsh list --name --inactive --with-managed-save`) only where a guest or its network is there already;
+  - the found checksum of a wrong image is told to root only (`admin.sock`, the command line, the event log);
+  - a second `take` of one guest, and a fifth of one account, is told `busy`; Go scanned them all at once;
+  - JSON is read 64 brackets deep, in Go 10,000: its words for that ("exceeded max depth") are the same.
 
 ## The switch: why not a week of shadow mode
 

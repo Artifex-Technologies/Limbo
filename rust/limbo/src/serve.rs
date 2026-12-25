@@ -362,6 +362,11 @@ fn refuse(s: UnixStream) {
     let _ = http::write_response(&until, "", http::Response::json(status, body));
 }
 
+/// The thread of one connection. Its stack is small: whatever a request makes Limbo do goes no deeper than the request lets it.
+fn conn_thread(f: impl FnOnce() + Send + 'static) -> io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("conn".into()).stack_size(256 << 10).spawn(f)
+}
+
 fn answer(srv: Arc<Server>, p: Principal, peer: Peer, s: UnixStream, times: http::Times) {
     let until = http::Until::new(&s, times.head);
     // a run's bundle may make its request larger than any other, on the agent socket only (LIM-29)
@@ -417,6 +422,7 @@ fn block_signals() -> Result<OwnedFd, String> {
 pub fn run(args: &[String]) -> Result<(), String> {
     let f = parse_flags(args)?;
     sys::one_arena();
+    sys::many_files();
     if !rustix::process::geteuid().is_root() {
         return Err("serve: must run as root (it manages libvirt and nftables)".into());
     }
@@ -467,6 +473,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         held: sys::join(&[&f.state_dir, "exchange-held"]),
         scanner: Some(Box::new(exchange::ClamAV::default())),
         events: Some(log.clone()),
+        turns: exchange::Turns::default(),
     };
     let mut inst = instances::Service::new(&f.instances_dir, &f.state_dir, &f.limbo_root, &f.exchange_root, eng.clone());
     inst.holds = Some(store.clone());
@@ -614,7 +621,7 @@ fn serve_loop(
                 let srv = srv.clone();
                 let who = *who;
                 // (a thread that cannot be made drops its slot too)
-                let _ = std::thread::Builder::new().name("conn".into()).stack_size(256 << 10).spawn(move || {
+                let _ = conn_thread(move || {
                     let _slot = slot;
                     match busy {
                         true => refuse(s),
@@ -755,6 +762,7 @@ mod tests {
                 held: format!("{d}/held"),
                 scanner: Some(Box::new(Clean)),
                 events: None,
+                turns: exchange::Turns::default(),
             })),
             kvm: || false,
         });
@@ -762,12 +770,21 @@ mod tests {
         let begin = |who: Principal| {
             let ((a, b), srv) = (UnixStream::pair().unwrap(), srv.clone());
             b.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-            (std::thread::spawn(move || answer(srv, who, Peer::default(), a, times)), b)
+            (conn_thread(move || answer(srv, who, Peer::default(), a, times)).unwrap(), b)
         };
         let rest = |mut b: UnixStream| {
             let mut answer = String::new();
             b.read_to_string(&mut answer).map(|_| answer).unwrap_or_default()
         };
+        // a body of brackets in brackets is refused as any other that is no request, and does not end the daemon: it is no deeper than
+        // the stack is large, also where it is read and dropped again
+        for (n, why) in [(30_000, "exceeded max depth"), (crate::gojson::MAX_DEPTH, "cannot unmarshal array")] {
+            let ((one, mut b), body) = (begin(Principal::Control), "[".repeat(n) + &"]".repeat(n));
+            write!(b, "POST /v1/quarantine HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let a = rest(b);
+            assert!(a.starts_with("HTTP/1.1 400") && a.contains(why), "{a}");
+            one.join().unwrap();
+        }
         // nothing comes: it ends by itself
         let ((one, b), t) = (begin(Principal::Control), Instant::now());
         assert_eq!(rest(b), "");
@@ -791,6 +808,41 @@ mod tests {
         assert!(rest(b).len() > 4 << 20);
         one.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// LIM-61: a guest makes folders in folders in its outbox, as deep as a path can be: whoever asks for the status has them counted, on
+    /// the small stack of a connection.
+    #[test]
+    fn the_status_counts_an_outbox_of_folders_in_folders() {
+        let dir = std::env::temp_dir().join(format!("limbo-deep-{}", sys::rand_hex(3)));
+        let d = dir.to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{d}/images")).unwrap();
+        let down = format!("{d}/e/lab/{}", "a/".repeat(1900));
+        std::fs::create_dir_all(&down).unwrap();
+        std::fs::write(format!("{down}b"), vec![1; 100_000]).unwrap();
+        let events = Arc::new(Recorder::default());
+        let eng = Arc::new(Engine::new(Arc::new(Hangs::default()), events.clone(), &format!("{d}/state")));
+        let srv = Arc::new(Server {
+            store: Arc::new(Store::open(&format!("{d}/q")).unwrap()),
+            actions: Arc::new(api::EngineActions(eng.clone())),
+            events,
+            runs: None,
+            instances: Some(Arc::new(instances::Service::new(&format!("{d}/i"), &format!("{d}/state"), &d, &format!("{d}/e"), eng))),
+            licenses: None,
+            settings: None,
+            exchange: None,
+            kvm: || false,
+        });
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let one = conn_thread(move || answer(srv, Principal::User, Peer::default(), a, http::Times::USUAL)).unwrap();
+        b.write_all(b"GET /v1/status HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut a = String::new();
+        b.read_to_string(&mut a).unwrap();
+        one.join().unwrap();
+        let counted = a.split_once("\"exchange_bytes\":").and_then(|(_, n)| n.split([',', '}']).next()?.parse::<u64>().ok());
+        assert!(counted.is_some_and(|n| n >= 100_000), "{a}");
+        // (std would hold a file open for each)
+        assert!(std::process::Command::new("rm").args(["-rf", &d]).status().unwrap().success());
     }
 
     /// Libvirt, whose `start` waits for ever, as one does whose QEMU opens a pipe.
@@ -883,7 +935,7 @@ mod tests {
             std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
         }
         let image = format!("{d}/base.qcow2");
-        std::fs::write(&image, b"a base image for LIM-61\n").unwrap();
+        std::fs::write(&image, [&b"QFI\xfb"[..], &[0; 60]].concat()).unwrap();
         let sha = image::hash_open(&std::fs::File::open(&image).unwrap()).unwrap();
         let (libvirt, events) = (Arc::new(Stuck::default()), Arc::new(Recorder::default()));
         let mut eng = Engine::new(libvirt.clone(), events.clone(), &format!("{d}/state"));

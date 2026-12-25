@@ -68,6 +68,14 @@ Levels, in increasing strength (a level can only go up while OPEN):
   (`virsh domif-setlink`). Independent of the firewall, so it holds even if nft
   is tampered with. The host can no longer reach the guest either.
 
+Both are applied although something could not be written (since 2026-12-24, LIM-61). When the record of the hold has no room
+on the disk, which a guest can fill, the guest is held and the answer is an error (500 `internal`): "the hold could not be
+recorded (no space left on device), so it ends when Limbo is started again, unless there is room for it before: make room;
+guest NAME is held now". Limbo writes the record as soon as there is room (it looks every 5 seconds), and nobody has to ask
+again. It does not start such a guest while it runs; until the record is written, `limbo up` as root does not know of the
+hold. Isolate closes the firewall and takes the link down, the one although
+the other or the event log failed. `"applied": false` with an `error` names each step that failed.
+
 Heimdall's automatic response is **restrict** (cheap, reversible, keeps the
 guest inspectable). Going to isolate is allowed on the control socket but is
 policy, not default.

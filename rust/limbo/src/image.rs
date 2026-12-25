@@ -26,7 +26,11 @@ const DROP_CHUNK: u64 = 8 << 20;
 /// A failed check: a mismatch (the file is not what the manifest says) or the file's own error.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CheckErr {
-    Mismatch(String),
+    Mismatch {
+        path: String,
+        want: String,
+        got: String,
+    },
     /// The file is missing or unreadable; `not_exist` says which (runs classify a missing image apart).
     Io {
         text: String,
@@ -37,14 +41,16 @@ pub enum CheckErr {
 impl std::fmt::Display for CheckErr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CheckErr::Mismatch(s) => f.write_str(s),
+            CheckErr::Mismatch { path, want, got } => {
+                write!(f, "image: checksum mismatch: {path}: manifest says {want}, file is {got}")
+            }
             CheckErr::Io { text, .. } => f.write_str(text),
         }
     }
 }
 
 fn mismatch(path: &str, want: &str, got: &str) -> CheckErr {
-    CheckErr::Mismatch(format!("image: checksum mismatch: {path}: manifest says {want}, file is {got}"))
+    CheckErr::Mismatch { path: path.into(), want: want.into(), got: got.into() }
 }
 
 fn io_err(op: &str, path: &str, e: &std::io::Error) -> CheckErr {
@@ -206,20 +212,42 @@ impl Proofs {
 
     /// Proves that `path` has SHA-256 `want`: from its record when every rule holds, by a full hash otherwise.
     pub fn check(&self, path: &str, want: &str) -> (&'static str, Result<(), CheckErr>) {
+        let (how, r) = self.check_open(path, want);
+        (how, r.map(|_| ()))
+    }
+
+    /// [`Proofs::check`], and the file that was proven, still open: whoever may write to its folder can put another one in its place at
+    /// any time (LIM-61).
+    pub fn check_open(&self, path: &str, want: &str) -> (&'static str, Result<std::fs::File, CheckErr>) {
+        self.check_found(path, sys::open_plain(path, true), want)
+    }
+
+    /// [`Proofs::check_open`] of what the caller has found and opened at `path`.
+    pub fn check_found(
+        &self,
+        path: &str,
+        f: std::io::Result<std::fs::File>,
+        want: &str,
+    ) -> (&'static str, Result<std::fs::File, CheckErr>) {
         let path = sys::clean(path);
+        let f = match f {
+            Ok(f) => f,
+            Err(e) => return (BY_HASH, Err(not_opened(&path, &e))),
+        };
         if !self.path.is_empty() {
             let recs = self.load().0;
             if let Some(rec) = recs.get(&path) {
                 if !rec.refused() && rec.sha256 == want {
-                    if let Ok(s) = self.eligible(&path) {
-                        if s == rec.sig {
-                            return (BY_RECORD, Ok(()));
+                    if let (Ok(s), Ok(m)) = (self.eligible(&path), f.metadata()) {
+                        if s == rec.sig && s == Sig::of(&sys::Stat::of(&m)) {
+                            return (BY_RECORD, Ok(f));
                         }
                     }
                 }
             }
         }
-        self.hash(&path, want)
+        let r = self.hash(&path, &f, want);
+        (BY_HASH, r.map(|()| f))
     }
 
     /// Check for listing profiles, never for a start: also takes what this process hashed itself, unchanged since.
@@ -228,7 +256,7 @@ impl Proofs {
         let recs = self.load().0;
         let rec = recs.get(&path);
         if rec.is_some_and(|r| r.refused()) {
-            return self.hash(&path, want);
+            return self.check_by_hash(&path, want);
         }
         if let Some(rec) = rec.filter(|r| r.sha256 == want) {
             if let Ok(s) = self.eligible(&path) {
@@ -247,19 +275,20 @@ impl Proofs {
                 }
             }
         }
-        self.hash(&path, want)
+        self.check_by_hash(&path, want)
     }
 
-    fn hash(&self, path: &str, want: &str) -> (&'static str, Result<(), CheckErr>) {
-        let (sum, before, stable) = match hash_path(path) {
-            Ok(x) => x,
-            Err(e) => return (BY_HASH, Err(e)),
-        };
+    fn check_by_hash(&self, path: &str, want: &str) -> (&'static str, Result<(), CheckErr>) {
+        (BY_HASH, open_image(path).and_then(|f| self.hash(path, &f, want)))
+    }
+
+    fn hash(&self, path: &str, f: &std::fs::File, want: &str) -> Result<(), CheckErr> {
+        let (sum, before, stable) = hash_file(path, f)?;
         if sum != want {
-            return (BY_HASH, Err(mismatch(path, want, &sum)));
+            return Err(mismatch(path, want, &sum));
         }
         if !stable {
-            return (BY_HASH, Ok(()));
+            return Ok(());
         }
         self.memory.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), (before, sum.clone()));
         if !self.path.is_empty() && rustix::process::geteuid().as_raw() == self.owner {
@@ -279,7 +308,7 @@ impl Proofs {
                 }
             }
         }
-        (BY_HASH, Ok(()))
+        Ok(())
     }
 
     fn owner_name(&self) -> String {
@@ -439,7 +468,7 @@ impl Proofs {
         for (path, rec) in recs {
             let start = std::time::Instant::now();
             let mut o = Outcome { path: path.clone(), recorded: rec.sha256.clone(), ..Default::default() };
-            let r = hash_path(&path);
+            let r = open_image(&path).and_then(|f| hash_file(&path, &f));
             o.took_ns = start.elapsed().as_nanos() as i64;
             match r {
                 Err(CheckErr::Io { not_exist: true, .. }) => {
@@ -551,17 +580,23 @@ impl Proofs {
 /// The largest file that is hashed as an image. A start waits for the hash, and a file with holes says any size and takes no space.
 const MAX_IMAGE: i64 = 1 << 40;
 
-/// Opens and hashes the file (following a link, as before; a plain file only, so that no pipe holds this up), with its signature
-/// when opened and whether it was the same after the hash.
-fn hash_path(path: &str) -> Result<(String, Sig, bool), CheckErr> {
+/// Opens an image to be hashed (following a link, as before; a plain file only, so that no pipe holds this up).
+fn open_image(path: &str) -> Result<std::fs::File, CheckErr> {
+    sys::open_plain(path, true).map_err(|e| not_opened(path, &e))
+}
+
+fn not_opened(path: &str, e: &std::io::Error) -> CheckErr {
     // (a folder can be opened and not read: said as before)
-    let what = |e: &std::io::Error| if e.raw_os_error() == Some(libc::EISDIR) { "read" } else { "open" };
-    let f = sys::open_plain(path, true).map_err(|e| io_err(what(&e), path, &e))?;
+    io_err(if e.raw_os_error() == Some(libc::EISDIR) { "read" } else { "open" }, path, e)
+}
+
+/// Hashes an open file, with its signature before and whether it was the same after.
+fn hash_file(path: &str, f: &std::fs::File) -> Result<(String, Sig, bool), CheckErr> {
     let before = Sig::of(&sys::Stat::of(&f.metadata().map_err(|e| io_err("stat", path, &e))?));
     if before.size > MAX_IMAGE {
         return Err(io_err("read", path, &std::io::Error::other("larger than any image (1 TiB)")));
     }
-    let sum = hash_open(&f).map_err(|e| io_err("read", path, &e))?;
+    let sum = hash_open(f).map_err(|e| io_err("read", path, &e))?;
     let after = Sig::of(&sys::Stat::of(&f.metadata().map_err(|e| io_err("stat", path, &e))?));
     Ok((sum, before, after == before))
 }
@@ -620,6 +655,23 @@ mod tests {
         let (_, r) = Proofs::new("", 0).check(p.to_str().unwrap(), of_nothing);
         assert!(r.unwrap_err().to_string().contains("larger than any image (1 TiB)"));
         assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// LIM-61: the record is of the file at the path. When another one was opened before somebody put that there, it is hashed.
+    #[test]
+    fn a_record_does_not_vouch_for_another_open_file() {
+        let d = std::env::temp_dir().join(format!("limbo-record-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |f: &str| d.join(f).to_str().unwrap().to_string();
+        let (path, other) = (at("image"), at("other"));
+        std::fs::write(&path, "the image").unwrap();
+        std::fs::write(&other, "another 1").unwrap();
+        let want = sys::hex(&Sha256::digest(b"the image"));
+        let p = Proofs::new(&at("records"), rustix::process::getuid().as_raw());
+        assert_eq!((p.check(&path, &want).0, p.check(&path, &want).0), (BY_HASH, BY_RECORD));
+        let (how, r) = p.check_found(&path, std::fs::File::open(&other), &want);
+        assert!(how == BY_HASH && matches!(r, Err(CheckErr::Mismatch { .. })));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

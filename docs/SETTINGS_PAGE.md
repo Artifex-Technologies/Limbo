@@ -155,7 +155,7 @@ Every failure is a JSON object, with an HTTP status:
 | `not_owner` | 403 | the instance belongs to another account | show "belongs to OWNER"; offer the password |
 | `held_by_heimdall` | 409 | Heimdall (or a person) holds the guest | link to Heimdall's page (Settings > Security) |
 | `running` | 409 | must be stopped first (start of a running guest, snapshots, free space, remove), or somebody is starting, stopping or changing it right now | offer Stop |
-| `busy` | 503 | 32 requests of this account are under way already (LIM-61); a connection that is closed without an answer means the same | show it; try again |
+| `busy` | 503 | 32 requests of this account are under way already, or a file of this guest is being taken out, or four of this account (LIM-61); a connection that is closed without an answer means the first | show it; try again |
 | `not_running` | 409 | stop of a stopped guest | refresh |
 | `not_an_instance` | 409 | a run or a hand-started guest: shown, not changed here | no buttons on that row |
 | `exists` | 409 | instance or license already there | |
@@ -164,7 +164,7 @@ Every failure is a JSON object, with an HTTP status:
 | `bad_request` | 400 | malformed body, unknown key, bad name | |
 | `bad_key` / `bad_name` | 400 | license key not five groups of five; name empty, too long, or containing a key | |
 | `not_found` | 404 | no such instance, license or outbox | refresh |
-| `start_failed` / `stop_failed` | 500 | libvirt or the firewall refused, or a Windows guest's machine does not fit (below); message says why | show it with the remedy |
+| `start_failed` / `stop_failed` | 500 | libvirt or the firewall refused, or a Windows guest's machine does not fit (below), or a file of the manifest is not what was registered or is where others can exchange it (LIM-61); message says why | show it with the remedy |
 | `scanner_unavailable` | 503 | ClamAV could not scan: the file stays in the outbox | show it |
 | `infected` | 409 | ClamAV knew the file: it was held, not handed out | show it; it is on Heimdall's page once Heimdall takes it |
 | `too_large` / `not_a_file` / `copy_failed` | 413/400/500 | outbox file problems | |
@@ -327,9 +327,11 @@ Nothing there reaches the person until it is taken:
 4. The page (or `limbo exchange take`) writes the bytes where the person chose, as the person, mode 0644, refusing to overwrite or to
    follow a link, and checks the hash.
 
-Taking a file follows the switch, needs ownership on `user.sock`, and is refused for a held guest unless root asks. A writable share
-must also be on a host mount with `nosuid,nodev` (the guest's root writes there as the host's root); on a system where
-`/var/lib/limbo` is not, "shared folder on" is refused at start with a message saying so.
+Taking a file follows the switch, needs ownership on `user.sock`, and is refused for a held guest unless root asks. A second
+request for a file of the same guest is told `busy` at once until the first file is scanned, and a fifth of one account until
+one of its four files is sent (LIM-61). A writable share must also be on a host mount with `nosuid,nodev` (the guest's root
+writes there as the host's root); on a system where `/var/lib/limbo` is not, "shared folder on" is refused at start with a
+message saying so.
 
 ### Events (docs/EVENTS.md)
 

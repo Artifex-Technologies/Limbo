@@ -13,6 +13,45 @@ pub fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
+/// The start of a qcow2 file for a disk of 10 GiB with nothing on it: a start reads the size of its image there (LIM-61).
+#[allow(dead_code)] // (not every test needs it)
+pub fn image() -> Vec<u8> {
+    let mut f = vec![0u8; 512];
+    f[..8].copy_from_slice(b"QFI\xfb\0\0\0\x03");
+    f[24..32].copy_from_slice(&(10u64 << 30).to_be_bytes());
+    f
+}
+
+/// The text for Go's fixtures, whose image was "abc": [`image`] has another checksum, and since LIM-61 `qemu-img` is not told to open it
+/// (`create -u` with the size) and opens a guest's own disk alone.
+#[allow(dead_code)] // (not every test needs it)
+pub fn as_go_had_it(text: &str) -> String {
+    let text = text.replace(&sum(&image()), &sum(b"abc")).replace(&*String::from_utf8_lossy(&image()), "abc");
+    // (libvirt is told that nothing lies below the image)
+    let text = text.replace("        <backingStore></backingStore>\n", "");
+    let lines = text.split('\n').map(|line| {
+        let line = line.replace("qemu-img create -u -f qcow2 -b", "qemu-img create -f qcow2 -b").replace(".qcow2 10737418240", ".qcow2");
+        let Some((before, disk)) =
+            line.split_once("qemu-img resize json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\",\"filename\":\"")
+        else {
+            return line;
+        };
+        format!("{before}qemu-img resize -f qcow2 {}", disk.replacen("\"},\"backing\":null}", "", 1))
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The other way round, for a manifest of the fixtures.
+#[allow(dead_code)] // (not every test needs it)
+pub fn on_our_image(manifest: &str) -> String {
+    manifest.replace(&sum(b"abc"), &sum(&image()))
+}
+
+#[allow(dead_code)] // (not every test needs it)
+fn sum(b: &[u8]) -> String {
+    limbo::sys::hex(&<sha2::Sha256 as sha2::Digest>::digest(b))
+}
+
 /// Compares and collects differences, so one run reports all of them.
 #[derive(Default)]
 pub struct Diffs {

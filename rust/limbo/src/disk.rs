@@ -1,7 +1,6 @@
 //! What a guest's disk files take and look like, without running anything (Go: internal/disk).
 
 use crate::gojson::Obj;
-use std::io::Read;
 use std::os::unix::fs::{FileExt, MetadataExt};
 
 /// The space a file takes on the host's disk (allocated blocks); 0 for a missing file or one that is not regular.
@@ -20,9 +19,13 @@ fn open_nofollow(path: &str) -> std::io::Result<std::fs::File> {
 
 /// The size the guest sees, from a qcow2 header. Never follows a link.
 pub fn virtual_size(path: &str) -> Result<i64, String> {
-    let mut f = open_nofollow(path).map_err(|e| crate::sys::go_path_error("open", path, &e))?;
+    size_of(&open_nofollow(path).map_err(|e| crate::sys::go_path_error("open", path, &e))?)
+}
+
+/// [`virtual_size`] of an open file.
+pub fn size_of(f: &std::fs::File) -> Result<i64, String> {
     let mut h = [0u8; 32];
-    if f.read_exact(&mut h).is_err() || &h[0..4] != b"QFI\xfb" {
+    if f.read_exact_at(&mut h, 0).is_err() || &h[0..4] != b"QFI\xfb" {
         return Err(ERR_NOT_QCOW2.into());
     }
     Ok(u64::from_be_bytes(h[24..32].try_into().unwrap_or_default()) as i64)
@@ -33,7 +36,8 @@ pub fn backing_file(path: &str) -> Result<String, String> {
     backing_of(&open_nofollow(path).map_err(|e| crate::sys::go_path_error("open", path, &e))?)
 }
 
-fn backing_of(f: &std::fs::File) -> Result<String, String> {
+/// [`backing_file`] of an open file.
+pub fn backing_of(f: &std::fs::File) -> Result<String, String> {
     let mut h = [0u8; 20];
     if f.read_exact_at(&mut h, 0).is_err() || &h[0..4] != b"QFI\xfb" {
         return Err(ERR_NOT_QCOW2.into());
@@ -53,11 +57,18 @@ fn backing_of(f: &std::fs::File) -> Result<String, String> {
     Ok(crate::gotext::lossy_owned(name))
 }
 
-/// A qcow2 file for `qemu-img`, with what lies below it given here (another one, or nothing) and not by its own header.
-pub fn source(path: &str, below: Option<&str>) -> String {
-    let of = |p: &str| Obj::new().str("driver", "qcow2").raw("file", &Obj::new().str("driver", "file").str("filename", p).end());
-    let below = below.map_or_else(|| "null".into(), |b| of(b).end());
-    format!("json:{}", of(path).raw("backing", &below).end())
+/// A qcow2 file for `qemu-img`, each of `files` on the next one: what lies below is given here and not by a header. `ends`: there is
+/// nothing below the last one either; else its own header says what.
+pub fn source(files: &[&str], ends: bool) -> String {
+    let mut below = ends.then(|| "null".to_string());
+    for p in files.iter().rev() {
+        let one = Obj::new().str("driver", "qcow2").raw("file", &Obj::new().str("driver", "file").str("filename", p).end());
+        below = Some(match below {
+            Some(b) => one.raw("backing", &b).end(),
+            None => one.end(),
+        });
+    }
+    format!("json:{}", below.unwrap_or_default())
 }
 
 /// Whether a qcow2 file's content lies in another file, which its header names (an external data file). Never follows a link.
@@ -130,7 +141,7 @@ pub enum Table {
 }
 
 /// The most files of a backing chain looked through.
-const MAX_BACKING: usize = 8;
+pub const MAX_BACKING: usize = 8;
 
 /// The partition table a guest sees on its `own` disk, or on the image where it has none yet; None when that cannot be told: a
 /// file that cannot be read, a kind of qcow2 this does not know (compressed there, encrypted, an extended table), other bytes.
@@ -209,37 +220,30 @@ fn first_sectors(own: Option<&str>, image: &str, checked: bool) -> Option<[u8; 1
 
 const MAX_WALK: usize = 100_000;
 
-/// The allocated space of every regular file under `dir`, links not followed; a missing folder is 0.
+/// The allocated space of every regular file under `dir`, links not followed; a missing folder is 0. A guest puts as many folders into
+/// each other in its outbox as it likes: none of them stays open here, takes room on the stack or has its whole path kept (LIM-61).
 pub fn usage(dir: &str) -> i64 {
-    let mut total = 0i64;
-    let mut n = 0usize;
-    // Go's WalkDir visits the root too (it counts toward the bound)
-    fn walk(p: &std::path::Path, total: &mut i64, n: &mut usize) -> bool {
-        let Ok(rd) = std::fs::read_dir(p) else { return true };
-        let mut ents: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-        ents.sort_by_key(|e| e.file_name());
-        for e in ents {
-            *n += 1;
-            if *n > MAX_WALK {
-                return false;
-            }
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_file() {
-                *total += allocated(&e.path().to_string_lossy());
-            } else if ft.is_dir() && !walk(&e.path(), total, n) {
-                return false;
-            }
-        }
-        true
+    use std::rc::Rc;
+    let Ok(top) = std::fs::symlink_metadata(dir) else { return 0 };
+    if !top.is_dir() {
+        return allocated(dir);
     }
-    let p = std::path::Path::new(dir);
-    match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
+    // (Go's WalkDir visits the root too: it counts toward the bound)
+    let (mut total, mut n) = (0, 1);
+    let mut folders = vec![(Rc::new(std::path::PathBuf::from(dir)), std::ffi::OsString::new())];
+    while let Some((above, name)) = folders.pop() {
+        let folder = Rc::new(if name.is_empty() { above.to_path_buf() } else { above.join(name) });
+        for e in std::fs::read_dir(&*folder).into_iter().flatten().flatten() {
             n += 1;
-            walk(p, &mut total, &mut n);
+            if n > MAX_WALK {
+                return total;
+            }
+            match e.file_type() {
+                Ok(ft) if ft.is_file() => total += e.metadata().map_or(0, |m| m.blocks() as i64 * 512),
+                Ok(ft) if ft.is_dir() => folders.push((folder.clone(), e.file_name())),
+                _ => {}
+            }
         }
-        Ok(m) if m.is_file() => total += allocated(dir),
-        _ => {}
     }
     total
 }

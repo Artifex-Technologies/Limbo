@@ -5,6 +5,8 @@
 //! checked the same way on any computer (a CI runner's / or /usr may be writable by others); the real lstat is checked
 //! on files of the test's own.
 
+#[allow(dead_code)]
+mod common;
 use limbo::api::{Actions, Peer, Principal, Server};
 use limbo::engine::{Ctx, Engine, FakeRunner};
 use limbo::events::Recorder;
@@ -98,7 +100,7 @@ fn host() -> Host {
         std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
     }
     let img = format!("{d}/images/base.qcow2");
-    std::fs::write(&img, b"a base image for LIM-28\n").unwrap();
+    std::fs::write(&img, common::image()).unwrap();
     let sha = limbo::image::hash_open(&std::fs::File::open(&img).unwrap()).unwrap();
     let profile = |name: &str, manifest_extra: &str, extra: &str| {
         let body = format!(

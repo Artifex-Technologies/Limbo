@@ -7,6 +7,7 @@ use crate::engine::{self, Ctx, Engine, EngineErr};
 use crate::events::Emitter;
 use crate::gojson::{self, Obj};
 use crate::gotime::Time;
+use crate::image::CheckErr;
 use crate::manifest::{self, Allow, Manifest, Network};
 use crate::quarantine::Holder;
 use crate::{detail, disk, go_struct, gotext, machine, sys, virt, Detail, Refusal};
@@ -753,7 +754,8 @@ impl Service {
         }
         self.audit(EVENT_REQUEST, name, c, d)?;
         let ctx = Ctx::background();
-        if self.guests.defined(&ctx, &m) {
+        // (one that libvirt saved goes on)
+        if self.guests.defined(&ctx, &m) && matches!(self.guests.saved(&ctx, &m), Ok(false)) {
             let prev = self.started_from(name).unwrap_or_else(|_| m.clone());
             let _ = self.guests.down(&ctx, &prev);
         }
@@ -763,6 +765,15 @@ impl Service {
                 // (someone started it by hand a moment ago)
                 EngineErr::Runs(_) => return runs(),
                 EngineErr::Machine(misfit) => (misfit.why.clone(), misfit.instance.as_str()),
+                // (what the file's own sum is tells of a file that this account may have no right to read)
+                EngineErr::Image(CheckErr::Mismatch { path, want, .. }) => {
+                    let why = if c.admin {
+                        err.to_string()
+                    } else {
+                        format!("its image {path} is not the file that it was registered with, whose SHA-256 is {want}")
+                    };
+                    (why, "compare with 'sha256sum' and that number: a wrong or broken download is to be downloaded again; if the file is the right one, an administrator registers the guest anew with the new number")
+                }
                 _ => (err.to_string(), "see 'limbo doctor' and the Limbo log"),
             };
             refuse(500, CODE_START_FAILED, remedy, format!("instance {} did not start: {why}", gotext::quote(name)))
@@ -1170,7 +1181,7 @@ impl Service {
     /// `qemu-img snapshot` for a snapshot of an instance's own disk. The disk is opened alone, without the image below it: none of
     /// this reads that, and it can lie where somebody puts a pipe in its place.
     fn snapshot_img(&self, how: &str, id: &str, path: &str) -> Result<(), Refusal> {
-        let a = ["snapshot", how, id, &disk::source(path, None)].map(String::from);
+        let a = ["snapshot", how, id, &disk::source(&[path], true)].map(String::from);
         self.guests.runner.run(&Ctx::background(), "", "qemu-img", &a).map_err(|e| Refusal::new(Some(500), "internal", "", e.text))
     }
 

@@ -32,7 +32,12 @@ pub fn write_file(path: impl AsRef<Path>, data: &[u8], perm: u32) -> io::Result<
 /// Opens a plain file to read and nothing else: what is there is looked at before it is opened, so a pipe cannot hold this up
 /// and a device is not touched. A link is followed only with `links`.
 pub fn open_plain(path: &str, links: bool) -> io::Result<File> {
-    let at = OpenOptions::new().read(true).custom_flags(libc::O_PATH | if links { 0 } else { libc::O_NOFOLLOW }).open(path)?;
+    open_found(&OpenOptions::new().read(true).custom_flags(libc::O_PATH | if links { 0 } else { libc::O_NOFOLLOW }).open(path)?.into())
+}
+
+/// As [`open_plain`], for what is there already found (an O_PATH descriptor): no name is looked up again.
+pub fn open_found(at: &OwnedFd) -> io::Result<File> {
+    let at = File::from(at.try_clone()?);
     let kind = at.metadata()?.file_type();
     if kind.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::EISDIR));
@@ -67,6 +72,11 @@ fn others_choose(folder: &rustix::fs::Stat, there: Option<u32>, roots: impl Fn(u
 /// their own files, and looks from `/` where the computer's root is not for them. The way ends at a link that others than root can
 /// change: root would walk where they want, through as many folders as they like, and tell them what is there.
 pub fn way(root: &str, path: &str) -> io::Result<Way> {
+    Ok(find(root, path)?.0)
+}
+
+/// [`way`], with what is at its end (an O_PATH descriptor), whatever is put in its place from now on.
+pub fn find(root: &str, path: &str) -> io::Result<(Way, Option<OwnedFd>)> {
     let me = rustix::process::geteuid().as_raw();
     let roots = |uid: u32| uid == 0 || uid == me;
     let from = |r: &str| rustix::fs::open(r, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty());
@@ -87,7 +97,9 @@ pub fn way(root: &str, path: &str) -> io::Result<Way> {
         let here = at.iter().fold(String::new(), |p, (name, _)| p + "/" + name);
         let dir = at.last().map_or(&top, |(_, fd)| fd);
         let folder = rustix::fs::fstat(dir)?;
-        let next = match rustix::fs::openat(dir, part.as_str(), OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+        // (first as a folder: only then does the kernel mount a drive that is mounted when somebody goes there, open(2) and autofs(5))
+        let as_a = |kind| rustix::fs::openat(dir, part.as_str(), kind | OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty());
+        let next = match as_a(OFlags::DIRECTORY).or_else(|e| if e == rustix::io::Errno::NOTDIR { as_a(OFlags::empty()) } else { Err(e) }) {
             Ok(fd) => Some((rustix::fs::fstat(&fd)?, fd)),
             Err(rustix::io::Errno::NOENT) => None,
             Err(e) => return Err(e.into()),
@@ -96,7 +108,7 @@ pub fn way(root: &str, path: &str) -> io::Result<Way> {
         if open && way.open.is_none() {
             way.open = Some(if here.is_empty() { "/".into() } else { here.clone() });
         }
-        let Some((st, fd)) = next else { return Ok(way) };
+        let Some((st, fd)) = next else { return Ok((way, None)) };
         let kind = FileType::from_raw_mode(st.st_mode);
         if kind == FileType::Symlink {
             links += 1;
@@ -105,7 +117,7 @@ pub fn way(root: &str, path: &str) -> io::Result<Way> {
             }
             if open {
                 way.link = Some(format!("{here}/{part}"));
-                return Ok(way);
+                return Ok((way, None));
             }
             let to = rustix::fs::readlinkat(&fd, "", Vec::new())?;
             let to = to.to_str().map_err(|_| io::Error::other("a link on the way is no text"))?;
@@ -115,7 +127,7 @@ pub fn way(root: &str, path: &str) -> io::Result<Way> {
             todo.extend(to.split('/').rev().map(String::from));
         } else if todo.iter().all(String::is_empty) {
             way.end = Some(kind);
-            return Ok(way);
+            return Ok((way, Some(fd)));
         } else if kind != FileType::Directory {
             return Err(rustix::io::Errno::NOTDIR.into());
         } else {
@@ -123,7 +135,45 @@ pub fn way(root: &str, path: &str) -> io::Result<Way> {
         }
     }
     way.end = Some(FileType::Directory);
-    Ok(way)
+    Ok((way, Some(at.pop().map_or(top, |(_, fd)| fd))))
+}
+
+/// The most files that may be open here at first: the soft limit that [`many_files`] found, which every program started from here gets back.
+static FEW_FILES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// Lets this process have as many open files as the kernel allows it: a service is given 1,024, which many requests at a time would
+/// use up, and then no hold can run a command (LIM-61). To be called before the first thread is made.
+pub fn many_files() {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let had = getrlimit(Resource::Nofile);
+    if let (Some(few), Ok(())) = (had.current, setrlimit(Resource::Nofile, Rlimit { current: had.maximum, ..had })) {
+        let _ = FEW_FILES.set(few);
+    }
+}
+
+/// A program to be started, with the limit of open files that this process was given: some close every number up to it, one by one.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    use std::os::unix::process::CommandExt;
+    let mut c = std::process::Command::new(program);
+    if let Some(few) = FEW_FILES.get().copied() {
+        // SAFETY: only two system calls are made between fork and exec
+        unsafe {
+            c.pre_exec(move || {
+                setrlimit(Resource::Nofile, Rlimit { current: Some(few), ..getrlimit(Resource::Nofile) }).map_err(Into::into)
+            });
+        }
+    }
+    c
+}
+
+/// A program that is being started has this file too, by the same number. For a child between fork and exec.
+pub fn keep_open(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: a system call that touches no memory
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// chmod.

@@ -947,7 +947,7 @@ impl Manager {
         }
         match self.images.check_cached(&img.path, &img.sha256).1 {
             Ok(()) => Ok(()),
-            Err(CheckErr::Mismatch(_)) => Err(new_err(
+            Err(CheckErr::Mismatch { .. }) => Err(new_err(
                 CODE_IMAGE_MISMATCH,
                 "ask the operator to re-verify the image and update the profile's sha256",
                 "the profile's base image does not match its recorded checksum".into(),
@@ -1056,7 +1056,7 @@ impl Failure {
     pub fn engine(e: &EngineErr) -> Failure {
         let mut f = Failure::text(&e.to_string());
         match e {
-            EngineErr::Image(CheckErr::Mismatch(_)) => f.mismatch = true,
+            EngineErr::Image(CheckErr::Mismatch { .. }) => f.mismatch = true,
             EngineErr::Image(CheckErr::Io { not_exist, .. }) => f.not_exist = *not_exist,
             EngineErr::Cmd(c) => f.not_found = c.not_found,
             _ => {}
@@ -1228,14 +1228,14 @@ fn ctx_err(ctx: &Ctx) -> ExecErr {
 
 impl Ssh {
     fn spawn_capture(ctx: &Ctx, args: Vec<String>, stdin: Option<&[u8]>, limit: i64) -> (Output, Option<ExecErr>) {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         let Some(path) = crate::exchange::look_path("ssh") else {
             return (
                 (String::new(), String::new(), 0, false),
                 Some(ExecErr { text: crate::engine::not_found("ssh").text, connection: false, not_found: true }),
             );
         };
-        let mut c = Command::new(path);
+        let mut c = sys::command(path);
         c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
         let mut child = match c.spawn() {
             Ok(ch) => ch,
@@ -1247,13 +1247,13 @@ impl Ssh {
             }
         };
         if let (Some(data), Some(mut w)) = (stdin.map(|d| d.to_vec()), child.stdin.take()) {
-            std::thread::spawn(move || {
+            let _ = std::thread::Builder::new().spawn(move || {
                 use std::io::Write;
                 let _ = w.write_all(&data);
             });
         }
         let cap = |r: Option<Box<dyn Read + Send>>| {
-            std::thread::spawn(move || {
+            std::thread::Builder::new().spawn(move || {
                 let (mut b, mut trunc) = (Vec::new(), false);
                 let mut chunk = [0u8; 8192];
                 if let Some(mut r) = r {
@@ -1273,6 +1273,15 @@ impl Ssh {
         };
         let so = cap(child.stdout.take().map(|x| Box::new(x) as Box<dyn Read + Send>));
         let se = cap(child.stderr.take().map(|x| Box::new(x) as Box<dyn Read + Send>));
+        // (this computer has no room for a thread: a panic here would leave the guest running and the run without an end)
+        let (so, se) = match (so, se) {
+            (Ok(so), Ok(se)) => (so, se),
+            (so, se) => {
+                let _ = child.kill().and_then(|()| child.wait());
+                let text = so.err().or(se.err()).map_or_else(String::new, |e| sys::go_err(&e));
+                return ((String::new(), String::new(), 0, false), Some(ExecErr { text, connection: false, not_found: false }));
+            }
+        };
         let status = match crate::engine::wait_ctx(ctx, &mut child) {
             Ok((s, _)) => Some(s),
             _ => None,
@@ -1491,5 +1500,39 @@ mod tests {
             d.into_iter().collect::<Vec<_>>(),
             [("code".into(), "boot_failed".into()), ("status".into(), "failed".into()), ("teardown".into(), "failed".into())]
         );
+    }
+
+    /// LIM-61: a computer that has no room for one more thread. The ssh that was started is ended and the run is told, so it comes to
+    /// its end and takes its guest down. (The limit is a whole process's, so the test runs itself in one of its own.)
+    #[test]
+    fn an_ssh_that_no_thread_can_read_is_ended() {
+        use rustix::process::{setrlimit, Resource, Rlimit};
+        const ALONE: &str = "LIMBO_TEST_NO_ROOM";
+        if std::env::var_os(ALONE).is_none() {
+            let d = std::env::temp_dir().join(format!("limbo-no-thread-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("ssh"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+            sys::chmod(d.join("ssh"), 0o755).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "runs::tests::an_ssh_that_no_thread_can_read_is_ended"])
+                .env(ALONE, "1")
+                .env("PATH", format!("{}:{}", d.display(), std::env::var("PATH").unwrap()))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            std::fs::remove_dir_all(&d).unwrap();
+            return;
+        }
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let kib: u64 = status.split_once("VmSize:").unwrap().1.split_whitespace().next().unwrap().parse().unwrap();
+        // (a thread's stack takes 2 MiB)
+        let most = Some((kib + 1024) << 10);
+        setrlimit(Resource::As, Rlimit { current: most, maximum: most }).unwrap();
+        let t = std::time::Instant::now();
+        let (_, e) = Ssh::spawn_capture(&Ctx::background(), vec![], None, 100);
+        assert!(e.unwrap().text.contains("temporarily unavailable") && t.elapsed() < Duration::from_secs(20));
+        let children = sys::read_dir_sorted("/proc/self/task").unwrap().into_iter();
+        let left = children.map(|(t, _)| std::fs::read_to_string(format!("/proc/self/task/{t}/children")).unwrap_or_default());
+        assert_eq!(left.collect::<String>(), "");
     }
 }

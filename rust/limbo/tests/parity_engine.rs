@@ -1,7 +1,7 @@
 //! testdata/parity/engine.json: the commands, stdin, events and files of up, down, holds and release.
 
 mod common;
-use common::{fixture, s, Diffs};
+use common::{as_go_had_it, fixture, image, on_our_image, s, Diffs};
 use limbo::engine::{Ctx, Engine, FakeRunner};
 use limbo::events::Recorder;
 use limbo::quarantine::{Holder, Record};
@@ -49,13 +49,13 @@ fn engine_matches_go() {
     for c in fixture("engine") {
         let sc = &c["in"];
         let dir = tempdir();
-        let norm = |x: &str| x.replace(&dir, "$T");
+        let norm = |x: &str| as_go_had_it(&x.replace(&dir, "$T"));
         let bytes = s(&sc["image_bytes"]);
-        let bytes = if bytes.is_empty() { "abc".to_string() } else { bytes };
-        if bytes != "-" {
-            sys::write_file(format!("{dir}/a.img"), bytes.as_bytes(), 0o600).unwrap();
+        let bytes = if bytes.is_empty() { image() } else { bytes.into_bytes() };
+        if bytes != b"-" {
+            sys::write_file(format!("{dir}/a.img"), &bytes, 0o600).unwrap();
         }
-        let mut m = manifest::parse(s(&sc["manifest"]).replace("$T", &dir).as_bytes()).unwrap();
+        let mut m = manifest::parse(on_our_image(&s(&sc["manifest"]).replace("$T", &dir)).as_bytes()).unwrap();
         let runner = Arc::new(FakeRunner::default());
         let fail = s(&sc["fail_on"]);
         if !fail.is_empty() {
@@ -108,8 +108,13 @@ fn engine_matches_go() {
         let mut calls = runner.calls.lock().unwrap().clone();
         calls.retain(|(n, a, _)| n != "virsh" || a[2..] != ["list", "--name"] && a[2..] != ["net-list", "--all", "--name"]);
         let calls: Vec<String> = calls.iter().map(|(n, a, stdin)| norm(&format!("{n} {}\n{stdin}", a.join(" ")))).collect();
-        let want: Vec<String> =
+        let mut want: Vec<String> =
             o["calls"].as_array().map(|a| a.iter().map(|c| format!("{}\n{}", s(&c["cmd"]), s(&c["stdin"]))).collect()).unwrap_or_default();
+        // the network link goes down although nft failed, since LIM-61 (docs/RUST_PORT.md)
+        let and_the_link = op == "hold-isolate" && fail == "nft";
+        if and_the_link {
+            want.push("virsh -c qemu:///system domif-setlink limbo-lab vl-lab down\n".into());
+        }
         d.eq(&format!("calls of {what}"), &calls.join("\n--\n"), &want.join("\n--\n"));
         let evs: Vec<String> = ev
             .events
@@ -121,7 +126,7 @@ fn engine_matches_go() {
                 format!("{k}|{g}|{}", serde_json::to_string(&det).unwrap())
             })
             .collect();
-        let want: Vec<String> = o["events"]
+        let mut want: Vec<String> = o["events"]
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -131,6 +136,9 @@ fn engine_matches_go() {
                 format!("{}|{}|{}", s(&x["kind"]), s(&x["guest"]), serde_json::to_string(&det).unwrap())
             })
             .collect();
+        if and_the_link {
+            want.push(r#"link.down|lab|{"interface":"vl-lab"}"#.into());
+        }
         d.eq(&format!("events of {what}"), &evs.join("\n"), &want.join("\n"));
         let mut files = vec![];
         walk(&dir, &mut files, &norm);

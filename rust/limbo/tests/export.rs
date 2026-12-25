@@ -22,9 +22,10 @@ fn nothing_is_converted_but_the_guests_disk_on_the_manifests_image() {
     for sub in ["bin", "state", "images"] {
         std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
     }
-    for (name, does) in
-        [("virsh", "echo shut off"), ("qemu-img", "echo \"$*\" >> \"${0%/*}/asked\"; for out; do :; done; echo image > \"$out\"")]
-    {
+    // (before qemu-img opens anything, somebody puts another file in the place of the image: what it reads is told by what it writes)
+    let img = r#"cd "${0%/*}"; echo "$*" >> asked; for out; do :; done; echo another > ../images/new; mv ../images/new ../images/base.qcow2
+fd=$(expr "$*" : '.*"\(/dev/fd/[0-9]*\)"'); cat "$fd" > "$out""#;
+    for (name, does) in [("virsh", "echo shut off"), ("qemu-img", img)] {
         std::fs::write(format!("{d}/bin/{name}"), format!("#!/bin/sh\n{does}\n")).unwrap();
         std::fs::set_permissions(format!("{d}/bin/{name}"), PermissionsExt::from_mode(0o755)).unwrap();
     }
@@ -34,7 +35,7 @@ fn nothing_is_converted_but_the_guests_disk_on_the_manifests_image() {
     let base = qcow2("");
     std::fs::write(&image, &base).unwrap();
     let sum = sys::hex(&sha2::Sha256::digest(&base));
-    let export = |disposable: bool, to: &str| {
+    let export_of = |sum: &str, disposable: bool, to: &str| {
         let m = format!(
             r#"{{"name":"lab","os":"linux","image":{{"path":"{image}","sha256":"{sum}"}},"disposable":{disposable},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}}}}"#
         );
@@ -47,16 +48,21 @@ fn nothing_is_converted_but_the_guests_disk_on_the_manifests_image() {
             Err(_) => Err("another error".into()),
         }
     };
+    let export = |disposable: bool, to: &str| export_of(&sum, disposable, to);
     let asked = || std::fs::read_to_string(format!("{d}/bin/asked")).unwrap_or_default();
 
-    // the disk's own name for what lies below it is not used: the manifest's is
+    // the disk's own name for what lies below it is not used, nor the manifest's: the file that was proven is
     for (disposable, disk) in [(false, &own), (true, &thrown)] {
         std::fs::write(disk, qcow2(&image)).unwrap();
+        std::fs::write(&image, &base).unwrap();
         let to = format!("whole-{disposable}");
         assert!(export(disposable, &to).unwrap().starts_with(&format!("wrote {d}/{to}\n")));
         let of = |f: &str| format!(r#""driver":"qcow2","file":{{"driver":"file","filename":"{f}"}}"#);
-        let line = format!("convert -O qcow2 json:{{{},\"backing\":{{{}}}}} {d}/{to}\n", of(disk), of(&image));
-        assert_eq!(asked(), line);
+        let said = asked();
+        let number: String = said.split_once("/dev/fd/").unwrap().1.chars().take_while(char::is_ascii_digit).collect();
+        let below = of(&format!("/dev/fd/{number}"));
+        assert_eq!(said, format!("convert -O qcow2 json:{{{},\"backing\":{{{below},\"backing\":null}}}} {d}/{to}\n", of(disk)));
+        assert_eq!(std::fs::read(format!("{d}/{to}")).unwrap(), base);
         std::fs::remove_file(format!("{d}/bin/asked")).unwrap();
     }
 
@@ -71,11 +77,18 @@ fn nothing_is_converted_but_the_guests_disk_on_the_manifests_image() {
         let e = export(false, "bad").unwrap_err();
         assert!(e.contains(why) && asked().is_empty(), "{e}");
     }
-    // nor is another image than the one the manifest means read, or a pipe in its place
+    // nor is another image than the one the manifest means read, one that lies on a third where somebody can change that, or a pipe
     std::fs::write(&own, qcow2(&image)).unwrap();
     std::fs::write(&image, qcow2("/etc/shadow")).unwrap();
     let e = export(false, "bad").unwrap_err();
     assert!(e.starts_with("export: image: checksum mismatch") && asked().is_empty(), "{e}");
+    std::fs::create_dir(format!("{d}/theirs")).unwrap();
+    sys::chmod(format!("{d}/theirs"), 0o777).unwrap();
+    std::fs::write(format!("{d}/theirs/below"), &base).unwrap();
+    let on = qcow2(&format!("{d}/theirs/below"));
+    std::fs::write(&image, &on).unwrap();
+    let e = export_of(&sys::hex(&sha2::Sha256::digest(&on)), false, "bad").unwrap_err();
+    assert!(e.contains(&format!("others than root can change {d}/theirs")) && asked().is_empty(), "{e}");
     std::fs::remove_file(&image).unwrap();
     rustix::fs::mknodat(rustix::fs::CWD, &image, rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
     let t = Instant::now();

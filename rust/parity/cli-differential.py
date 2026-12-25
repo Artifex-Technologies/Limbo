@@ -1115,7 +1115,7 @@ def act_cases():
     progs["bin/ssh*"] = fake2("ssh", '[ -n "$FAKE_SLEEP_ssh" ] && exec /usr/bin/sleep "$FAKE_SLEEP_ssh"\n')
     for p in ("ufw", "waypipe", "xfreerdp3"):
         progs[f"bin/{p}*"] = fake2(p)
-    img = b"base image\n"
+    img = b"QFI\xfb" + struct.pack(">I16xQ", 3, 10 << 30) + bytes(480)  # (an empty qcow2 disk: the Rust limbo looks, LIM-61)
     sha = hashlib.sha256(img).hexdigest()
     lab = mf(image={"path": "{W}/img/base.qcow2", "sha256": sha}, clipboard="text", provision={"host_key": HOST_KEY})
     base = {"nsrun": NSRUN_ACT, "etc/": "", "var/": "", "tmp/": "", "img/base.qcow2": img, "m.json": lab}
@@ -1125,7 +1125,13 @@ def act_cases():
             (r'"(dev|ino|mtime_ns|ctime_ns)": ?[0-9]+', r'"\1":0'), (r'"(hashed_at|refused_at)": ?"[^"]*"', r'"\1":"T"')]
     # who runs and which networks there are, asked before each start since LIM-62 and LIM-61 (docs/RUST_PORT.md, "Changed since the
     # Go build left"): only the Rust limbo asks, and only in these words; it only asks
-    rs_norm = [(r"(?m)^virsh -c qemu:///system (list|net-list --all) --name\n", "")]
+    # and qemu-img opens a guest's own disk and nothing else; libvirt gets as an open file what lies where others than root can change
+    # it, as / is in these namespaces, and is told that nothing lies below the image (LIM-61, the same list)
+    own_disk = r'json:\{"driver":"qcow2","file":\{"driver":"file","filename":"([^"]*)"\},"backing":null\} '
+    rs_norm = [(r"(?m)^virsh -c qemu:///system (list|net-list --all) --name\n", ""),
+               (r"qemu-img create -u (.*[.]qcow2) 10737418240\b", r"qemu-img create \1"), ("qemu-img resize " + own_disk, r"qemu-img resize -f qcow2 \1 "),
+               (r"(virsh -c qemu:///system )dom-fd-associate limbo-lab --name image --pass-fds \d+; start ", r"\1start "),
+               (r'(<source file="[^"]*/img/base[.]qcow2") fdgroup="image">', r"\1>"), (r"\n *<backingStore></backingStore>", "")]
 
     def A(name, cmd, args, files=None, env=None, answers=(), stdin=b"", user=False, state=True, extra=None, rs_args=None, rs_check=None,
           extra_norm=()):
@@ -1136,7 +1142,7 @@ def act_cases():
         e.update(env or {})
         a = (["--state-dir", "{W}/st", "--i-know"] if state else []) + list(args)
         cs.append({"name": "act " + name, "cmd": cmd, "args": a, "answers": list(answers), "env": e, "stdin": stdin,
-                   "files": {**base, **(files or {}), **(extra or {})}, "nsrun": True, "norm": norm + list(extra_norm), "rs_norm": rs_norm,
+                   "files": {**base, **(files or {}), **(extra or {})}, "nsrun": True, "pidns": True, "norm": norm + list(extra_norm), "rs_norm": rs_norm,
                    "rs_args": a[:len(a) - len(args)] + list(rs_args or args), "rs_check": rs_check})
 
     up = {"st/subnets.json": '{"lab": 7}'}
@@ -1239,13 +1245,14 @@ def act_cases():
     # ---- export and screenshot ----
     out = "{W}/out/x.qcow2"
     # (a disk as qemu-img makes it, on the manifest's image: since LIM-61 the Rust limbo looks at that before qemu-img opens it)
-    # (Rust gives qemu-img what lies below the disk by the manifest, and not by the disk's own header: the same two files)
+    # (Rust gives qemu-img what lies below the disk by the manifest, and not by the disk's own header: the file that it has just checked,
+    # as an open one)
     def own(work):
         below = os.path.join(work, "img/base.qcow2").encode()
         return b"QFI\xfb" + struct.pack(">IQI", 3, 104, len(below)) + bytes(84) + below
     disk = {"st/lab.disk.qcow2": own, "out/": ""}
     of = r'"driver":"qcow2","file":\{"driver":"file","filename":"%s"\}'
-    norm.append((r"(?m)^(qemu-img convert -O qcow2 )json:\{" + of % "([^\"]*)" + r',"backing":\{' + of % "[^\"]*/img/base[.]qcow2" + r"\}\} ", r"\1\2 "))
+    norm.append((r"(?m)^(qemu-img convert -O qcow2 )json:\{" + of % "([^\"]*)" + r',"backing":\{' + of % r"/dev/fd/\d+" + r',"backing":null\}\} ', r"\1\2 "))
     A("export", "export", ["m.json", out], dict(progs, **disk), {"FAKE_SAY_virsh": "shut off"})
     # LIM-54: the machine the image was installed on goes with it, one line that Go does not have
     win = lab.replace('"linux"', '"windows"')
@@ -2339,7 +2346,9 @@ def run_one(binary, case, base, rust=False):
     argv = [binary] + ([case["cmd"]] if case["cmd"] is not None else []) + args
     if case.get("nsrun"):
         # uid 0 in a user and mount namespace, Limbo's folders replaced by the case's (nsrun; never real root)
-        argv = [shutil.which("unshare") or "/usr/bin/unshare", "-rm", "/bin/sh", os.path.join(work, "nsrun")] + argv
+        # (pidns: with processes of its own, because the Rust limbo looks at a guest's files from process 1's root: LIM-61)
+        own = ["-pf", "--mount-proc", "--kill-child"] if case.get("pidns") else []
+        argv = [shutil.which("unshare") or "/usr/bin/unshare", "-rm", *own, "/bin/sh", os.path.join(work, "nsrun")] + argv
     if case.get("netns"):
         # uid 0 in a user and network namespace (loopback only): the NFLOG group is the namespace's own
         argv = [shutil.which("unshare") or "/usr/bin/unshare", "-rn", "/bin/sh", os.path.join(work, "nsrun")] + argv
