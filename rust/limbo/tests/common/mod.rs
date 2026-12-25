@@ -29,7 +29,8 @@ pub fn as_go_had_it(text: &str) -> String {
     let text = text.replace(&sum(&image()), &sum(b"abc")).replace(&*String::from_utf8_lossy(&image()), "abc");
     // (libvirt is told that nothing lies below the image)
     let text = text.replace("        <backingStore></backingStore>\n", "");
-    let lines = text.split('\n').map(|line| {
+    // (a guest that keeps its disk keeps its UUID, LIM-60: Go's had another one at each start, which libvirt made up)
+    let lines = text.split('\n').filter(|line| !line.starts_with("  <uuid>")).map(|line| {
         let line = line.replace("qemu-img create -u -f qcow2 -b", "qemu-img create -f qcow2 -b").replace(".qcow2 10737418240", ".qcow2");
         let Some((before, disk)) =
             line.split_once("qemu-img resize json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\",\"filename\":\"")

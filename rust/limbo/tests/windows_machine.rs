@@ -107,6 +107,9 @@ struct Libvirt {
     paused: bool,
     silent: bool,
     runs: u32,
+    /// the UUID that each run of a guest had, and how many were made up here
+    uuids: Vec<(String, String)>,
+    made_up: usize,
     /// what the firmware writes at the next starts
     firmware: String,
     /// how many machines' states were made here, so each is told from the others
@@ -168,6 +171,7 @@ impl Libvirt {
         self.runs += 1;
         self.running.insert(dom.into(), self.runs);
         let xml = &self.domains[dom];
+        self.uuids.push((dom.into(), between(xml, "<uuid>", "</uuid>").unwrap()));
         if let Some((vars, tpm)) = state_of(xml) {
             let on = |d: &&String| state_of(&self.domains[*d]).map(|s| sys::base(&sys::dir(&s.0)));
             let mut open: Vec<String> = self.running.keys().filter_map(|d| on(&d)).collect();
@@ -209,9 +213,19 @@ impl Libvirt {
             ("virsh", ["net-define" | "define", path]) => {
                 let xml = std::fs::read_to_string(path).unwrap();
                 let named = between(&xml, "<name>", "</name>").unwrap();
-                if a[0] == "define" && self.saved.contains(&named) {
-                    return Err(format!("error: operation failed: domain '{named}' already exists with uuid 1"));
-                } else if a[0] == "define" {
+                if a[0] == "define" {
+                    let given = between(&xml, "<uuid>", "</uuid>");
+                    self.made_up += given.is_none() as usize;
+                    let uuid = given.clone().unwrap_or(format!("0f0f0f0f-0000-4000-8000-{:012x}", self.made_up));
+                    // (none: a guest that a test put there by its name alone)
+                    let has = |xml: &String| between(xml, "<uuid>", "</uuid>").unwrap_or_default();
+                    if let Some((other, _)) = self.domains.iter().find(|(d, xml)| **d != named && has(xml) == uuid) {
+                        return Err(format!("error: operation failed: domain '{other}' is already defined with uuid {uuid}"));
+                    }
+                    if let Some(old) = self.domains.get(&named).map(has).filter(|old| *old != uuid) {
+                        return Err(format!("error: operation failed: domain '{named}' already exists with uuid {old}"));
+                    }
+                    let xml = if given.is_some() { xml } else { xml.replacen("</name>", &format!("</name>\n  <uuid>{uuid}</uuid>"), 1) };
                     self.domains.insert(named, xml);
                 } else if self.networks.insert(named.clone(), false).is_some() {
                     return Err(format!("error: operation failed: network '{named}' already exists"));
@@ -368,9 +382,13 @@ impl Runner for Stand {
         if a[..] == ["net-list", "--all", "--name"] {
             return Ok(l.networks.keys().cloned().collect::<Vec<_>>().join("\n") + "\n\n");
         }
-        assert!(a[0] == "list", "{line}");
+        assert!(a[0] == "list" || a[0] == "dumpxml", "{line}");
         if l.silent {
             return Err(CmdErr::new(format!("{line}: exit status 1: error: failed to connect to the hypervisor")));
+        }
+        if let ["dumpxml", "--inactive", dom] = a[..] {
+            let xml = l.domains.get(dom).ok_or(CmdErr::new(format!("{line}: exit status 1: error: failed to get domain '{dom}'")))?;
+            return Ok(xml.replace('"', "'"));
         }
         let (answer, then) = (l.lists(&a[1..]), l.then.take_if(|t| line.starts_with(&t.at)));
         drop(l);
@@ -493,7 +511,7 @@ impl Host {
     /// The commands since the last question that change something, without the looks at who runs.
     fn calls(&self) -> Vec<String> {
         let all = std::mem::take(&mut self.libvirt().calls);
-        let looks = ["virsh list", "virsh net-list", "virsh dominfo"];
+        let looks = ["virsh list", "virsh net-list", "virsh dominfo", "virsh dumpxml"];
         all.into_iter().filter(|c| !looks.iter().any(|l| c.starts_with(l))).collect()
     }
     fn libvirt(&self) -> std::sync::MutexGuard<'_, Libvirt> {
@@ -744,6 +762,8 @@ fn a_guest_from_before_starts_as_it_did() {
                 "virsh list --name".into(),
                 "virsh list --name".into(),
                 "virsh net-list --all --name".into(),
+                // (whether libvirt saved it with its memory: a disposable one goes only by its network, LIM-60)
+                if disposable { String::new() } else { "virsh list --name --inactive --with-managed-save".into() },
                 format!("qemu-img create -u -f qcow2 -b {d}/images/win.qcow2 -F qcow2 {own} {}", 64u64 << 30),
                 format!("virsh net-define {d}/state/win.network.xml"),
                 "virsh net-start limbo-win".into(),
@@ -754,6 +774,9 @@ fn a_guest_from_before_starts_as_it_did() {
                 "virsh net-destroy limbo-win".into(),
                 "virsh net-undefine limbo-win".into(),
             ]
+            .into_iter()
+            .filter(|c: &String| !c.is_empty())
+            .collect::<Vec<_>>()
         );
         let xml = std::fs::read_to_string(h.state("win.domain.xml")).unwrap();
         for new in ["<loader", "<nvram", "<smm", "<tpm", "<serial"] {
@@ -1601,7 +1624,7 @@ fn a_second_start_leaves_the_record_of_the_guest_s_device() {
     assert!(!stuck(), "the card never left its driver");
 
     // LIM-61: a guest whose stop had no answer ends by itself, and the next start takes down what it left: its card is compared with
-    // what was written down for that guest, and only then is it written down anew
+    // what was written down for that guest, and one that did not come back goes to no other guest (LIM-63)
     *own.lock().unwrap() = "nvidia";
     eng.up(&Ctx::background(), &mut m).unwrap();
     h.libvirt().silent = true;
@@ -1610,9 +1633,11 @@ fn a_second_start_leaves_the_record_of_the_guest_s_device() {
     h.libvirt().running.clear();
     *own.lock().unwrap() = "vfio-pci";
     assert!(!stuck());
-    eng.up(&Ctx::background(), &mut m).unwrap();
-    assert!(stuck(), "the card did not come back from the guest before");
+    let e = eng.up(&Ctx::background(), &mut m);
+    assert!(stuck() && e == Err(EngineErr::Hardware(limbo::hostpolicy::Refused::RebootNeeded)), "the card did not come back: {e:?}");
     h.events.events.lock().unwrap().clear();
+    eng.hardware.as_ref().unwrap().clear().unwrap();
+    eng.up(&Ctx::background(), &mut m).unwrap();
     eng.down(&Ctx::background(), &m).unwrap();
     assert!(!stuck(), "the card has the driver it had when this guest started");
 }
@@ -2781,4 +2806,282 @@ fn the_sum_of_a_wrong_image_is_told_to_the_administrator_only() {
             "{said}"
         );
     }
+}
+
+// ---- the UUID of a guest that keeps its disk (LIM-60) ----
+
+const UUID: &str = "win.disk.qcow2.uuid";
+
+impl Host {
+    /// The UUID that each start since the last question gave its guest.
+    fn uuids(&self) -> Vec<String> {
+        std::mem::take(&mut self.libvirt().uuids).into_iter().map(|u| u.1).collect()
+    }
+    fn written(&self) -> String {
+        std::fs::read_to_string(self.state(UUID)).unwrap_or_default().trim().into()
+    }
+    /// As the Limbo before LIM-60 left a guest that it had started: nobody wrote its UUID down, and libvirt had made it up.
+    fn started_by_an_older_limbo(&self, m: &Manifest) -> String {
+        self.up(m).unwrap();
+        let ours = self.written();
+        std::fs::remove_file(self.state(UUID)).unwrap();
+        let old = "0ddba11a-1111-4111-8111-111111111111";
+        let mut l = self.libvirt();
+        let xml = l.domains["limbo-win"].replace(&ours, old);
+        l.domains.insert("limbo-win".into(), xml);
+        l.uuids.clear();
+        old.into()
+    }
+}
+
+/// Every start of a guest defines the same computer, whatever its machine, for as long as it has its disk: its settings may change, and
+/// it may be taken down by hand, power itself off, be registered anew or be forgotten without its disk. Nothing else in the definition
+/// changes from start to start. Another disk is another computer.
+#[test]
+fn a_guest_is_the_same_computer_for_as_long_as_it_has_its_disk() {
+    for w in [NEW, Win { machine: "", ..NEW }] {
+        let h = Host::new(if w.machine.is_empty() { On::Bios } else { On::Uefi });
+        let (m, root) = (h.manifest(&w), Caller { admin: true, ..Default::default() });
+        let start = || {
+            assert!(h.svc.start("win", &root, instances::Start::AsSet).unwrap().running);
+            std::fs::read_to_string(h.state("win.domain.xml")).unwrap()
+        };
+        h.svc.add(&m, "", &root).unwrap();
+        let first = start();
+        let uuid = h.written();
+        assert!(uuid.len() == 36 && uuid.as_bytes()[14] == b'4' && b"89ab".contains(&uuid.as_bytes()[19]), "{uuid}");
+        assert!(first.contains(&format!("\n  <uuid>{uuid}</uuid>\n")), "{first}");
+        assert_eq!(std::fs::metadata(h.state(UUID)).unwrap().permissions().mode() & 0o777, 0o600);
+        // stopped, and powered off by itself
+        h.svc.stop("win", &root).unwrap();
+        assert_eq!(start(), first);
+        h.libvirt().running.clear();
+        assert_eq!(start(), first);
+        // more memory
+        h.svc.stop("win", &root).unwrap();
+        h.svc.configure("win", &instances::Change { memory_mb: Some(8192), ..Default::default() }, &root).unwrap();
+        start();
+        // registered anew, and started by hand
+        h.svc.stop("win", &root).unwrap();
+        h.svc.remove("win", false, &root).unwrap();
+        assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+        h.svc.add(&m, "", &root).unwrap();
+        start();
+        assert_eq!(h.uuids(), vec![uuid.clone(); 6]);
+        // no disk, no UUID
+        h.svc.stop("win", &root).unwrap();
+        h.svc.free_space("win", &root).unwrap();
+        assert!(!h.left().iter().any(|f| f.starts_with("win.disk")), "{:?}", h.left());
+        start();
+        h.svc.stop("win", &root).unwrap();
+        h.svc.remove("win", true, &root).unwrap();
+        assert!(!h.left().iter().any(|f| f.starts_with("win.disk")), "{:?}", h.left());
+        h.up(&m).unwrap();
+        // and one that was deleted by hand leaves none behind either
+        h.down(&m).unwrap();
+        std::fs::remove_file(h.state("win.disk.qcow2")).unwrap();
+        h.up(&m).unwrap();
+        let mut all = h.uuids();
+        all.push(uuid);
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 4, "each disk has one of its own: {all:?}");
+    }
+}
+
+/// A snapshot that is restored is the same computer at another time.
+#[test]
+fn a_restored_snapshot_is_the_same_computer() {
+    for w in [NEW, Win { machine: "", ..NEW }] {
+        let h = Host::new(if w.machine.is_empty() { On::Bios } else { On::Uefi });
+        let (m, root) = (h.manifest(&w), Caller { admin: true, ..Default::default() });
+        h.svc.add(&m, "", &root).unwrap();
+        assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+        let id = h.svc.snapshot("win", &root).unwrap().id;
+        assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+        h.svc.restore("win", &id, &root).unwrap();
+        assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+        h.svc.forget_snapshot("win", &id, &root).unwrap();
+        assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+        assert_eq!(h.uuids(), vec![h.written(); 4]);
+    }
+}
+
+/// Two guests from one image are two computers, whichever is started when. A copy of a guest's files is that guest, on another computer:
+/// here libvirt has one of the two at a time.
+#[test]
+fn two_guests_from_one_image_are_two_computers() {
+    let h = Host::new(On::Uefi);
+    let (one, two) = (h.manifest(&NEW), Manifest { name: "two".into(), ..h.manifest(&NEW) });
+    h.up(&one).unwrap();
+    h.up(&two).unwrap();
+    let uuids = h.uuids();
+    assert_ne!(uuids[0], uuids[1]);
+    h.down(&two).unwrap();
+    for f in ["", ".uuid"] {
+        std::fs::copy(h.state(&format!("win.disk.qcow2{f}")), h.state(&format!("two.disk.qcow2{f}"))).unwrap();
+    }
+    let e = h.up(&two).unwrap_err();
+    assert!(e.contains(&format!("domain 'limbo-win' is already defined with uuid {}", uuids[0])), "{e}");
+    h.down(&one).unwrap();
+    h.up(&two).unwrap();
+    assert_eq!(h.uuids(), [uuids[0].clone()]);
+}
+
+/// A disposable guest is another computer at each start, so nothing that runs in it can tell that it was here before; and it has nothing
+/// to do with the guest of its name that keeps its disk.
+#[test]
+fn a_disposable_guest_is_another_computer_at_each_start() {
+    for (machine, on) in [("uefi-tpm", On::Uefi), ("", On::Bios)] {
+        let h = Host::new(on);
+        let (kept, thrown) = (h.manifest(&Win { machine, ..NEW }), h.manifest(&Win { machine, disposable: true, ..NEW }));
+        assert!(h.up(&kept).is_ok() && h.down(&kept).is_ok());
+        let own = h.written();
+        for _ in 0..3 {
+            h.up(&thrown).unwrap();
+            assert!(!std::fs::read_to_string(h.state("win.domain.xml")).unwrap().contains("<uuid>"));
+            h.down(&thrown).unwrap();
+        }
+        // (its stop may be told of the other manifest)
+        h.up(&thrown).unwrap();
+        std::fs::remove_file(h.state(UUID)).unwrap();
+        h.down(&kept).unwrap();
+        assert_eq!(h.written(), "", "that of the throwaway guest is not the kept one's");
+        let mut all = h.uuids();
+        all.sort();
+        all.dedup();
+        assert!(all.len() == 5 && all.contains(&own), "{all:?}");
+    }
+}
+
+/// A guest from before this was written down keeps the UUID that libvirt has for it, whichever way it ends and starts again. One that
+/// libvirt no longer has gets a new one, once.
+#[test]
+fn a_guest_from_before_keeps_the_uuid_that_libvirt_has() {
+    let bios = Win { machine: "", ..NEW };
+    type End<'a> = &'a dyn Fn(&Host, &Manifest);
+    let ways: [(&str, End); 5] = [
+        ("stopped", &|h, m| h.down(m).unwrap()),
+        ("powered off, and cleared away by the daemon", &|h, _| {
+            h.libvirt().running.clear();
+            h.svc.tear_down_stopped(&mut |_| {});
+        }),
+        ("powered off", &|h, _| h.libvirt().running.clear()),
+        ("saved by libvirt", &|h, _| {
+            let mut l = h.libvirt();
+            l.running.clear();
+            l.saved.insert("limbo-win".into());
+        }),
+        ("powered off, and its network is gone", &|h, _| {
+            let mut l = h.libvirt();
+            (l.running, l.networks) = Default::default();
+        }),
+    ];
+    for (what, end) in ways {
+        let h = Host::new(On::Bios);
+        let (m, root) = (h.manifest(&bios), Caller { admin: true, ..Default::default() });
+        h.svc.add(&m, "", &root).unwrap();
+        let old = h.started_by_an_older_limbo(&m);
+        end(&h, &m);
+        for _ in 0..2 {
+            // (by hand, without the daemon's look before)
+            h.up(&m).unwrap_or_else(|e| panic!("{what}: {e}"));
+            h.down(&m).unwrap();
+        }
+        assert_eq!((h.uuids(), h.written()), (vec![old.clone(); 2], old), "{what}");
+    }
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&bios);
+    let old = h.started_by_an_older_limbo(&m);
+    h.down(&m).unwrap();
+    std::fs::remove_file(h.state(UUID)).unwrap();
+    for _ in 0..3 {
+        assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+    }
+    let new = h.uuids();
+    assert!(new[0] != old && new == vec![h.written(); 3], "{new:?}");
+}
+
+/// What cannot be read or written down is never answered with another UUID: the start is refused before anything changes, and a stop
+/// leaves the guest in libvirt, which knows it.
+#[test]
+fn no_guest_gets_another_uuid_for_want_of_an_answer() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win { machine: "", ..NEW });
+    assert!(h.up(&m).is_ok() && h.down(&m).is_ok());
+    let uuid = h.written();
+    h.calls();
+    for damaged in ["", "none\n", "{}"] {
+        std::fs::write(h.state(UUID), damaged).unwrap();
+        let e = h.up(&m).unwrap_err();
+        assert!(e.contains("the UUID that win had until now cannot be read, so nothing was started") && e.contains(UUID), "{e}");
+        assert_eq!(h.calls(), [""; 0]);
+        let blocked = h.events.events.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(blocked.0, limbo::events::GATE_BLOCKED);
+    }
+    // (as a person may write it)
+    std::fs::write(h.state(UUID), uuid.to_uppercase()).unwrap();
+    h.up(&m).unwrap();
+    h.down(&m).unwrap();
+    assert_eq!(h.uuids(), vec![uuid; 2]);
+    std::fs::remove_file(h.state(UUID)).unwrap();
+
+    let old = h.started_by_an_older_limbo(&m);
+    let no_room = h.state(&format!("{UUID}.tmp"));
+    std::fs::create_dir_all(&no_room).unwrap();
+    let e = h.down(&m).unwrap_err();
+    assert!(e.contains("the UUID of win could not be written down, so libvirt keeps the guest"), "{e}");
+    let l = h.libvirt();
+    assert!(l.running.is_empty() && l.networks.is_empty() && l.domains.contains_key("limbo-win"));
+    drop(l);
+    std::fs::remove_dir_all(&no_room).unwrap();
+    h.up(&m).unwrap();
+    assert_eq!((h.uuids(), h.written()), (vec![old.clone()], old));
+}
+
+/// Limbo is killed at any step of a guest's first start: the next one has one UUID, and keeps it. At any step of the first stop of a guest
+/// from before, that guest keeps its own.
+#[test]
+fn a_kill_costs_no_guest_its_uuid() {
+    for step in ["qemu-img create", "virsh net-define", "virsh net-start", "virsh define", "virsh start"] {
+        let h = Host::new(On::Bios);
+        let m = h.manifest(&Win { machine: "", ..NEW });
+        h.cut(step, || drop(h.up(&m)));
+        let _ = h.down(&m);
+        h.uuids();
+        for _ in 0..2 {
+            assert!(h.up(&m).is_ok() && h.down(&m).is_ok(), "{step}");
+        }
+        assert_eq!(h.uuids(), vec![h.written(); 2], "{step}");
+    }
+    for step in ["virsh destroy", "virsh undefine", "virsh net-destroy", "virsh net-undefine", "nft delete"] {
+        let h = Host::new(On::Bios);
+        let m = h.manifest(&Win { machine: "", ..NEW });
+        let old = h.started_by_an_older_limbo(&m);
+        h.cut(step, || drop(h.down(&m)));
+        h.up(&m).unwrap();
+        assert_eq!((h.uuids(), h.written()), (vec![old.clone()], old), "{step}");
+    }
+}
+
+/// A guest that libvirt saved and that has lost its network would be defined anew over what was saved, now that its UUID is the same, and
+/// libvirt would go on with the saved one. It stays as it was saved, and a stop gives that up.
+#[test]
+fn a_saved_guest_without_its_network_is_not_defined_over() {
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win { machine: "", ..NEW });
+    h.up(&m).unwrap();
+    let mut l = h.libvirt();
+    l.running.clear();
+    l.saved.insert("limbo-win".into());
+    l.networks.clear();
+    drop(l);
+    h.calls();
+    let other = Manifest { memory_mb: 6000, ..m.clone() };
+    assert!(h.up(&other).unwrap_err().contains("libvirt saved win with its memory, and its manifest or its settings are others now"));
+    assert!(h.up(&m).unwrap_err().contains("still as libvirt saved it, with its memory; limbo down gives that up"));
+    assert_eq!(h.calls(), ["virsh net-start limbo-win"]);
+    let _ = h.down(&m);
+    assert!(h.up(&m).is_ok() && h.libvirt().saved.is_empty());
+    assert_eq!(h.uuids(), vec![h.written(); 2]);
 }

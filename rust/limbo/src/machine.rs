@@ -4,6 +4,9 @@
 //! is made, kept, copied with a snapshot and deleted together with that disk.
 //!
 //! In the folder libvirt makes `vars.fd` from the firmware's template and `tpm/`, for the accounts that run QEMU and swtpm.
+//! A guest of any kind that keeps its disk is one computer from start to start: its UUID is in a file beside that disk ([`uuid`],
+//! LIM-60).
+//!
 //! All guests' swtpm run as one account, so other accounts can pass through the folder (0711) only from just before its
 //! guest starts until that is taken down; before and after it is root's alone (0700), as the copies of it always are.
 
@@ -271,9 +274,14 @@ pub fn remove(dir: &str) -> Result<(), String> {
     }
 }
 
-/// Deletes all of them: the disk they belong to is gone.
+/// Deletes all of them, and the guest's UUID: the disk they belong to is gone.
 pub fn remove_all(disk: &str) -> Result<(), String> {
-    let failed: Vec<String> = folders(disk).iter().filter_map(|d| remove(d).err()).collect();
+    let uuid = uuid_path(disk);
+    let of_uuid = match std::fs::remove_file(&uuid) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(sys::go_path_error("remove", &uuid, &e)),
+        _ => Ok(()),
+    };
+    let failed: Vec<String> = folders(disk).iter().map(|d| remove(d)).chain([of_uuid]).filter_map(Result::err).collect();
     if failed.is_empty() {
         Ok(())
     } else {
@@ -338,6 +346,74 @@ fn copy_file(from: &str, to: &str) -> io::Result<()> {
 /// Puts what was renamed, made or deleted in a folder on the disk.
 pub fn sync_dir(dir: &str) -> Result<(), String> {
     std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| sys::go_path_error("sync", dir, &e))
+}
+
+// ---- the UUID of a guest that keeps its disk ----
+
+/// Beside the disk, and not in the folder: that is there for a machine with UEFI only, and snapshots have copies of it.
+pub fn uuid_path(disk: &str) -> String {
+    format!("{disk}.uuid")
+}
+
+/// The UUID of the guest whose own disk this is; None when nobody wrote one down.
+pub fn uuid(disk: &str) -> Result<Option<String>, String> {
+    let path = uuid_path(disk);
+    let mut text = String::new();
+    match sys::open_plain(&path, false).and_then(|f| f.take(100).read_to_string(&mut text)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(sys::go_path_error("read", &path, &e)),
+        Ok(_) => {}
+    }
+    let uuid = text.trim().to_ascii_lowercase();
+    if uuid_ok(&uuid) {
+        Ok(Some(uuid))
+    } else {
+        Err(format!("{path} holds no UUID"))
+    }
+}
+
+/// Writes it down for good: whole and on the disk, or not at all.
+pub fn keep_uuid(disk: &str, uuid: &str) -> Result<(), String> {
+    let path = uuid_path(disk);
+    let tmp = format!("{path}.tmp");
+    let written = sys::write_file(&tmp, format!("{uuid}\n").as_bytes(), 0o600)
+        .and_then(|()| std::fs::File::open(&tmp)?.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        sys::go_path_error("write", &path, &e)
+    })?;
+    sync_dir(&sys::dir(&path))
+}
+
+/// One that says nothing of this computer or its owner: random bits, and the two marks of that kind (RFC 9562, version 4).
+pub fn new_uuid() -> Result<String, String> {
+    let mut h = sys::rand_hex(16);
+    if h.len() != 32 || h == "0".repeat(32) {
+        return Err("no random numbers for a guest's UUID".into());
+    }
+    let variant = ["8", "9", "a", "b"][usize::from(h.as_bytes()[16]) % 4];
+    h.replace_range(12..13, "4");
+    h.replace_range(16..17, variant);
+    Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+}
+
+/// 8-4-4-4-12 hex digits, lower case.
+pub(crate) fn uuid_ok(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+        })
+}
+
+/// The UUID in libvirt's definition of a guest, when that guest starts from `disk` (a throwaway one of the same name does not).
+pub fn uuid_in(xml: &str, disk: &str) -> Option<String> {
+    if !xml.contains(&format!("<source file='{disk}'")) {
+        return None;
+    }
+    let (uuid, _) = xml.split_once("<uuid>")?.1.split_once("</uuid>")?;
+    uuid_ok(uuid).then(|| uuid.into())
 }
 
 // ---- installing Windows on it ----

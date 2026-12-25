@@ -1128,7 +1128,11 @@ def act_cases():
     # and qemu-img opens a guest's own disk and nothing else; libvirt gets as an open file what lies where others than root can change
     # it, as / is in these namespaces, and is told that nothing lies below the image (LIM-61, the same list)
     own_disk = r'json:\{"driver":"qcow2","file":\{"driver":"file","filename":"([^"]*)"\},"backing":null\} '
+    # a guest that stays is asked for by name before it is defined (is it saved with its memory, and which UUID has libvirt's own
+    # definition), and its definition has the UUID of its disk (LIM-60, the same list; run_one looks at the record beside the disk)
     rs_norm = [(r"(?m)^virsh -c qemu:///system (list|net-list --all) --name\n", ""),
+               (r"(?m)^virsh -c qemu:///system (list --name --inactive --with-managed-save|dumpxml --inactive limbo-lab)\n", ""),
+               (r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", ""),
                (r"qemu-img create -u (.*[.]qcow2) 10737418240\b", r"qemu-img create \1"), ("qemu-img resize " + own_disk, r"qemu-img resize -f qcow2 \1 "),
                (r"(virsh -c qemu:///system )dom-fd-associate limbo-lab --name image --pass-fds \d+; start ", r"\1start "),
                (r'(<source file="[^"]*/img/base[.]qcow2") fdgroup="image">', r"\1>"), (r"\n *<backingStore></backingStore>", "")]
@@ -2329,6 +2333,10 @@ def snapshot(work, norm=()):
     return out
 
 
+# a random UUID (RFC 9562, version 4)
+UUID4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+
+
 def run_one(binary, case, base, rust=False):
     work = os.path.join(base, "w")
     sockp = os.path.join(base, "s")
@@ -2395,6 +2403,13 @@ def run_one(binary, case, base, rust=False):
         nothing = hashlib.sha256(b"").hexdigest()[:16]
         left_out = [("starts.lock", "file 600 " + nothing), ("calls.log", "file 644 " + nothing)]
         res["files"] = {k: v for k, v in res["files"].items() if (os.path.basename(k), v) not in left_out}
+        # the UUID of a guest's disk, in a file beside it (LIM-60, the same list): root's alone, and the one of the definition
+        for k in [k for k in res["files"] if k.endswith(".disk.qcow2.uuid")]:
+            uuid = open(os.path.join(work, k)).read()
+            xml = os.path.join(work, k.removesuffix(".disk.qcow2.uuid") + ".domain.xml")
+            if (res["files"][k].startswith("file 600 ") and re.fullmatch(UUID4 + "\n", uuid)
+                    and (not os.path.exists(xml) or f"\n  <uuid>{uuid.strip()}</uuid>\n" in open(xml).read())):
+                del res["files"][k]
         if case["cmd"] == "export":
             # it looks at the manifest's image too, and writes down what that was, as a start does (LIM-61)
             res["files"] = {k: v for k, v in res["files"].items() if not k.startswith("st/image-proofs.json")}

@@ -482,10 +482,20 @@ an answer) needs no entry when no fixture or case reaches it.
     alone and applied nothing (`parity_engine.rs` has the exception by name, `no_room.rs` the full file system);
   - a guest that libvirt saved with its memory goes on at its next start, and a stop gives its memory up (`undefine` once more,
     with `--managed-save`). Go failed at both and removed the guest's network. Libvirt is asked for saved guests
-    (`virsh list --name --inactive --with-managed-save`) only where a guest or its network is there already;
+    (`virsh list --name --inactive --with-managed-save`) where a guest or its network is there already, and since LIM-60 before
+    each start of a guest that stays;
   - the found checksum of a wrong image is told to root only (`admin.sock`, the command line, the event log);
   - a second `take` of one guest, and a fifth of one account, is told `busy`; Go scanned them all at once;
   - JSON is read 64 brackets deep, in Go 10,000: its words for that ("exceeded max depth") are the same.
+- 2026-12-25, which driver a passed-on device had is written to the state folder (`<guest>.drivers`) and compared once for each
+  guest (LIM-63, docs/ARCHITECTURE.md section 4.1): Go kept it in memory, so a run whose start failed was compared a second time
+  without it, and a card that is kept on `vfio-pci` blocked every later start with a device. The file is gone when the guest is,
+  so the comparisons see none. `tests/passed_on_card.rs` has a stand-in for libvirt that gives a card to a guest and back.
+- 2026-12-25, a guest that stays keeps its UUID for as long as it has its disk (LIM-60, docs/ARCHITECTURE.md section 6, "The same
+  computer at each start"); Go's had another one at each start. Its definition has a `<uuid>` line after the name, and the state
+  folder a file `NAME.disk.qcow2.uuid`. For a disk without that file the Rust limbo asks `virsh dumpxml --inactive`. The comparisons
+  look at the file (0600; the command line's also at the UUID in it and in the definition) and leave out the line, the file and the
+  two questions (`dumpxml`, and the one for saved guests). A throwaway guest and a run are defined as Go did.
 
 ## The switch: why not a week of shadow mode
 

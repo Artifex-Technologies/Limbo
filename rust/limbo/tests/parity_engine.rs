@@ -103,10 +103,11 @@ fn engine_matches_go() {
         };
         let what = format!("{op} fail_on={fail:?} {}", s(&sc["manifest"]).chars().skip(150).take(120).collect::<String>());
         d.eq(&format!("error of {what}"), &norm(&err.unwrap_or_default()), &s(&o["error"]));
-        // (whether the guest runs already, and whether its network was left behind, asked before a start since LIM-62 and LIM-61, which
-        // Go never did; they only ask)
+        // (whether the guest runs already, whether its network was left behind and whether libvirt saved it, asked before a start since
+        // LIM-62, LIM-61 and LIM-60, which Go never did; they only ask)
         let mut calls = runner.calls.lock().unwrap().clone();
-        calls.retain(|(n, a, _)| n != "virsh" || a[2..] != ["list", "--name"] && a[2..] != ["net-list", "--all", "--name"]);
+        let asks = ["list --name", "net-list --all --name", "list --name --inactive --with-managed-save"];
+        calls.retain(|(n, a, _)| n != "virsh" || !asks.contains(&a[2..].join(" ").as_str()));
         let calls: Vec<String> = calls.iter().map(|(n, a, stdin)| norm(&format!("{n} {}\n{stdin}", a.join(" ")))).collect();
         let mut want: Vec<String> =
             o["calls"].as_array().map(|a| a.iter().map(|c| format!("{}\n{}", s(&c["cmd"]), s(&c["stdin"]))).collect()).unwrap_or_default();
@@ -140,6 +141,17 @@ fn engine_matches_go() {
             want.push(r#"link.down|lab|{"interface":"vl-lab"}"#.into());
         }
         d.eq(&format!("events of {what}"), &evs.join("\n"), &want.join("\n"));
+        // LIM-60: the UUID of a guest that keeps its disk is in its definition and beside the disk, for root alone; no other has one
+        let of_disk = format!("{dir}/state/lab.disk.qcow2.uuid");
+        let uuid = std::fs::read_to_string(&of_disk).unwrap_or_default();
+        if let Ok(xml) = std::fs::read_to_string(format!("{dir}/state/lab.domain.xml")) {
+            assert_eq!((uuid.is_empty(), xml.contains("<uuid>")), (m.disposable, !m.disposable), "{what}");
+            assert!(m.disposable || xml.contains(&format!("\n  <uuid>{}</uuid>\n", uuid.trim())), "{what}: {uuid}");
+        }
+        if !uuid.is_empty() {
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&of_disk).unwrap().permissions()) & 0o777, 0o600);
+            std::fs::remove_file(&of_disk).unwrap();
+        }
         let mut files = vec![];
         walk(&dir, &mut files, &norm);
         files.sort();

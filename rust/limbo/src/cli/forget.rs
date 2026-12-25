@@ -206,6 +206,12 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
         (Ok(Some(_)), None) if !delete_disk => plan.stays.push((disk.clone(), "its own disk; --delete-disk deletes it too".into())),
         (f, _) => plan.add(&disk, f),
     }
+    // so does the UUID that Windows knows the guest by (LIM-60)
+    let uuid = machine::uuid_path(&disk);
+    match beneath(p.state, &uuid, "its UUID") {
+        Ok(Some(_)) if plan.stays.iter().any(|(s, _)| *s == disk) => plan.stays.push((uuid, "its UUID; it stays with the disk".into())),
+        f => plan.add(&uuid, f),
+    }
     // what a machine remembers belongs to its disk and goes, or stays, with it (LIM-54)
     let of_disk =
         [(&overlay, "its throwaway disk's firmware variables and TPM state"), (&disk, "its firmware variables and its TPM's state")];
@@ -273,11 +279,12 @@ fn gone_from_libvirt(runner: &dyn Runner, m: &Manifest, record: &str) -> Result<
     Ok(())
 }
 
-/// A machine's folders are here (LIM-54): without a record, a deletion that was cut off left them, or an instance was removed
-/// and its disk kept.
+/// A machine's folders (LIM-54) or a guest's UUID (LIM-60) are here: without a record, a deletion that was cut off left them, or an
+/// instance was removed and its disk kept.
 fn left_behind(state: &str, name: &str) -> bool {
     let m = Manifest { name: name.into(), ..Manifest::default() };
-    [virt::overlay_name(&m), virt::persistent_disk_name(&m)].iter().any(|d| !machine::folders(&sys::join(&[state, d])).is_empty())
+    let disks = [virt::overlay_name(&m), virt::persistent_disk_name(&m)].map(|d| sys::join(&[state, &d]));
+    disks.iter().any(|d| !machine::folders(d).is_empty() || machine::exists(&machine::uuid_path(d)))
 }
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
@@ -321,6 +328,10 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
     };
     not_held(p, name)?;
     gone_from_libvirt(runner, &m, &record)?;
+    // (LIM-63: whether its card came back is looked at last)
+    if machine::exists(&crate::hostpolicy::Policy::note_path(p.state, name)) {
+        return Err(format!("forget: {name} was not taken down to the end; nothing is deleted. First: sudo limbo down {record}").into());
+    }
     let plan = plan(p, &m, delete_disk)?;
     // (without a record there may be nothing but a disk that stays)
     if !plan.delete.is_empty() {
@@ -606,6 +617,31 @@ mod tests {
         assert!(h.forget("lab", false, None).0.unwrap_err().contains("no record"));
     }
 
+    /// LIM-60: the UUID that Windows knows a guest by goes with its disk or stays with it, and is named either way. It is enough to know a
+    /// guest by whose instance was removed, so what that left can be deleted.
+    #[test]
+    fn the_uuid_goes_or_stays_with_the_disk() {
+        const UUID: &str = "state/lab.disk.qcow2.uuid";
+        let h = Host::new("uuid");
+        for f in [UUID, "state/lab-2.disk.qcow2.uuid"] {
+            h.write(f, "x");
+        }
+        let (r, out) = h.forget("lab", false, None);
+        r.unwrap();
+        assert!(
+            h.has(UUID) && h.has("state/lab.disk.qcow2") && out.contains("/lab.disk.qcow2.uuid\"  (its UUID; it stays with the disk)"),
+            "{out}"
+        );
+        let (r, out) = h.forget("lab", true, None);
+        r.unwrap();
+        assert!(!h.has(UUID) && !h.has("state/lab.disk.qcow2") && out.contains("/lab.disk.qcow2.uuid\"  (its UUID)"), "{out}");
+        assert!(h.has("state/lab-2.disk.qcow2.uuid") && h.forget("lab", true, None).0.unwrap_err().contains("no record"));
+        // without its disk it says nothing
+        h.write(UUID, "x");
+        h.forget("lab", false, None).0.unwrap();
+        assert!(!h.has(UUID));
+    }
+
     /// Libvirt's log keeper starts a new console log when one is full: the older parts go with it, a file that only looks
     /// like one stays, and so do all of them when the log itself is not this guest's alone.
     #[test]
@@ -671,6 +707,10 @@ mod tests {
         for answer in ["", "y\n", "no\n"] {
             h.refused("lab", Some(answer), "not confirmed");
         }
+        // LIM-63: whether its card is back was not looked at yet
+        h.write("state/lab.drivers", "x");
+        h.refused("lab", None, "was not taken down to the end");
+        std::fs::remove_file(format!("{}/state/lab.drivers", h.root)).unwrap();
         // held while the question waited, and before it
         h.held_meanwhile.store(true, Ordering::Relaxed);
         h.refused("lab", Some("yes\n"), "is held");
