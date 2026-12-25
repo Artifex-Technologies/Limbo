@@ -37,3 +37,20 @@ fn the_wine_on_path_is_a_link_to_limbo() {
     }
     assert_eq!(names.len() + 2, limbo::cli::wine::SHIM_NAMES.len(), "linked: {names:?} (with wine; wine64 is not linked)");
 }
+
+/// LIM-67: QEMU's main loop can lose its wake-ups while it waits with io_uring, so the package has systemd refuse that to both
+/// daemons that may start it, with the error on which QEMU waits another way (without one systemd would kill it).
+#[test]
+fn qemu_is_refused_io_uring_whichever_libvirt_daemon_starts_it() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/arch");
+    let text = std::fs::read_to_string(format!("{dir}/limbo-qemu-io-uring.conf")).unwrap();
+    let set: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(set, ["[Service]", "SystemCallFilter=~io_uring_setup", "SystemCallErrorNumber=EPERM"]);
+    let recipe = std::fs::read_to_string(format!("{dir}/PKGBUILD")).unwrap();
+    let at = recipe.find("\tfor daemon in virtqemud libvirtd; do\n").expect("the loop over both daemons");
+    let line = recipe[at..].lines().nth(1).unwrap().trim_start();
+    assert_eq!(
+        line,
+        "install -Dm644 packaging/arch/limbo-qemu-io-uring.conf \"$pkgdir/usr/lib/systemd/system/$daemon.service.d/limbo-qemu-io-uring.conf\""
+    );
+}

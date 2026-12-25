@@ -345,7 +345,8 @@ license later. The path:
 2. A persistent Windows instance whose base image is an empty disk, with `windows.iso` (attached as a second CD; the
    guest boots the disk first, so an empty disk falls through to it) and the seed CD: `limbo up` installs Windows,
    and the script shuts the guest down when it is done. `limbo screenshot` shows its screen meanwhile (Windows guests
-   get a VGA adapter with no display attached; Linux guests still get none).
+   get a VGA adapter with no display attached; Linux guests still get none). With VirtIO's faster disk and network card:
+   "A Windows guest on VirtIO" below.
 3. `limbo down`, then `limbo export WIN.json OUT.qcow2`: the installed disk as one standalone base image, with the
    SHA-256 for manifests. Disposable Windows guests start from it.
 
@@ -360,8 +361,9 @@ sign-in).
 
 ### The machine of a Windows guest (LIM-54, 2026-12-23)
 
-**No Windows has been installed on the new machine yet**, and nothing below has been seen with Microsoft's own CD; what has
-run is at the end of this section.
+**One Windows 11 has been installed on the new machine** (2026-12-25, with VirtIO; the end of the next section says how). It was
+started without Limbo and libvirt, so what Limbo does around the machine is still only seen with a small CD in the place of
+Windows' (at the end of this section).
 
 The manifest's `machine` says which one a Windows guest gets (a Linux guest has none to choose):
 
@@ -517,6 +519,25 @@ press a button; Setup's own restarts begin from the disk. The key goes to the ru
 gave it, or to none: when somebody takes the guest down meanwhile, the start ends at once, says so and touches nothing more,
 because whoever did it cleans up.
 
+**QEMU waits without io_uring (LIM-67, 2026-12-25).** Since 10.2 QEMU's main loop waits with io_uring, and it can stop watching
+for its own wake-ups: what another thread of QEMU has ready (an answer of the TPM, a block from a disk) then lies there until
+something else wakes the main loop. The firmware of a guest with a TPM asks the TPM hundreds of questions, so 11 of 20 starts
+stood still before the first message, and Limbo gave up after its 30 seconds; the restarts of an installed Windows go through
+the same firmware. It is QEMU's fault ([issue 4581](https://gitlab.com/qemu-project/qemu/-/work_items/4581)), and not the TPM's
+alone: without one, 7 of 10 starts from a CD stood still (plain QEMU on a busy computer). QEMU has no switch for it, but waits
+with epoll, as before 10.2, when the kernel refuses it io_uring. So the package has systemd refuse `io_uring_setup` to the
+libvirt daemon that starts QEMU (`limbo-qemu-io-uring.conf`, a drop-in for `virtqemud.service` and `libvirtd.service`). With
+that, 20 of 20 starts through libvirt went through:
+
+- It counts for every libvirt guest of the computer, Limbo's or not, from the daemon's next start on. `virtqemud` ends by itself
+  two minutes after its last guest; after an update with guests running, pacman's message says how to restart it (guests go on).
+- A guest's definition does not change, so Windows sees no other hardware, and a guest that libvirt saved goes on as it is.
+- A guest has one way less into the computer's kernel, should it ever break out into QEMU.
+- With the I/O APIC in QEMU (`<ioapic driver='qemu'/>`) the starts went through as well (20 of 20), but only because timers then
+  wake the main loop: in one look of ten a wake-up lay there unseen. It would also be a change of the guest's machine.
+- Limbo does not check it: whoever runs libvirt without the package's drop-in has the fault. A guest's QEMU is without io_uring when
+  `sudo ls -l /proc/PID/fd` shows no `io_uring`.
+
 **One at a time.** What Limbo makes for a guest (its network, firewall table, rules, disk) goes by the guest's name, so whoever
 sets a guest up or takes it down has it alone, by two places in `starts.lock` that the kernel frees when the program ends.
 Starts of one guest wait for each other. A start and a stop do too: a stop (`limbo down`) that comes while the guest is set up
@@ -588,6 +609,87 @@ swtpm 0.10.2, a small UEFI CD in the place of Windows'):
 - A restore that could not begin, because something else had the disk open, changed nothing: the guest started as before.
 - Limbo was killed at each of its calls to libvirt and before each of its steps on the files: the next `down` left nothing of
   a throwaway guest, and no disk met another one's TPM.
+
+### A Windows guest on VirtIO (LIM-55, 2026-12-25)
+
+**One Windows 11 has been installed this way**, not yet through `limbo up`; what has run is at the end of this section.
+
+A Windows guest has an emulated SATA disk and an e1000e network card, because Windows has no drivers of its own for VirtIO's, which
+are faster. With `"virtio": true` in its manifest it has VirtIO's. A manifest without the key gives what it always gave, and no
+guest changes by itself: another disk controller and network card are new hardware to Windows and can end its activation.
+
+    limbo virtio-win fetch                                   # once: the pinned CD of drivers, 837 MiB; it says where the file is
+    limbo seed --virtio-win CD.iso --iso SEED.iso WIN.json DIR   # and add the line "virtio": true that it prints
+    sudo limbo up WIN.json                                   # as in the steps above
+
+**The drivers** are those of the [virtio-win](https://github.com/virtio-win/virtio-win-pkg-scripts) project, as Fedora builds them
+(BSD license; signed by Microsoft with its attestation signature). Windows is never downloaded; this CD is, when a person asks
+for it with that command:
+
+- It is pinned in the code by address, size and SHA-256, like the files of `limbo wine-tools fetch` (section 13), and is kept in the
+  same folder. Root may not fetch, and the daemon has no request for it. Each fetch is an event (`virtio-win.fetch`).
+- The project publishes no SHA-256 of this file; the pin was computed from the download on 2026-12-25. Release 0.1.302: those from
+  0.1.285 on damaged what Windows had paged out, until build 295
+  ([issue 1614](https://github.com/virtio-win/kvm-guest-drivers-windows/issues/1614)).
+- `limbo seed` computes the sum each time, and copies from the file that it has open. Another CD is refused, unless its sum is named:
+  `--virtio-win-sha256 HEX`.
+
+**How they get into Windows.** Seven files, 0.5 MB, go onto the seed CD, into the folder `$WinPEDriver$`. Windows Setup looks for a
+folder of that name on every drive, loads the drivers in it before it looks for a disk, and puts them into the Windows that it
+installs ([Microsoft](https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/limitations-dollar-sign-winpedriver-dollar-sign)).
+So Windows is on VirtIO from its first minute, and its controller is never changed afterwards. The answer file is the same with and
+without; it names no drive letter, which nobody could know. The guest does not see the project's CD, and needs no network.
+
+- Only the disk's driver (`viostor`) and the network card's (`NetKVM`) are taken, both from the CD's folder for Windows 10. Those are the
+  same files as the ones for Server 2022; the network driver for Windows 11 needs functions that Windows 10 does not have, and
+  Limbo does not know which Windows is on an ISO. Two versions of one driver must not be there together.
+- Not taken: the guest agent (a door between the guest and the computer), and the drivers for memory ballooning, the serial port,
+  random numbers and input. Nothing here uses them. The display driver (`viogpudo`) is left out too: over SPICE, a guest's screen
+  follows the window's size only when an agent in the guest is connected, and Limbo gives a screen no channel for one.
+
+**What does not fit is refused** before anything is changed. `limbo seed` refuses a manifest with `"virtio": true` when it gets no
+`--virtio-win`. `limbo up` refuses (`gate.blocked`, and `limbo plan` prints it)
+
+- an empty disk with a seed CD that has the drivers and a manifest without the key, or the other way round (Setup would find no disk);
+- a disk whose Windows had the one kind until now, and a manifest that names the other: Windows would stop with a blue screen. Nothing
+  on the disk says which it is, so `up` keeps an empty file beside it, `NAME.disk.qcow2.virtio` (root's alone), for as long as the
+  disk is there. To change over, install Windows anew.
+
+An image has no such file: `limbo export` prints `"virtio": true` for the manifests that start from it, and Limbo cannot tell when
+the line is missing there.
+
+**Its disk file.** What Windows deletes is taken out of the disk's file (`discard="unmap"`), 64 KiB at a time, which is a cluster of
+the file: with QEMU's own 4 KiB, Windows 11 has failed to trim since May 2026
+([issue 1574](https://github.com/virtio-win/kvm-guest-drivers-windows/issues/1574)). When the computer cannot write, because its disk is
+full, for example, the guest is paused (`error_policy="stop"`): this release of the driver can tell Windows that such a write is on the
+disk ([issue 1755](https://github.com/virtio-win/kvm-guest-drivers-windows/issues/1755)). Once there is room again,
+`sudo virsh resume limbo-NAME` lets it go on. The cache stays QEMU's own choice, where what
+Windows flushes is on the computer's disk. There is no thread of its own for the disk (`iothread`): nothing has shown a need for it.
+
+**Analysis runs** are of Linux guests, so nothing is different there. A Windows guest that a person starts for a sample has VirtIO only
+if its manifest says so; a program can see either, and both say that it is in QEMU. No network rule changes.
+
+**Run so far** (2026-12-25):
+
+- A real install: Windows 11 (Enterprise LTSC evaluation, build 26100) from Microsoft's ISO and the seed CD of `limbo seed`, on the
+  `"uefi-tpm"` machine with 4 processors and 8 GiB, without a network to the outside. QEMU ran as an ordinary account with the
+  firmware, TPM, disk and network card that a guest of Limbo's gets, but with half of the interrupt controller in QEMU
+  (`kernel-irqchip=split`): the cure for guests that stand still in the firmware (section 6, "QEMU waits without io_uring") was not
+  there yet. Nobody touched it after the one key that starts from the CD.
+  Setup loaded both drivers from the seed CD, found the disk, restarted twice and shut down when it was done, after 40 minutes on a
+  busy computer. The installed Windows has both drivers in its driver store and in use, the files as on the seed CD. It started again to its
+  sign-in screen and went off at the power button. No read, write or trim failed; trimming had taken 75 GiB back out of the disk's
+  file, which ended at 10 GiB for a disk of 64 GiB and has no errors.
+- `limbo seed` with the real CD: the seven files are on the seed CD, byte for byte, and `limbo plan` finds them there. Both Windows ISOs at
+  hand (builds 26100 and 26300) have the part of Setup that looks for `$WinPEDriver$` on every drive.
+- With the real libvirt 12.10 and QEMU 11.2 in a container without KVM, and a small UEFI CD in the place of Windows': both machines start on
+  VirtIO, with an empty disk the firmware goes on to the CD, and QEMU gets the settings above. A guest without the key has the SATA
+  disk and the e1000e card.
+- Power cuts, without Windows: a disk file like a guest's own got random writes, discards and flushes from `qemu-io`, and QEMU's
+  `blklogwrites` recorded what reached the file. The file was then put together as after a cut at a random moment, with any part of what
+  had not been flushed. In 2,000 cuts with trimming nothing that had been flushed was lost and the qcow2 was never damaged, as in 2,000
+  without. (Unlike without, a block that was trimmed and not flushed yet can hold anything after a cut, as on an SSD.) The same check
+  with the flushes left out found damage at once. The writes came one after another, never several at once.
 
 ## 7. Components
 

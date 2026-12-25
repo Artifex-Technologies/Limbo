@@ -92,6 +92,14 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **Who:** provided by Yggdrasil.
 - **Where:** `packaging/arch/limbo-image-verify-gametime.conf`.
 
+## libvirt's daemon (Limbo's package adds a drop-in)
+
+- **What:** since 2026-12-25 (LIM-67) systemd refuses `io_uring_setup` (EPERM) to `virtqemud.service` and `libvirtd.service`, so no
+  guest's QEMU on the computer waits with io_uring (docs/ARCHITECTURE.md section 6 says why). A disk with `io='io_uring'` in a libvirt
+  guest of somebody's own does not start then; Limbo defines none.
+- **Who:** every libvirt guest of the computer, on Labyrinth OS and LykanOS too.
+- **Where:** `packaging/arch/limbo-qemu-io-uring.conf`.
+
 ## Containment (Limbo reads Heimdall's lock)
 
 - **What:** while Heimdall's lock `/etc/heimdall/contained` exists, Limbo stops the runs Sarina's agents started and refuses

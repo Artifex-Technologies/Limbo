@@ -380,7 +380,7 @@ impl Run<'_> {
         dx::RELEASES
             .into_iter()
             .filter(|r| if r.name == dx::DXVK.name { self.options.dxvk } else { self.options.vkd3d_proton })
-            .filter(|r| fresh || rec.dx(r.name) != r.version)
+            .filter(|r| fresh || rec.dx(r.name) != r.pin.version)
             .collect()
     }
 
@@ -391,7 +391,7 @@ impl Run<'_> {
             if !prefix::exists(&dx::archive(&self.dirs, rel)) {
                 return Err(format!(
                     "wine: {} {} is not on this computer yet, and a run fetches nothing: limbo wine-tools fetch {}",
-                    rel.title, rel.version, rel.name
+                    rel.pin.title, rel.pin.version, rel.name
                 ));
             }
         }
@@ -534,17 +534,23 @@ impl Run<'_> {
         let g = guest(name);
         for rel in self.dx_due() {
             let id = rec.id.as_str();
-            self.emit(WINE_SETUP, &g, crate::detail([("run", id), ("step", rel.name), ("version", rel.version), ("sha256", rel.sha256)]))
-                .map_err(|e| (1, format!("wine: the event log could not be written, so nothing was run: {e}")))?;
+            self.emit(
+                WINE_SETUP,
+                &g,
+                crate::detail([("run", id), ("step", rel.name), ("version", rel.pin.version), ("sha256", rel.pin.sha256)]),
+            )
+            .map_err(|e| (1, format!("wine: the event log could not be written, so nothing was run: {e}")))?;
             let _ = writeln!(
                 std::io::stderr(),
                 "limbo wine: putting {} {} ({}) into prefix {}...",
-                rel.title,
-                rel.version,
+                rel.pin.title,
+                rel.pin.version,
                 rel.what,
                 quote(name)
             );
-            let unpacked = dx::verify(rel, &dx::archive(&self.dirs, rel))
+            let unpacked = rel
+                .pin
+                .verify(&dx::archive(&self.dirs, rel))
                 .map_err(|e| format!("wine: {e}: fetch it again (limbo wine-tools fetch {})", rel.name))
                 .and_then(|f| {
                     let dir = dx::unpack_dir(&self.dirs).map_err(|e| format!("wine: {e}"))?;
@@ -569,7 +575,7 @@ impl Run<'_> {
             }
             let path = self.dirs.record_file(name);
             let mut cur = prefix::read_prefix_record(&path).unwrap_or_default();
-            *cur.dx(rel.name) = rel.version.to_string();
+            *cur.dx(rel.name) = rel.pin.version.to_string();
             cur.updated = Time::now().utc();
             prefix::write_prefix_record(&path, &cur).map_err(|e| (1, e))?;
         }
@@ -844,12 +850,12 @@ impl Run<'_> {
             if prefix::exists(&a) {
                 out.push_str(&format!(
                     "# {} {} ({}) would be put into the prefix from {a}, checked against its pinned SHA-256 {} first\n",
-                    rel.title, rel.version, rel.what, rel.sha256
+                    rel.pin.title, rel.pin.version, rel.what, rel.pin.sha256
                 ));
             } else {
                 out.push_str(&format!(
                     "# {} {} ({}) is not fetched yet, so the run would refuse: limbo wine-tools fetch {}\n",
-                    rel.title, rel.version, rel.what, rel.name
+                    rel.pin.title, rel.pin.version, rel.what, rel.name
                 ));
             }
         }

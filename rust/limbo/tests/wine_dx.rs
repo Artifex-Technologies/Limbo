@@ -3,7 +3,8 @@
 //! a regular file inside the release's own folder, and the setup step puts the DLLs into the prefix's system folders
 //! and writes a `native` override for each (a stand-in `wine` records what it is asked).
 
-use limbo::wine::dx::{self, Fetched, Release};
+use limbo::pinned::{Fetched, Pinned};
+use limbo::wine::dx::{self, Release};
 use limbo::wine::{sandbox, Dirs, Options};
 use std::cell::Cell;
 use std::io::Write;
@@ -67,12 +68,14 @@ fn release(top: &str, ext: &str, bytes: &[u8]) -> &'static Release {
     let _ = std::fs::remove_file(&f);
     Box::leak(Box::new(Release {
         name: "dxvk",
-        title: "DXVK",
         what: "Direct3D 8 to 11 through Vulkan",
-        version: "9.9",
-        url: leak(format!("https://example.invalid/{top}{ext}")),
-        size: bytes.len() as u64,
-        sha256: leak(sum),
+        pin: Pinned {
+            title: "DXVK",
+            version: "9.9",
+            url: leak(format!("https://example.invalid/{top}{ext}")),
+            size: bytes.len() as u64,
+            sha256: leak(sum),
+        },
         top: leak(top.to_string()),
         dir64: "x64",
         dir32: "x32",
@@ -115,13 +118,13 @@ fn a_fetch_keeps_only_the_pinned_archive() {
     let calls = Cell::new(0);
     let fetch = |url: &str, f: &std::fs::File| {
         calls.set(calls.get() + 1);
-        assert_eq!(url, rel.url);
+        assert_eq!(url, rel.pin.url);
         copy_of(bytes)(url, f)
     };
-    assert_eq!(dx::fetch(rel, &d, &fetch), Ok(Fetched::Fetched));
+    assert_eq!(rel.pin.fetch(&dx::store(&d), &fetch), Ok(Fetched::Fetched));
     assert_eq!(std::fs::read(dx::archive(&d, rel)).unwrap(), bytes);
     // there already, with its sum: nothing is downloaded again
-    assert_eq!(dx::fetch(rel, &d, &fetch), Ok(Fetched::Present));
+    assert_eq!(rel.pin.fetch(&dx::store(&d), &fetch), Ok(Fetched::Present));
     assert_eq!(calls.get(), 1);
     let store = dx::store(&d);
     assert_eq!(std::fs::metadata(&store).unwrap().permissions().mode() & 0o777, 0o700);
@@ -131,24 +134,27 @@ fn a_fetch_keeps_only_the_pinned_archive() {
     *other.last_mut().unwrap() ^= 1;
     let other: &'static [u8] = Box::leak(other.into_boxed_slice());
     let rel2 = release("dxvk-9.9", ".tar.gz", bytes);
-    let rel2 = Box::leak(Box::new(Release { url: "https://example.invalid/other-9.9.tar.gz", ..clone(rel2) }));
-    let e = dx::fetch(rel2, &d, &copy_of(other)).unwrap_err();
-    assert!(e.contains("has SHA-256") && e.contains(&format!("not the pinned {}", rel2.sha256)) && e.ends_with("nothing was kept"), "{e}");
-    let e = dx::fetch(rel2, &d, &copy_of(&bytes[1..])).unwrap_err();
+    let rel2 = Box::leak(Box::new(Release { pin: Pinned { url: "https://example.invalid/other-9.9.tar.gz", ..rel2.pin }, ..clone(rel2) }));
+    let e = rel2.pin.fetch(&dx::store(&d), &copy_of(other)).unwrap_err();
+    assert!(
+        e.contains("has SHA-256") && e.contains(&format!("not the pinned {}", rel2.pin.sha256)) && e.ends_with("nothing was kept"),
+        "{e}"
+    );
+    let e = rel2.pin.fetch(&dx::store(&d), &copy_of(&bytes[1..])).unwrap_err();
     assert!(e.contains("not a file of the pinned"), "{e}");
-    let e = dx::fetch(rel2, &d, &|_: &str, _: &std::fs::File| Err("the download failed".to_string())).unwrap_err();
+    let e = rel2.pin.fetch(&dx::store(&d), &|_: &str, _: &std::fs::File| Err("the download failed".to_string())).unwrap_err();
     assert!(e.starts_with("the download failed"), "{e}");
     let left: Vec<String> = std::fs::read_dir(&store).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(left, ["dxvk-9.9.tar.gz"], "only the good archive is in the store");
     // a file in the archive's place that is not the pinned one is replaced by a good download, never used
     std::fs::write(dx::archive(&d, rel), b"tampered").unwrap();
-    assert!(dx::verify(rel, &dx::archive(&d, rel)).is_err());
-    assert_eq!(dx::fetch(rel, &d, &fetch), Ok(Fetched::Fetched));
+    assert!(rel.pin.verify(&dx::archive(&d, rel)).is_err());
+    assert_eq!(rel.pin.fetch(&dx::store(&d), &fetch), Ok(Fetched::Fetched));
     // and an archive's place that is a link is not followed
     std::fs::remove_file(dx::archive(&d, rel)).unwrap();
     std::os::unix::fs::symlink(format!("{root}/elsewhere"), dx::archive(&d, rel)).unwrap();
     std::fs::write(format!("{root}/elsewhere"), bytes).unwrap();
-    assert!(dx::verify(rel, &dx::archive(&d, rel)).is_err(), "a link is not followed");
+    assert!(rel.pin.verify(&dx::archive(&d, rel)).is_err(), "a link is not followed");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -165,7 +171,7 @@ fn unpacking_takes_only_folders_and_files_inside_the_release() {
         let rel = release("dxvk-9.9", ".tar.gz", &bytes);
         let path = format!("{root}/a.tar.gz");
         std::fs::write(&path, &bytes).unwrap();
-        let f = dx::verify(rel, &path).unwrap();
+        let f = rel.pin.verify(&path).unwrap();
         let dest = dx::unpack_dir(&d).unwrap();
         (dx::unpack(rel, &f, &dest), dest)
     };
@@ -213,7 +219,7 @@ fn unpacking_takes_only_folders_and_files_inside_the_release() {
     let path = format!("{root}/cut.tar.gz");
     std::fs::write(&path, &bytes).unwrap();
     let dest = dx::unpack_dir(&d).unwrap();
-    let err = dx::unpack(rel, &dx::verify(rel, &path).unwrap(), &dest).unwrap_err();
+    let err = dx::unpack(rel, &rel.pin.verify(&path).unwrap(), &dest).unwrap_err();
     assert!(err.ends_with("the archive ends before its end"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -232,7 +238,7 @@ fn a_zstd_archive_is_read_too() {
     let path = format!("{root}/a.tar.zst");
     std::fs::write(&path, &bytes).unwrap();
     let dest = dx::unpack_dir(&d).unwrap();
-    dx::unpack(rel, &dx::verify(rel, &path).unwrap(), &dest).unwrap();
+    dx::unpack(rel, &rel.pin.verify(&path).unwrap(), &dest).unwrap();
     assert_eq!(std::fs::read_to_string(format!("{dest}/x32/dxgi.dll")).unwrap(), "MZ x32 dxgi");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -249,7 +255,7 @@ fn the_setup_step_writes_the_dlls_and_their_overrides() {
     let path = format!("{root}/a.tar.gz");
     std::fs::write(&path, &bytes).unwrap();
     let dest = dx::unpack_dir(&d).unwrap();
-    dx::unpack(rel, &dx::verify(rel, &path).unwrap(), &dest).unwrap();
+    dx::unpack(rel, &rel.pin.verify(&path).unwrap(), &dest).unwrap();
 
     let prefix = format!("{root}/prefix");
     for sys in ["system32", "syswow64"] {
@@ -356,7 +362,7 @@ fn a_run_takes_them_only_from_a_fetch() {
         t.contains(&format!(
             "# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) would be put into the prefix from {}, checked against its pinned SHA-256 {} first\n",
             dx::archive(&d, &dx::DXVK),
-            dx::DXVK.sha256
+            dx::DXVK.pin.sha256
         )),
         "{t}"
     );

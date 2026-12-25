@@ -132,6 +132,10 @@ pub struct Manifest {
     /// A Windows guest's machine: [`MACHINE_UEFI_TPM`], [`MACHINE_BIOS`], or empty for a guest from before the key. Its disk
     /// was installed for one of them and starts on that one only.
     pub machine: String,
+    /// A Windows guest's disk and network card are VirtIO's, which are faster than the emulated SATA disk and e1000e card it has
+    /// otherwise, and for which Windows needs drivers from its seed CD (LIM-55). Its disk was installed with one of the two and
+    /// starts with that one only. A Linux guest has VirtIO's always.
+    pub virtio: bool,
 }
 go_struct!(Manifest as "manifest.Manifest" {
     name: "name" => "string", os: "os" => "string", image: "image" => "manifest.Image", cpus: "cpus" => "int",
@@ -141,6 +145,7 @@ go_struct!(Manifest as "manifest.Manifest" {
     access: "access" => "manifest.Access", app: "app" => "manifest.App", provision: "provision" => "manifest.Provision",
     windows: "windows" => "manifest.Windows", devices: "devices" => "manifest.Devices", display: "display" => "bool",
     media_iso: "media_iso" => "string", machine: "machine" => "string",
+    virtio: "virtio" => "bool",
 });
 
 fn opt_strs(v: &Option<Vec<String>>) -> String {
@@ -195,6 +200,7 @@ impl Manifest {
             .bool_omit("display", self.display)
             .str_omit("media_iso", &self.media_iso)
             .str_omit("machine", &self.machine)
+            .bool_omit("virtio", self.virtio)
             .end()
     }
 
@@ -278,6 +284,9 @@ impl Manifest {
         }
         if !self.machine.is_empty() && self.os != OS_WINDOWS {
             return Err("manifest: machine is for Windows guests only".into());
+        }
+        if self.virtio && self.os != OS_WINDOWS {
+            return Err("manifest: virtio is for Windows guests only (a Linux guest has a VirtIO disk and network card always)".into());
         }
         if !self.provision.host_key.is_empty() && !host_key_ok(&self.provision.host_key) {
             return Err("manifest: provision.host_key must be one line \"ssh-ed25519 AAAA...\" (as limbo seed prints it)".into());

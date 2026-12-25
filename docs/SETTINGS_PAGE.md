@@ -278,7 +278,8 @@ than the manifest's or says that its content is in another file: QEMU's account 
 one with its disk. A snapshot holds them, a restore brings them back, free-space deletes them. When they are missing (a restore
 was cut off), start, snapshot and a restore without them are refused (the last two with `no_disk`) and the message says what to do.
 A start is also refused when the machine does not fit the disk, the seed CD or this computer; the remedy names the commands that
-help. The start that installs Windows answers only after the firmware has started the CD, up to 32 seconds later than other starts,
+help. The same goes for a disk that Windows was installed on with the other kind of disk than the manifest's (`virtio`, LIM-55). The
+start that installs Windows answers only after the firmware has started the CD, up to 32 seconds later than other starts,
 and a stop sent to the daemon meanwhile waits ten seconds at most and then answers `running`: send it again. A hold does not wait.
 
 ### Root only (admin.sock; from the page: `pkexec limbo ...`)

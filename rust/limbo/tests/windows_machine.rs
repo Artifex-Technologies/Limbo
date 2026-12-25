@@ -3085,3 +3085,127 @@ fn a_saved_guest_without_its_network_is_not_defined_over() {
     assert!(h.up(&m).is_ok() && h.libvirt().saved.is_empty());
     assert_eq!(h.uuids(), vec![h.written(); 2]);
 }
+
+// ---- VirtIO's disk and network card (LIM-55) ----
+
+const NOTE: &str = "win.disk.qcow2.virtio";
+const VIRTIO: &str = r#","virtio":true"#;
+
+impl Host {
+    /// The seed CD of `limbo seed --virtio-win`: with the disk's driver, or its description that names it.
+    fn seed_cd_with_drivers(&self, machine: &'static str) {
+        self.seed_cd(machine);
+        let cd = std::fs::File::options().append(true).open(format!("{}/seed.iso", self.dir));
+        std::io::Write::write_all(&mut cd.unwrap(), b"SourceDisksFiles\r\nviostor.sys = 1\r\n").unwrap();
+    }
+    /// The disk's bus and the network card's model that the last start defined.
+    fn hardware(&self) -> (String, String) {
+        let xml = std::fs::read_to_string(self.state("win.domain.xml")).unwrap();
+        let disk = between(&xml, "device=\"disk\"", "</disk>").unwrap();
+        let card = between(&xml, "<interface", "</interface>").unwrap();
+        (between(&disk, "bus=\"", "\"").unwrap(), between(&card, "<model type=\"", "\"").unwrap())
+    }
+    fn noted(&self) -> bool {
+        machine::exists(&self.state(NOTE))
+    }
+}
+
+/// A Windows starts with the kind of disk that it is installed on: the seed CD says it for an empty disk, and the note beside the
+/// disk for one that is not. Anything else is refused with what to do, before anything is made, on both machines.
+#[test]
+fn a_windows_gets_the_kind_of_disk_it_was_installed_on() {
+    for machine in ["uefi-tpm", "bios"] {
+        let there = if machine == "bios" { On::Bios } else { On::Uefi };
+        for (cd, drivers, more, refused) in [
+            (true, true, VIRTIO, None),
+            (true, true, "", Some("add \"virtio\": true to the manifest")),
+            (true, false, VIRTIO, Some("make the CD again with them (limbo seed --virtio-win CD)")),
+            (true, false, "", None),
+            // (a CD of the person's own making, or none: Limbo cannot tell)
+            (false, false, VIRTIO, None),
+        ] {
+            let h = Host::new(On::Nothing);
+            match (cd, drivers) {
+                (true, true) => h.seed_cd_with_drivers(machine),
+                (true, false) => h.seed_cd(machine),
+                _ => (),
+            }
+            let what = format!("{machine} {cd} {drivers} {more:?}");
+            let (m, other) = (
+                h.manifest(&Win { machine, more, ..NEW }),
+                h.manifest(&Win { machine, more: if more.is_empty() { VIRTIO } else { "" }, ..NEW }),
+            );
+            if let Some(want) = refused {
+                let Err(EngineErr::Machine(e)) = h.eng.up(&Ctx::background(), &mut m.clone()) else { panic!("{what} started") };
+                assert_eq!(e.by_hand, want, "{what}");
+                assert!(e.instance.starts_with(want) && h.calls().is_empty() && h.left().is_empty(), "{what}: {e:?}");
+                continue;
+            }
+            h.up(&m).expect(&what);
+            let kind = if more.is_empty() { ("sata", "e1000e") } else { ("virtio", "virtio") };
+            let same = || {
+                let (disk, card) = h.hardware();
+                assert_eq!(((disk.as_str(), card.as_str()), h.noted()), (kind, !more.is_empty()), "{what}");
+            };
+            same();
+            // nothing is on the disk yet: another CD and another line may still change it
+            h.down(&m).unwrap();
+            h.write_disk(there);
+            // Windows is there, and its seed CD says nothing any more
+            let _ = std::fs::remove_file(format!("{}/seed.iso", h.dir));
+            let now = std::fs::read(h.state("win.disk.qcow2")).unwrap();
+            h.calls();
+            let e = h.up(&other).unwrap_err();
+            let (has, change) = if more.is_empty() { ("an emulated disk", "take") } else { ("a VirtIO disk", "add") };
+            assert!(
+                e.contains(&format!("win.disk.qcow2 has until now had {has}")) && e.contains(&format!("{change} \"virtio\": true ")),
+                "{e}"
+            );
+            assert!(e.ends_with("or install Windows anew on an empty disk") && h.calls().is_empty(), "{e}");
+            assert_eq!(std::fs::read(h.state("win.disk.qcow2")).unwrap(), now);
+            h.up(&m).expect(&what);
+            same();
+            h.down(&m).unwrap();
+        }
+    }
+}
+
+/// The note is there for as long as the disk is: it goes with it, and a new disk may be of the other kind. A guest from before has none,
+/// and gets none by itself. A disposable guest has none: its manifest, and its image, say it anew at each start.
+#[test]
+fn the_note_of_virtio_lives_as_long_as_the_disk() {
+    let h = Host::new(On::Uefi);
+    let root = Caller { admin: true, ..Default::default() };
+    let (old, new) = (h.manifest(&NEW), h.manifest(&Win { more: VIRTIO, ..NEW }));
+    for m in [&new, &old, &new] {
+        h.svc.add(m, "", &root).unwrap();
+        for _ in 0..2 {
+            assert!(h.svc.start("win", &root, instances::Start::AsSet).unwrap().running);
+            assert_eq!((h.noted(), h.hardware().0 == "virtio"), (m.virtio, m.virtio));
+            h.svc.stop("win", &root).unwrap();
+        }
+        if m.virtio {
+            assert_eq!(std::fs::metadata(h.state(NOTE)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // registered anew it is the same guest; the other kind of disk is refused
+        h.svc.remove("win", false, &root).unwrap();
+        assert_eq!(h.noted(), m.virtio);
+        assert!(h.up(if m.virtio { &old } else { &new }).is_err());
+        h.svc.add(m, "", &root).unwrap();
+        h.svc.remove("win", true, &root).unwrap();
+        assert!(!h.left().iter().any(|f| f.starts_with("win.disk")), "{:?}", h.left());
+    }
+    // a disk that was deleted by hand leaves a note behind, which says nothing about the next one
+    h.up(&new).unwrap();
+    h.down(&new).unwrap();
+    std::fs::remove_file(h.state("win.disk.qcow2")).unwrap();
+    h.up(&old).unwrap();
+    assert!(!h.noted() && h.hardware().0 == "sata");
+    h.down(&old).unwrap();
+
+    let thrown = h.manifest(&Win { more: VIRTIO, disposable: true, ..NEW });
+    h.up(&thrown).unwrap();
+    assert!(h.hardware().0 == "virtio" && !h.left().iter().any(|f| f.ends_with(".virtio")), "{:?}", h.left());
+    h.down(&thrown).unwrap();
+    h.up(&old).unwrap();
+}

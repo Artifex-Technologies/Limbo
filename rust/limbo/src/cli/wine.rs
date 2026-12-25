@@ -7,8 +7,9 @@ use super::commands::{Fail, Io};
 use super::flags::FlagSet;
 use super::local::default_state_dir;
 use crate::events::{self, Emitter};
+use crate::pinned::{Fetched, Pinned};
 use crate::wine::{self, profile, run::Run, Dirs, Flags};
-use crate::{sys, Detail};
+use crate::{sys, virtio, Detail};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 
@@ -305,43 +306,70 @@ pub fn tools(args: &[String], io: &mut Io) -> Result<(), Fail> {
     if rels.is_empty() {
         rels = wine::dx::RELEASES.to_vec();
     }
+    let rels: Vec<(&str, &Pinned)> = rels.iter().map(|r| (r.name, &r.pin)).collect();
+    fetch("wine-tools", WINE_FETCH, &rels, &fs.str("state-dir"), io)
+}
+
+const VIRTIO_USAGE: &str = "usage: limbo virtio-win fetch   (the pinned CD of VirtIO drivers for Windows, for limbo seed --virtio-win)";
+
+/// The event of a fetch of the drivers (LIM-55), in the person's own log.
+pub const VIRTIO_FETCH: &str = "virtio-win.fetch";
+
+/// `limbo virtio-win fetch` (LIM-55): the pinned CD with the VirtIO drivers for Windows, as `limbo wine-tools fetch` fetches.
+pub fn virtio_win(args: &[String], io: &mut Io) -> Result<(), Fail> {
+    let mut fs = FlagSet::new("virtio-win");
+    fs.usage_header(VIRTIO_USAGE);
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log");
+    let mut stderr = vec![];
+    let r = fs.parse(args, &mut stderr);
+    let _ = io.err.write_all(&stderr);
+    if r.map_err(Fail::Msg)? != ["fetch"] {
+        return Err(VIRTIO_USAGE.into());
+    }
+    fetch("virtio-win", VIRTIO_FETCH, &[("virtio-win", &virtio::VIRTIO_WIN)], &fs.str("state-dir"), io)?;
+    let _ =
+        writeln!(io.out, "its drivers go onto a Windows guest's seed CD: limbo seed --virtio-win THAT_FILE --iso SEED.iso MANIFEST DIR");
+    Ok(())
+}
+
+/// Fetches pinned files into Limbo's folder in the person's cache, as the person, and logs each as `event`.
+fn fetch(cmd: &str, event: &str, pins: &[(&str, &Pinned)], state: &str, io: &mut Io) -> Result<(), Fail> {
     if io.euid == 0 {
-        return Err("wine-tools: refusing to fetch as root; run it as yourself, as limbo wine runs".into());
+        return Err(Fail::Msg(format!("{cmd}: refusing to fetch as root; run it as yourself")));
     }
     let home = (io.env)("HOME");
     if !home.starts_with('/') || home == "/" {
-        return Err("wine-tools: no home folder ($HOME), so no cache to keep the archives in".into());
+        return Err(Fail::Msg(format!("{cmd}: no home folder ($HOME), so no cache to keep the files in")));
     }
-    let state = fs.str("state-dir");
-    let dirs = Dirs::default_dirs(io.env, &home, &state);
-    let log_path = sys::join(&[&state, "events.jsonl"]);
-    let log = events::Logger::open_go(&log_path)
-        .map_err(|e| format!("wine-tools: the event log could not be opened, so nothing was fetched: {e}"))?;
+    let store = wine::dx::store(&Dirs::default_dirs(io.env, &home, state));
+    let log_path = sys::join(&[state, "events.jsonl"]);
+    let log =
+        events::Logger::open_go(&log_path).map_err(|e| format!("{cmd}: the event log could not be opened, so nothing was fetched: {e}"))?;
     let mut failed = false;
-    for rel in rels {
-        let curl = wine::dx::curl(rel);
+    for (name, pin) in pins {
+        let curl = pin.curl();
         let say = |url: &str, f: &std::fs::File| {
-            eprintln!("limbo wine-tools: fetching {} {} from {url} ({} bytes)...", rel.title, rel.version, rel.size);
+            eprintln!("limbo {cmd}: fetching {} from {url} ({} bytes)...", pin.label(), pin.size);
             curl(url, f)
         };
-        let r = wine::dx::fetch(rel, &dirs, &say);
-        let path = wine::dx::archive(&dirs, rel);
+        let r = pin.fetch(&store, &say);
+        let path = sys::join(&[&store, pin.file()]);
         let mut d: Detail =
-            crate::detail([("name", rel.name), ("version", rel.version), ("url", rel.url), ("sha256", rel.sha256), ("path", &path)]);
+            crate::detail([("name", name), ("version", pin.version), ("url", pin.url), ("sha256", pin.sha256), ("path", &path)]);
         match &r {
             Ok(how) => {
-                let what = if *how == wine::dx::Fetched::Present { "already here" } else { "fetched" };
+                let what = if *how == Fetched::Present { "already here" } else { "fetched" };
                 d.insert("result".into(), what.replace(' ', "_"));
-                let _ = writeln!(io.out, "{} {}: {what}, SHA-256 {} as pinned: {path}", rel.title, rel.version, rel.sha256);
+                let _ = writeln!(io.out, "{}: {what}, SHA-256 {} as pinned: {path}", pin.label(), pin.sha256);
             }
             Err(e) => {
                 d.insert("result".into(), "refused".into());
                 d.insert("reason".into(), wine::record::clean(e.as_bytes(), 300));
-                let _ = writeln!(io.err, "limbo wine-tools: {e}");
+                let _ = writeln!(io.err, "limbo {cmd}: {e}");
                 failed = true;
             }
         }
-        log.emit(WINE_FETCH, "", d).map_err(|e| format!("write {log_path}: {}", sys::go_err(&e)))?;
+        log.emit(event, "", d).map_err(|e| format!("write {log_path}: {}", sys::go_err(&e)))?;
     }
     if failed {
         return Err(Fail::Silent);

@@ -1,4 +1,4 @@
-//! `limbo seed MANIFEST DIR [--iso F]` (cmd/limbo/main.go: seed, seedWindows, guestHostKey, newPassword): the guest's
+//! `limbo seed MANIFEST DIR [--iso F] [--virtio-win CD]` (cmd/limbo/main.go: seed, seedWindows, guestHostKey, newPassword): the guest's
 //! host key pair made once in DIR, then a Linux guest's cloud-init files or a Windows guest's answer file and
 //! first-logon script, and with --iso the CD that carries them (xorriso). Same output, errors and files as Go, except
 //! that every file holding the guest's private key or password is owner-only, the CD included, and the CD holds only
@@ -7,7 +7,8 @@
 use super::commands::{trim_space, Fail, Io};
 use super::goexec;
 use crate::manifest::{self, Manifest};
-use crate::{gotext, license, provision, sys};
+use crate::{gotext, license, provision, sys, virtio};
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -138,11 +139,20 @@ fn guest_host_key(m: &Manifest, dir: &str, io: &mut Io) -> Result<Option<(Vec<u8
     Ok(Some((pb, public)))
 }
 
-pub fn seed(m: &Manifest, dir: &str, iso: &str, io: &mut Io) -> Result<(), Fail> {
+/// The CD of the virtio-win project that `limbo seed` takes a Windows guest's drivers from, and its SHA-256 when it is not the
+/// pinned one.
+#[derive(Default)]
+pub struct VirtioWin {
+    pub cd: String,
+    pub sha256: String,
+}
+
+pub fn seed(m: &Manifest, dir: &str, iso: &str, drivers: &VirtioWin, io: &mut Io) -> Result<(), Fail> {
+    let drivers = drivers_cd(m, drivers)?;
     sys::go_mkdir_all(dir, 0o700)?;
     let hk = guest_host_key(m, dir, io)?;
     if m.os == manifest::OS_WINDOWS {
-        return seed_windows(m, dir, iso, hk, io);
+        return seed_windows(m, dir, iso, drivers, hk, io);
     }
     let s = provision::build_with_host_key(m, hk.as_ref().map(|(p, u)| (p.as_slice(), u.as_slice())))?;
     let mut files = vec![];
@@ -166,7 +176,7 @@ fn seed_cd(iso: &str, files: &[String], pack: impl FnOnce(&[String]) -> Result<(
     provision::private_cd(iso, || pack(files))
 }
 
-/// xorriso as mkisofs: each of `files` at the CD's root under its own name, and nothing else.
+/// xorriso as mkisofs: each of `files` at the CD's root under its own name (of a folder, what is in it), and nothing else.
 fn xorriso(iso: &str, label: &str, files: &[String]) -> Result<(), Fail> {
     let mut args: Vec<String> = ["-as", "mkisofs", "-o", iso, "-V", label, "-J", "-r"].iter().map(|s| s.to_string()).collect();
     args.extend(files.iter().cloned());
@@ -174,7 +184,28 @@ fn xorriso(iso: &str, label: &str, files: &[String]) -> Result<(), Fail> {
     r.map_err(|e| Fail::Msg(format!("xorriso: {e}: {}", gotext::lossy(&out))))
 }
 
-fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>)>, io: &mut Io) -> Result<(), Fail> {
+/// The open CD with the drivers, looked at before anything is written; None for a guest without VirtIO.
+fn drivers_cd(m: &Manifest, from: &VirtioWin) -> Result<Option<File>, Fail> {
+    let windows = m.os == manifest::OS_WINDOWS;
+    match (windows, from.cd.is_empty()) {
+        (true, false) => Ok(Some(virtio::open_cd(&from.cd, &from.sha256).map_err(|e| format!("seed: {e}"))?)),
+        (true, true) if m.virtio => Err("seed: the manifest says \"virtio\": true, and Windows has no drivers for that: name the CD that \
+                                         has them with --virtio-win CD (limbo virtio-win fetch downloads it and says where it is)"
+            .into()),
+        (false, false) => Err("seed: --virtio-win is for Windows guests: Linux has these drivers".into()),
+        _ if !from.sha256.is_empty() => Err("seed: --virtio-win-sha256 goes with --virtio-win CD".into()),
+        _ => Ok(None),
+    }
+}
+
+fn seed_windows(
+    m: &Manifest,
+    dir: &str,
+    iso: &str,
+    drivers: Option<File>,
+    hk: Option<(Vec<u8>, Vec<u8>)>,
+    io: &mut Io,
+) -> Result<(), Fail> {
     let pw_path = sys::join(&[dir, WINDOWS_PASSWORD_FILE]);
     let pw = match read_file(&pw_path) {
         Ok(b) => b,
@@ -199,6 +230,13 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
             gotext::quote(&m.machine)
         );
     }
+    if drivers.is_some() && !m.virtio {
+        let _ = writeln!(
+            io.err,
+            "virtio: add this to {}'s manifest (limbo up refuses to install from this CD without it):\n  \"virtio\": true",
+            m.name
+        );
+    }
     let mut files = provision::build_windows(&m, &o)?;
     files.sort_by(|a, b| a.0.cmp(&b.0)); // Go writes them sorted by name since 2026-11-11 (a map's order before)
     let cd = sys::join(&[dir, "cd"]);
@@ -209,10 +247,17 @@ fn seed_windows(m: &Manifest, dir: &str, iso: &str, hk: Option<(Vec<u8>, Vec<u8>
         write_private(&p, body)?;
         on_cd.push(p);
     }
+    // (a folder's name puts what is in it on the CD)
+    let more = sys::join(&[dir, "cd-virtio"]);
+    crate::machine::remove(&more)?;
+    if let Some(cd) = &drivers {
+        virtio::copy(cd, &more).map_err(|e| format!("seed: {e}"))?;
+        on_cd.push(more);
+    }
     let _ = writeln!(io.out, "{}", which_edition(&assigned));
     let _ = writeln!(io.out, "the local account {}'s password is in {pw_path} (limbo launch asks for it)", gotext::quote(&m.access.user));
     if iso.is_empty() {
-        let _ = writeln!(io.out, "wrote {cd}; add --iso PATH to build the seed CD");
+        let _ = writeln!(io.out, "wrote {}; add --iso PATH to build the seed CD", if drivers.is_some() { dir } else { &cd });
         return Ok(());
     }
     seed_cd(iso, &on_cd, |f| xorriso(iso, "LIMBOSEED", f))?;
@@ -338,7 +383,7 @@ mod tests {
                 out: &mut stdout,
                 err: &mut stderr,
             };
-            seed(&manifest::parse(doc.as_bytes()).unwrap(), &d, "", &mut io).unwrap();
+            seed(&manifest::parse(doc.as_bytes()).unwrap(), &d, "", &VirtioWin::default(), &mut io).unwrap();
             let answer = std::fs::read_to_string(format!("{d}/cd/autounattend.xml")).unwrap();
             assert_eq!((answer.contains("<Type>EFI</Type>"), answer.contains("LabConfig")), (uefi, !uefi), "{machine}");
             assert_eq!(crate::machine::cd_kind(&format!("{d}/cd/autounattend.xml")) == Some(manifest::MACHINE_UEFI_TPM), uefi);
@@ -349,6 +394,95 @@ mod tests {
             let said = String::from_utf8_lossy(&stdout).into_owned();
             assert!(said.starts_with(&which_edition(&Err("only root can: run it with sudo".into()))), "{said}");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `limbo seed` for a guest whose host key is there already: what it returned, and what it said to whom.
+    fn seeded(d: &str, os: &str, more: &str, iso: &str, drivers: &VirtioWin) -> (Result<(), Fail>, String, String) {
+        let public = format!("ssh-ed25519 {}", "A".repeat(68));
+        let doc = format!(
+            r#"{{"name":"win","os":"{os}","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}},"provision":{{"ssh_public_key":"ssh-ed25519 AAAAkey","host_key":"{public}"}}{more}}}"#,
+            "a".repeat(64)
+        );
+        let (mut stdout, mut stderr) = (vec![], vec![]);
+        let mut io = Io {
+            env: &|_| String::new(),
+            euid: 1000,
+            stdin: &mut std::io::empty(),
+            stdin_is_char_device: false,
+            out: &mut stdout,
+            err: &mut stderr,
+        };
+        let r = seed(&manifest::parse(doc.as_bytes()).unwrap(), &format!("{d}/out"), iso, drivers, &mut io);
+        (r, String::from_utf8(stdout).unwrap(), String::from_utf8(stderr).unwrap())
+    }
+
+    /// LIM-55: drivers that a guest needs and does not get, or gets and cannot use, are said before anything is written.
+    #[test]
+    fn the_virtio_drivers_are_for_a_windows_that_uses_them() {
+        let d = scratch("virtio-refused");
+        std::fs::write(format!("{d}/other.iso"), "another CD").unwrap();
+        let from = |cd: &str, sha256: &str| VirtioWin { cd: cd.into(), sha256: sha256.into() };
+        let (none, other) = (from("", ""), from(&format!("{d}/other.iso"), ""));
+        for (os, more, drivers, want) in [
+            ("windows", r#","virtio":true"#, &none, "Windows has no drivers for that: name the CD that has them with --virtio-win CD"),
+            ("windows", r#","virtio":true"#, &other, "so it is not virtio-win 0.1.302"),
+            ("linux", "", &other, "--virtio-win is for Windows guests"),
+            ("linux", "", &from("", &"0".repeat(64)), "--virtio-win-sha256 goes with --virtio-win CD"),
+            ("windows", "", &from("", &"0".repeat(64)), "--virtio-win-sha256 goes with --virtio-win CD"),
+        ] {
+            let (Err(Fail::Msg(e)), out, _) = seeded(&d, os, more, "", drivers) else { panic!("{os} {more} was not refused") };
+            assert!(e.starts_with("seed: ") && e.contains(want) && out.is_empty(), "{e}");
+            assert!(!std::path::Path::new(&format!("{d}/out")).exists(), "{want}: something was written");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// LIM-55: the drivers lie on the seed CD where Windows Setup looks for them, and the CD is otherwise the one without them,
+    /// answer file included. The next CD has them only if it is asked for them.
+    #[test]
+    fn the_seed_cd_has_the_drivers_only_when_asked() {
+        let d = scratch("virtio");
+        let Some((cd, sha256)) = virtio::tests::made(&d, |_| ()) else { return };
+        let (out, iso) = (format!("{d}/out"), format!("{d}/seed.iso"));
+        std::fs::create_dir(&out).unwrap();
+        write_private(&format!("{out}/{HOST_KEY_FILE}"), b"-----BEGIN OPENSSH PRIVATE KEY-----\nstand-in\n").unwrap();
+        std::fs::write(format!("{out}/{HOST_KEY_FILE}.pub"), format!("ssh-ed25519 {}", "A".repeat(68))).unwrap();
+        let drivers = VirtioWin { cd, sha256 };
+        let files = || {
+            let args = ["-osirrox", "on", "-indev", &iso, "-find", "/", "-type", "f"];
+            let found = std::process::Command::new("xorriso").args(args).output().unwrap();
+            let mut all: Vec<String> = String::from_utf8(found.stdout).unwrap().lines().map(|l| l.trim_matches('\'').into()).collect();
+            all.sort();
+            all
+        };
+        let answer = || std::fs::read_to_string(format!("{out}/cd/autounattend.xml")).unwrap();
+        const ADD: &str = "without it):\n  \"virtio\": true\n";
+        let machine = r#","machine":"uefi-tpm""#;
+
+        let (r, _, said) = seeded(&d, "windows", machine, &iso, &VirtioWin::default());
+        assert!(r.is_ok() && !said.contains("virtio"), "{said}");
+        let (plain, answered) = (files(), answer());
+        assert!(plain.contains(&"/autounattend.xml".to_string()), "{plain:?}");
+        assert_eq!(crate::machine::cd_virtio(&iso), Some(false));
+
+        for more in ["", r#","virtio":true"#] {
+            let (r, _, said) = seeded(&d, "windows", &format!("{machine}{more}"), &iso, &drivers);
+            assert!(r.is_ok() && said.ends_with(ADD) == more.is_empty(), "{said}");
+            let (more, same): (Vec<String>, Vec<String>) = files().into_iter().partition(|f| f.starts_with("/$WinPEDriver$/"));
+            assert!(same == plain && answer() == answered, "{same:?}");
+            assert_eq!(more.len(), 7, "{more:?}");
+            for f in ["viostor/viostor.inf", "viostor/viostor.sys", "NetKVM/netkvm.inf", "NetKVM/netkvm.sys"] {
+                assert!(more.contains(&format!("/$WinPEDriver$/{f}")), "{more:?}");
+            }
+            assert_eq!((crate::machine::cd_virtio(&iso), mode(&iso)), (Some(true), 0o600));
+            assert_eq!(crate::machine::cd_kind(&iso), Some(manifest::MACHINE_UEFI_TPM));
+        }
+
+        assert!(seeded(&d, "windows", machine, &iso, &VirtioWin::default()).0.is_ok());
+        assert_eq!((files(), crate::machine::cd_virtio(&iso)), (plain, Some(false)));
+        // (another CD says nothing about it)
+        assert_eq!(crate::machine::cd_virtio(&drivers.cd), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -422,7 +556,7 @@ mod tests {
             out: &mut stdout,
             err: &mut stderr,
         };
-        seed(&m, &out, &iso, &mut io).unwrap();
+        seed(&m, &out, &iso, &VirtioWin::default(), &mut io).unwrap();
         assert_eq!(String::from_utf8_lossy(&stdout), format!("wrote seed disk {iso}\n"));
         let err = String::from_utf8_lossy(&stderr).into_owned();
         assert!(err.starts_with(&format!("note: {key} was readable by other accounts (mode 0644); it is 0600 now.")), "{err}");
