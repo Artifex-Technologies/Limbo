@@ -852,6 +852,14 @@ def normalise(rep, root, images, rust):
     # and whether its network was left behind (LIM-61, the same list): Go never asked
     if rust:
         out["tools"] = [l for l in out["tools"] if l != "virsh -c qemu:///system net-list --all --name"]
+        # and which UUID libvirt's own definition of a guest has, for one from before Limbo wrote it down (LIM-60, the same list)
+        out["tools"] = [l for l in out["tools"] if not l.startswith("virsh -c qemu:///system dumpxml --inactive ")]
+        # the UUID of a guest's disk (LIM-60): a file beside it, root's alone, and one line of the definition
+        for path in [p for p, f in out["files"].items() if p.endswith(".disk.qcow2.uuid") and f["mode"] == "0o600"]:
+            del out["files"][path]
+        for path, f in out["files"].items():
+            if path.endswith(".domain.xml"):
+                f["data"] = re.sub(r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", "", f["data"])
     return out
 
 

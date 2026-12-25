@@ -423,6 +423,8 @@ struct Files {
     given: Vec<(&'static str, File)>,
     /// the read-only shared folder, by device and inode, where others can put another one in its place
     shown: Option<(u64, u64)>,
+    /// the UUID of a guest that keeps its disk
+    uuid: Option<String>,
 }
 
 /// Whether a file that others than root may have put in its place can be given to a guest: everybody may read it, or it says that it
@@ -620,7 +622,8 @@ impl Engine {
         }
         let net = virt::network_name(m);
         let left = self.networks(ctx)?.contains(&net);
-        if left && self.saved(ctx, m)? {
+        // (one that keeps its UUID would be defined anew over what libvirt saved, and libvirt goes on with that)
+        if (left || !m.disposable) && self.saved(ctx, m)? {
             return self.go_on(ctx, m, &files).map(|()| false);
         }
         let installs = match self.machine_fits(ctx, m) {
@@ -630,6 +633,7 @@ impl Engine {
                 return Err(EngineErr::Machine(e));
             }
         };
+        files.uuid = self.uuid_for(ctx, m).map_err(blocked)?;
         // A start or a stop that was cut short has left its network, and libvirt makes no second one of that name. What else that
         // guest had goes with it, by its own manifest: its network may have been another kind, and its disk one to throw away.
         if left {
@@ -721,7 +725,7 @@ impl Engine {
         let net_xml = virt::network_xml(m);
         let defined = machine::with_port(m, &root_disk, installs);
         let given: Vec<&str> = files.given.iter().map(|(name, _)| *name).collect();
-        let dom_xml = virt::domain_xml_on(&defined, &root_disk, files.alone, &given).map_err(other)?;
+        let dom_xml = virt::domain_xml_on(&defined, &root_disk, files.uuid.as_deref(), files.alone, &given).map_err(other)?;
         let rules = policy::nft(m).map_err(other)?;
         let net_path = sys::join(&[&self.state_dir, &format!("{g}.network.xml")]);
         let dom_path = sys::join(&[&self.state_dir, &format!("{g}.domain.xml")]);
@@ -740,7 +744,7 @@ impl Engine {
         self.emit(events::GUEST_DEFINE, g, define)?;
         let mut setting_up = Some(setting_up);
         let r = (|| {
-            self.prepare_disk(ctx, m, &root_disk, files.size)?;
+            self.prepare_disk(ctx, m, &root_disk, files)?;
             self.virsh(ctx, &["net-define", &net_path])?;
             self.virsh(ctx, &["net-start", &virt::network_name(m)])?;
             if m.network.mode == manifest::NET_SINKHOLE {
@@ -894,9 +898,52 @@ impl Engine {
         Err(e)
     }
 
-    /// `size`: the image's, as the guest sees it. No `qemu-img` opens the image: it would go by the name, and others may have put
-    /// another file there since it was hashed.
-    fn prepare_disk(&self, ctx: &Ctx, m: &Manifest, overlay: &str, size: i64) -> Result<(), EngineErr> {
+    /// The UUID that a guest is defined with (LIM-60). Windows takes one with another UUID for another computer, which can end its
+    /// activation, so a guest has one for as long as it has its disk: the one written down beside it; for a guest from before that was
+    /// done the one that libvirt has for it now; else a new one, as for a new disk. A disposable guest gets none from here: libvirt
+    /// makes one up at each start, and nothing in the guest can tell that it was here before.
+    fn uuid_for(&self, ctx: &Ctx, m: &Manifest) -> Result<Option<String>, EngineErr> {
+        if m.disposable {
+            return Ok(None);
+        }
+        let disk = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
+        let known = if !machine::exists(&disk) {
+            None
+        } else if let Some(uuid) = machine::uuid(&disk).map_err(|why| {
+            let why = format!("engine: the UUID that {} had until now cannot be read, so nothing was started: {why}", m.name);
+            machine::Misfit::either(
+                why,
+                "write it into that file, or delete the file: the guest gets a new one then, and Windows may ask for its activation",
+            )
+        })? {
+            Some(uuid)
+        } else {
+            self.libvirts_uuid(ctx, m, &disk)?
+        };
+        Ok(Some(known.map_or_else(machine::new_uuid, Ok).map_err(EngineErr::Other)?))
+    }
+
+    /// The UUID that the guest with this disk has in libvirt; None when libvirt has no such guest.
+    fn libvirts_uuid(&self, ctx: &Ctx, m: &Manifest, disk: &str) -> Result<Option<String>, EngineErr> {
+        let how = s(&["-c", CONNECT, "dumpxml", "--inactive", &virt::domain_name(m)]);
+        match self.runner.output(ctx, "virsh", &how).map_err(EngineErr::Cmd) {
+            Ok(xml) => Ok(machine::uuid_in(&xml, disk)),
+            Err(e) if no_such_domain(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes down the UUID of a guest from before Limbo did that, which is about to go from libvirt.
+    fn save_uuid(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        let disk = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
+        if !machine::exists(&disk) || machine::exists(&machine::uuid_path(&disk)) {
+            return Ok(());
+        }
+        self.libvirts_uuid(ctx, m, &disk)?.map_or(Ok(()), |uuid| machine::keep_uuid(&disk, &uuid)).map_err(EngineErr::Other)
+    }
+
+    /// No `qemu-img` opens the image: it would go by the name, and others may have put another file there since it was hashed.
+    fn prepare_disk(&self, ctx: &Ctx, m: &Manifest, overlay: &str, files: &Files) -> Result<(), EngineErr> {
         let mut fresh = m.disposable;
         if !fresh {
             if std::fs::symlink_metadata(overlay).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
@@ -909,6 +956,9 @@ impl Engine {
             let _ = std::fs::remove_file(overlay);
             machine::remove_all(overlay)?;
         }
+        if let Some(uuid) = files.uuid.as_ref().filter(|_| !machine::exists(&machine::uuid_path(overlay))) {
+            machine::keep_uuid(overlay, uuid)?;
+        }
         // the machine's folder is there before its disk: a disk without one is a cut-off restore's
         if m.uefi() && !machine::exists(&machine::dir(overlay)) {
             machine::make(&machine::dir(overlay))?;
@@ -919,7 +969,7 @@ impl Engine {
                     ctx,
                     "",
                     "qemu-img",
-                    &s(&["create", "-u", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", overlay, &size.to_string()]),
+                    &s(&["create", "-u", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", overlay, &files.size.to_string()]),
                 )
                 .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: creating the guest's overlay: {}", e.text), ..e }))?;
         }
@@ -970,6 +1020,14 @@ impl Engine {
             undefine.extend(["--keep-nvram", "--keep-tpm"]);
         }
         for step in [&["destroy", dn.as_str()][..], &undefine, &["net-destroy", &nn], &["net-undefine", &nn]] {
+            if step[0] == "undefine" {
+                // (the guest stays in libvirt then, off, and the next stop or start takes it from there)
+                if let Err(e) = self.save_uuid(ctx, m) {
+                    errs.push(format!("engine: the UUID of {} could not be written down, so libvirt keeps the guest: {e}", m.name));
+                    had = true;
+                    continue;
+                }
+            }
             let r = self.virsh(ctx, step);
             had |= match step[0] {
                 "destroy" => r.is_ok(),

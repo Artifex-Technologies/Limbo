@@ -475,9 +475,10 @@ above: the daemon takes it down itself, and by hand it is `limbo down`.
 memory into a file and end it. Limbo shows such a guest as stopped, and its next start (`limbo up`, `limbo instance start`, the
 Settings page) lets it go on where it was: libvirt gets the open files again, and the guest's network and firewall come first,
 which a restart of the computer has ended. It goes on only with the manifest and the settings that it was started with; with
-others the start is refused and says so. When it cannot go on, it stays as it was saved. A stop (`limbo down`,
-`limbo instance stop`) gives up what was in its memory, as it does with a guest that runs. (Before, a start failed and took the
-saved guest's network away, and a stop failed as well.)
+others the start is refused and says so. When it cannot go on, it stays as it was saved. Limbo does not define such
+a guest again, so its UUID is the one it was saved with. A stop (`limbo down`, `limbo instance stop`) gives up what was in its
+memory, as it does with a guest that runs. (Before, a start failed and took the saved guest's network away, and a stop failed as
+well.)
 
 `virsh start` is not the way to start a guest of Limbo's, neither one that was saved nor one that powered itself off: it
 brings no firewall table after a restart of the computer, and when the image or a CD lies in somebody's folder it fails
@@ -486,6 +487,28 @@ Without Limbo, and only while the computer has not been restarted since, root ca
 limbo-NAME` shows which there are (`fdgroup`):
 
     virsh "dom-fd-associate limbo-NAME --name seed --pass-fds 7; dom-fd-associate limbo-NAME --name image --pass-fds 8; start limbo-NAME" 7<CD 8<IMAGE
+
+**The same computer at each start (LIM-60).** Windows takes a machine with another UUID for another computer, which can end its
+activation. Until LIM-60 a guest had none in its definition, and libvirt made one up at each start. Now a guest that stays has one
+for as long as it has its disk:
+
+- It is random and says nothing about the computer or its owner. It is in `NAME.disk.qcow2.uuid` beside the disk, one line, root's
+  alone, written before the disk is made. QEMU's account, which writes the disk, cannot reach it.
+- It goes when the disk goes ("Free space", `--delete-disk`), and stays when the disk stays (`limbo instance remove`,
+  `limbo forget`). A snapshot and a restore do not touch it. Whoever copies a guest by hand copies `NAME.disk.qcow2*`.
+- It is not in the image that `limbo export` makes, because each guest from an image is a computer of its own.
+- A guest from before has none written down. While libvirt still has the guest, Limbo takes the UUID from there, at its next stop
+  or start, when the definition is for this very disk. If libvirt cannot be asked, the guest is not started, or not removed from
+  libvirt, rather than given another. A guest that was taken down before the update has no UUID anywhere: it gets a new one at
+  its next start, for the last time, and Windows may ask for its activation then.
+- A file that cannot be read as a UUID refuses the start (`gate.blocked`) and says what helps.
+- A throwaway guest and an analysis run have no such file and no UUID in what Limbo gives to libvirt, so libvirt makes one up at
+  each start: a program cannot tell that it was there before.
+- The network card's address comes from the guest's name, so it is the same at each start, and a run has a random name. The disks'
+  serial numbers are the ones QEMU gives to each place (`QM00001` and so on), and the other SMBIOS texts are QEMU's and libvirt's:
+  the same in every guest and at each start. Limbo leaves them, since a change would itself be a change of the computer. The
+  machine type (`q35`) is not fixed to a version, so its number can change with an update of QEMU.
+- `limbo plan` shows no UUID, because it does not look at the disk.
 
 **The key for the CD.** Microsoft's UEFI loader waits a few seconds for a key, and without one nothing is installed. When the
 disk is empty, `up` reads the guest's serial port until the firmware says that it starts the CD drive (at most 30 seconds, or
@@ -1351,8 +1374,8 @@ as they do: root, on the state folder, with no socket route.
 
 - It refuses a guest libvirt still knows (running, paused or off) or whose network it knows, and a held guest (its files
   are evidence), both asked before it shows anything and again after the answer; also when libvirt cannot be asked, a
-  registered instance, a validation run, and a name without a record, unless folders of its machine (section 6) are there: a
-  deletion that was cut off leaves them, and so does `limbo instance remove` beside the disk it keeps.
+  registered instance, a validation run, and a name without a record, unless its UUID or folders of its machine (section 6) are
+  there: a deletion that was cut off leaves them, and so does `limbo instance remove` beside the disk it keeps.
 - It names every file it deletes and every one it leaves with the reason, asks for `yes` (`--yes` skips that), and writes
   `guest.forget` to the log first. The record goes last, so a failed attempt can be repeated. When nothing would go, it only
   lists what stays.
@@ -1360,6 +1383,6 @@ as they do: root, on the state folder, with no socket route.
   console log its manifest names (with the log's older parts, `LOG.0` and so on, which libvirt starts when one is full), if
   they are plain files inside `/var/lib/limbo`, reached without any link, outside `images`, `exchange`, `inbox` and other
   files of the state folder, and named by no other guest's record or instance. Its own disk goes only with `--delete-disk`.
-  What a machine with UEFI and a TPM remembers (section 6) goes or stays with its disk; when that disk is gone already, it
-  goes. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves the host key pair there) stay and are
+  The guest's UUID and what a machine with UEFI and a TPM remembers (section 6) go or stay with its disk; when that disk is
+  gone already, they go. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves the host key pair there) stay and are
   listed. Its lines in the event log and a license assigned to it stay as they are.

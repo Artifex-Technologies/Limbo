@@ -583,11 +583,7 @@ fn present(p: &str) -> bool {
 
 /// The form the kernel writes a boot id in: a lower-case UUID (8-4-4-4-12 hex digits).
 fn is_boot_id(s: &[u8]) -> bool {
-    s.len() == 36
-        && s.iter().enumerate().all(|(i, &c)| match i {
-            8 | 13 | 18 | 23 => c == b'-',
-            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
-        })
+    std::str::from_utf8(s).is_ok_and(crate::machine::uuid_ok)
 }
 
 fn go_remove(p: &str) -> Result<(), String> {

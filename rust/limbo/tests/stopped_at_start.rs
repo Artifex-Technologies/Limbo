@@ -170,8 +170,10 @@ impl Host {
     }
 }
 
-const TEARDOWN: [&str; 5] = [
+const TEARDOWN: [&str; 6] = [
     "virsh -c qemu:///system destroy limbo-napper",
+    // (its UUID, which nobody wrote down yet: LIM-60)
+    "virsh -c qemu:///system dumpxml --inactive limbo-napper",
     "virsh -c qemu:///system undefine limbo-napper",
     "virsh -c qemu:///system net-destroy limbo-napper",
     "virsh -c qemu:///system net-undefine limbo-napper",
