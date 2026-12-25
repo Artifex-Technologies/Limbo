@@ -499,6 +499,8 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-25, a Windows guest on VirtIO (LIM-55, docs/ARCHITECTURE.md section 6): the manifest key `virtio`, `limbo virtio-win fetch`, and
   `limbo seed --virtio-win CD [--virtio-win-sha256 HEX]`. Without the key and the flags every guest, seed CD and definition is as
   before. The usage names the fetch and the flag lists the two flags; the comparisons know both.
+- 2026-12-25, QEMU waits without io_uring (LIM-67, docs/ARCHITECTURE.md section 6): a drop-in of the package for libvirt's daemon,
+  `packaging/arch/limbo-qemu-io-uring.conf`. Nothing in the program changes, so the comparisons see nothing of it.
 
 ## The switch: why not a week of shadow mode
 

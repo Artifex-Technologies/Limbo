@@ -13,6 +13,20 @@ post_upgrade() {
 		start_image_timer
 	fi
 	rust_daemon_note
+	qemu_io_uring_note
+}
+
+# The drop-in limbo-qemu-io-uring.conf counts for a libvirt daemon from its next start on. virtqemud ends by itself two
+# minutes after its last guest; while guests run it goes on as it is (Seccomp is 0 without a filter), so this says it.
+qemu_io_uring_note() {
+	[ -d /run/systemd/system ] || return 0
+	for daemon in virtqemud libvirtd; do
+		pid=$(systemctl show -P MainPID "$daemon.service" 2>/dev/null)
+		if [ "${pid:-0}" != 0 ] && grep -q '^Seccomp:[[:space:]]*0' "/proc/$pid/status" 2>/dev/null; then
+			echo "==> Windows guests with a TPM can stand still while they start until $daemon is restarted (guests keep running):"
+			echo "    sudo systemctl restart $daemon.service"
+		fi
+	done
 }
 
 # /usr/bin/limbo is limbo-rs, the daemon and every command; the Go build left on 2026-11-15. A host that switched by hand

@@ -130,6 +130,10 @@ package() {
 	install -Dm644 packaging/arch/limbo-image-verify.timer "$pkgdir/usr/lib/systemd/system/limbo-image-verify.timer"
 	install -Dm644 packaging/arch/limbo-image-verify-gametime.conf \
 		"$pkgdir/usr/lib/systemd/system/limbo-image-verify.service.d/gametime.conf"
+	# QEMU is not to wait with io_uring (the file says why): for the daemon that starts it, whichever of the two is used
+	for daemon in virtqemud libvirtd; do
+		install -Dm644 packaging/arch/limbo-qemu-io-uring.conf "$pkgdir/usr/lib/systemd/system/$daemon.service.d/limbo-qemu-io-uring.conf"
+	done
 	install -dm755 "$pkgdir/usr/lib/systemd/system/timers.target.wants"
 	ln -s ../limbo-image-verify.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/limbo-image-verify.timer"
 	install -Dm644 examples/validation-profile.json "$pkgdir/usr/share/doc/$pkgname/examples/validation-profile.json"

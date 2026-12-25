@@ -518,6 +518,25 @@ press a button; Setup's own restarts begin from the disk. The key goes to the ru
 gave it, or to none: when somebody takes the guest down meanwhile, the start ends at once, says so and touches nothing more,
 because whoever did it cleans up.
 
+**QEMU waits without io_uring (LIM-67, 2026-12-25).** Since 10.2 QEMU's main loop waits with io_uring, and it can stop watching
+for its own wake-ups: what another thread of QEMU has ready (an answer of the TPM, a block from a disk) then lies there until
+something else wakes the main loop. The firmware of a guest with a TPM asks the TPM hundreds of questions, so 11 of 20 starts
+stood still before the first message, and Limbo gave up after its 30 seconds; the restarts of an installed Windows go through
+the same firmware. It is QEMU's fault ([issue 4581](https://gitlab.com/qemu-project/qemu/-/work_items/4581)), and not the TPM's
+alone: without one, 7 of 10 starts from a CD stood still (plain QEMU on a busy computer). QEMU has no switch for it, but waits
+with epoll, as before 10.2, when the kernel refuses it io_uring. So the package has systemd refuse `io_uring_setup` to the
+libvirt daemon that starts QEMU (`limbo-qemu-io-uring.conf`, a drop-in for `virtqemud.service` and `libvirtd.service`). With
+that, 20 of 20 starts through libvirt went through:
+
+- It counts for every libvirt guest of the computer, Limbo's or not, from the daemon's next start on. `virtqemud` ends by itself
+  two minutes after its last guest; after an update with guests running, pacman's message says how to restart it (guests go on).
+- A guest's definition does not change, so Windows sees no other hardware, and a guest that libvirt saved goes on as it is.
+- A guest has one way less into the computer's kernel, should it ever break out into QEMU.
+- With the I/O APIC in QEMU (`<ioapic driver='qemu'/>`) the starts went through as well (20 of 20), but only because timers then
+  wake the main loop: in one look of ten a wake-up lay there unseen. It would also be a change of the guest's machine.
+- Limbo does not check it: whoever runs libvirt without the package's drop-in has the fault. A guest's QEMU is without io_uring when
+  `sudo ls -l /proc/PID/fd` shows no `io_uring`.
+
 **One at a time.** What Limbo makes for a guest (its network, firewall table, rules, disk) goes by the guest's name, so whoever
 sets a guest up or takes it down has it alone, by two places in `starts.lock` that the kernel frees when the program ends.
 Starts of one guest wait for each other. A start and a stop do too: a stop (`limbo down`) that comes while the guest is set up
