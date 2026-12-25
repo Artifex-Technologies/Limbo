@@ -860,6 +860,9 @@ def normalise(rep, root, images, rust):
         for path, f in out["files"].items():
             if path.endswith(".domain.xml"):
                 f["data"] = re.sub(r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", "", f["data"])
+                # a Windows guest's processors are the cores of one socket (LIM-69)
+                f["data"] = re.sub(r'(<cpu mode="host-passthrough">)\n    <topology sockets="1" cores="\d+" threads="1"></topology>\n  </cpu>',
+                                   r"\1</cpu>", f["data"])
     return out
 
 

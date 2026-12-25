@@ -29,6 +29,7 @@ pub fn as_go_had_it(text: &str) -> String {
     let text = text.replace(&sum(&image()), &sum(b"abc")).replace(&*String::from_utf8_lossy(&image()), "abc");
     // (libvirt is told that nothing lies below the image)
     let text = text.replace("        <backingStore></backingStore>\n", "");
+    let text = in_sockets(&text);
     // (a guest that keeps its disk keeps its UUID, LIM-60: Go's had another one at each start, which libvirt made up)
     let lines = text.split('\n').filter(|line| !line.starts_with("  <uuid>")).map(|line| {
         let line = line.replace("qemu-img create -u -f qcow2 -b", "qemu-img create -f qcow2 -b").replace(".qcow2 10737418240", ".qcow2");
@@ -40,6 +41,13 @@ pub fn as_go_had_it(text: &str) -> String {
         format!("{before}qemu-img resize -f qcow2 {}", disk.replacen("\"},\"backing\":null}", "", 1))
     });
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// A Windows guest's definition as Go wrote it: its processors were not the cores of one socket (LIM-69).
+#[allow(dead_code)] // (not every test needs it)
+pub fn in_sockets(definition: &str) -> String {
+    let lines: Vec<&str> = definition.split('\n').filter(|line| !line.starts_with("    <topology sockets=\"1\" ")).collect();
+    lines.join("\n").replace("<cpu mode=\"host-passthrough\">\n  </cpu>", "<cpu mode=\"host-passthrough\"></cpu>")
 }
 
 /// The other way round, for a manifest of the fixtures.

@@ -1133,6 +1133,8 @@ def act_cases():
     rs_norm = [(r"(?m)^virsh -c qemu:///system (list|net-list --all) --name\n", ""),
                (r"(?m)^virsh -c qemu:///system (list --name --inactive --with-managed-save|dumpxml --inactive limbo-lab)\n", ""),
                (r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", ""),
+               # a Windows guest's processors are the cores of one socket (LIM-69)
+               (r'(<cpu mode="host-passthrough">)\n    <topology sockets="1" cores="\d+" threads="1"></topology>\n  </cpu>', r"\1</cpu>"),
                (r"qemu-img create -u (.*[.]qcow2) 10737418240\b", r"qemu-img create \1"), ("qemu-img resize " + own_disk, r"qemu-img resize -f qcow2 \1 "),
                (r"(virsh -c qemu:///system )dom-fd-associate limbo-lab --name image --pass-fds \d+; start ", r"\1start "),
                (r'(<source file="[^"]*/img/base[.]qcow2") fdgroup="image">', r"\1>"), (r"\n *<backingStore></backingStore>", "")]

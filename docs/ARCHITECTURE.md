@@ -519,6 +519,10 @@ press a button; Setup's own restarts begin from the disk. The key goes to the ru
 gave it, or to none: when somebody takes the guest down meanwhile, the start ends at once, says so and touches nothing more,
 because whoever did it cleans up.
 
+**A Windows guest's processors are the cores of one socket (LIM-69, 2026-12-25).** QEMU gives each processor a socket of its own when
+nothing is said about it. Windows Pro uses the processors of two sockets, Home of one, so a guest with six of them worked with two. An
+installed guest gets it at its next start.
+
 **QEMU waits without io_uring (LIM-67, 2026-12-25).** Since 10.2 QEMU's main loop waits with io_uring, and it can stop watching
 for its own wake-ups: what another thread of QEMU has ready (an answer of the TPM, a block from a disk) then lies there until
 something else wakes the main loop. The firmware of a guest with a TPM asks the TPM hundreds of questions, so 11 of 20 starts
@@ -1312,7 +1316,8 @@ about 34 MiB to download and 171 MiB installed**, on a base of 1133 packages and
 about 3.7 GiB. No provider menus. `libvirt` and `qemu-system-x86` are the bulk.
 
 **Decided: ship Limbo small and install the runtime at first setup.** The package
-(`packaging/arch/PKGBUILD`) is one static binary, a unit, docs and example
+(`packaging/arch/PKGBUILD`, with the list of its files in `files.sh`, which
+Labyrinth OS's recipe reads as well) is one static binary, a unit, docs and example
 profiles, 3.3 MB, with `glibc` as its only hard dependency; libvirt, QEMU and the
 rest are `optdepends`. So the ISO carries Limbo "packaged and ready" and adds
 about 3 MB instead of 34 MiB, and a system that never runs a guest never carries a

@@ -23,11 +23,20 @@ fn pkgbuild_optdepends_cover_every_required_package() {
     );
 }
 
+/// LIM-69: Labyrinth OS's recipe had a list of its own, and the drop-in below was missing in it. There is one list now.
+#[test]
+fn the_recipe_takes_the_one_list_of_files() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/arch");
+    let recipe = std::fs::read_to_string(format!("{dir}/PKGBUILD")).unwrap();
+    let package = &recipe[recipe.find("\npackage() {\n").expect("package()")..];
+    assert_eq!(package, "\npackage() {\n\tcd \"$srcdir/Limbo\"\n\t. packaging/arch/files.sh\n\tlimbo_files\n}\n");
+}
+
 /// LIM-25: Limbo's wine on PATH is limbo itself, linked; every command name the package links is one it answers to.
 #[test]
 fn the_wine_on_path_is_a_link_to_limbo() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging");
-    let text = std::fs::read_to_string(format!("{dir}/arch/PKGBUILD")).unwrap();
+    let text = std::fs::read_to_string(format!("{dir}/arch/files.sh")).unwrap();
     assert!(text.contains("ln -s /usr/bin/limbo \"$pkgdir/usr/lib/limbo/bin/wine\""), "no link to limbo as wine");
     assert!(!std::path::Path::new(&format!("{dir}/wine/wine")).exists(), "the shell shim is back");
     let line = text.lines().find(|l| l.trim_start().starts_with("for name in wineboot")).expect("the links' loop");
@@ -46,7 +55,7 @@ fn qemu_is_refused_io_uring_whichever_libvirt_daemon_starts_it() {
     let text = std::fs::read_to_string(format!("{dir}/limbo-qemu-io-uring.conf")).unwrap();
     let set: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(set, ["[Service]", "SystemCallFilter=~io_uring_setup", "SystemCallErrorNumber=EPERM"]);
-    let recipe = std::fs::read_to_string(format!("{dir}/PKGBUILD")).unwrap();
+    let recipe = std::fs::read_to_string(format!("{dir}/files.sh")).unwrap();
     let at = recipe.find("\tfor daemon in virtqemud libvirtd; do\n").expect("the loop over both daemons");
     let line = recipe[at..].lines().nth(1).unwrap().trim_start();
     assert_eq!(
