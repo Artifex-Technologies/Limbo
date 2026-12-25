@@ -959,6 +959,9 @@ impl Engine {
         if let Some(uuid) = files.uuid.as_ref().filter(|_| !machine::exists(&machine::uuid_path(overlay))) {
             machine::keep_uuid(overlay, uuid)?;
         }
+        if !m.disposable {
+            machine::note_virtio(overlay, m.virtio)?;
+        }
         // the machine's folder is there before its disk: a disk without one is a cut-off restore's
         if m.uefi() && !machine::exists(&machine::dir(overlay)) {
             machine::make(&machine::dir(overlay))?;

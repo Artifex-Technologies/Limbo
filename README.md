@@ -63,6 +63,8 @@ limbo exchange take GUEST FILE DEST          # a file out of a guest's outbox, s
 sudo limbo net watch                         # guests' connections and refusals, live (serve logs them as net.* events)
 sudo limbo image list                        # base images proven by a full hash: a start skips the hash while unchanged
 sudo limbo image verify                      # hash each again (weekly by limbo-image-verify.timer); refuses any that changed
+limbo virtio-win fetch                       # the pinned CD of VirtIO drivers for Windows, checked by SHA-256; only when asked
+limbo seed --virtio-win CD.iso --iso SEED.iso WIN.json DIR   # a new Windows guest with VirtIO's faster disk and network card
 ```
 
 ## Windows programs with Wine: `limbo wine`
@@ -173,6 +175,7 @@ MPL-2.0, so nothing may be copied from them). What is adopted is recorded here.
 | [Wine](https://github.com/wine-mirror/wine) | Windows API layer | The backend for Windows programs on the desktop (`limbo wine`), always inside bubblewrap; run as a separate program |
 | [bubblewrap](https://github.com/containers/bubblewrap) | Unprivileged sandbox | The Wine backend's sandbox, run as a separate program (LGPL-2.0-or-later; nothing copied) |
 | [DXVK](https://github.com/doitsujin/dxvk) and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) | Direct3D 8 to 11 and 12 through Vulkan, for Wine | Their release archives, pinned by version and SHA-256 and fetched only by `limbo wine-tools fetch`; their DLLs are put into a prefix as their setup instructions and script say (system32, syswow64, `native` overrides); Limbo's own steps, their script is not run (zlib/libpng and LGPL-2.1; nothing copied into Limbo) |
+| [virtio-win](https://github.com/virtio-win/virtio-win-pkg-scripts) | Signed VirtIO drivers for Windows guests | Its CD, pinned by version and SHA-256 and fetched only by `limbo virtio-win fetch`; `limbo seed` copies the disk's and the network card's drivers from it to a guest's seed CD (BSD 3-clause; nothing copied into Limbo) |
 | [passt/pasta](https://passt.top) | User-mode networking for network namespaces | The `internet` and `allow` networks of `limbo wine`: pasta gives the sandbox's own namespace its connection, Limbo's nftables filter inside decides; run as a separate program (GPL-2.0-or-later; nothing copied) |
 | [Flatpak](https://github.com/flatpak/flatpak) | Desktop app sandbox on bubblewrap | Ideas only: how a desktop app's sandbox reaches the display, sound and graphics card (Wayland/X11/PulseAudio sockets, a rewritten X authority) |
 | [macos-parallels-build-vms](https://github.com/paullalonde/macos-parallels-build-vms) | Scripted macOS VM builds on Parallels | How unattended guest builds are structured; translated to Windows/Linux on libvirt, nothing macOS- or Parallels-specific |

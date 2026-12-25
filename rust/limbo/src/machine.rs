@@ -115,10 +115,10 @@ impl std::fmt::Display for Misfit {
     }
 }
 
-/// A Windows guest's disk starts only on the machine it was installed for, and its seed CD prepares an empty one for one of
-/// them. Where Limbo can tell that the manifest names the other, or that something the machine or Windows Setup needs is not
-/// there, this says so; it changes nothing. True when the start is the one that installs Windows on a machine with UEFI.
-/// `checked`: the image's checksum is the manifest's.
+/// A Windows guest's disk starts only on the machine it was installed for, with the kind of disk it was installed on, and its seed
+/// CD prepares an empty one for one of them. Where Limbo can tell that the manifest names the other, or that something the machine
+/// or Windows Setup needs is not there, this says so; it changes nothing. True when the start is the one that installs Windows on a
+/// machine with UEFI. `checked`: the image's checksum is the manifest's.
 pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<bool, Misfit> {
     if m.os != manifest::OS_WINDOWS {
         return Ok(false);
@@ -155,6 +155,7 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
     if cd == Some(manifest::MACHINE_UEFI_TPM) && !m.uefi() {
         return Err(needs_uefi(format!("the seed CD {iso} installs Windows on a machine with UEFI and a TPM")));
     }
+    virtio_fits(m, own, empty)?;
     if !m.uefi() {
         return Ok(false);
     }
@@ -274,14 +275,18 @@ pub fn remove(dir: &str) -> Result<(), String> {
     }
 }
 
-/// Deletes all of them, and the guest's UUID: the disk they belong to is gone.
-pub fn remove_all(disk: &str) -> Result<(), String> {
-    let uuid = uuid_path(disk);
-    let of_uuid = match std::fs::remove_file(&uuid) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(sys::go_path_error("remove", &uuid, &e)),
+fn remove_file(path: &str) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(sys::go_path_error("remove", path, &e)),
         _ => Ok(()),
-    };
-    let failed: Vec<String> = folders(disk).iter().map(|d| remove(d)).chain([of_uuid]).filter_map(Result::err).collect();
+    }
+}
+
+/// Deletes all of them, and the guest's UUID and its note of VirtIO: the disk they belong to is gone.
+pub fn remove_all(disk: &str) -> Result<(), String> {
+    let files = [uuid_path(disk), virtio_path(disk)];
+    let failed: Vec<String> =
+        folders(disk).iter().map(|d| remove(d)).chain(files.iter().map(|f| remove_file(f))).filter_map(Result::err).collect();
     if failed.is_empty() {
         Ok(())
     } else {
@@ -416,14 +421,74 @@ pub fn uuid_in(xml: &str, disk: &str) -> Option<String> {
     uuid_ok(uuid).then(|| uuid.into())
 }
 
+// ---- a Windows guest's disk and network card ----
+
+/// Beside a guest's own disk whose Windows has VirtIO's disk and network card (LIM-55): a Windows that was installed on one kind of
+/// disk stops with a blue screen on the other, and nothing on the disk itself says which it is.
+pub fn virtio_path(disk: &str) -> String {
+    format!("{disk}.virtio")
+}
+
+/// Writes down which of the two a guest's own disk is used with.
+pub fn note_virtio(disk: &str, yes: bool) -> Result<(), String> {
+    let path = virtio_path(disk);
+    match yes {
+        _ if yes == exists(&path) => return Ok(()),
+        true => sys::write_file(&path, b"", 0o600).map_err(|e| sys::go_path_error("write", &path, &e))?,
+        false => remove_file(&path)?,
+    }
+    sync_dir(&sys::dir(&path))
+}
+
+/// The guest starts with the kind of disk that its Windows was installed on, or that its seed CD has drivers for.
+fn virtio_fits(m: &Manifest, own: Option<&str>, empty: bool) -> Result<(), Misfit> {
+    const ADD: &str = "add \"virtio\": true to the manifest";
+    const TAKE_OUT: &str = "take \"virtio\": true out of the manifest";
+    if empty {
+        let iso = &m.provision.seed_iso;
+        return match Some(iso).filter(|iso| !iso.is_empty()).and_then(|iso| cd_virtio(iso)) {
+            Some(true) if !m.virtio => Err(Misfit::manifest(
+                format!("the seed CD {iso} installs Windows on a VirtIO disk, which the manifest does not name"),
+                ADD,
+                &m.name,
+            )),
+            Some(false) if m.virtio => Err(Misfit::either(
+                format!(
+                    "the manifest says \"virtio\": true, and the seed CD {iso} has no drivers for it, so Windows Setup would find no disk"
+                ),
+                "make the CD again with them (limbo seed --virtio-win CD)",
+            )),
+            _ => Ok(()),
+        };
+    }
+    let Some(disk) = own else { return Ok(()) };
+    let (what, change) = match (exists(&virtio_path(disk)), m.virtio) {
+        (true, false) => ("a VirtIO disk and network card, which the manifest does not name", ADD),
+        (false, true) => ("an emulated disk and network card and cannot start with \"virtio\": true", TAKE_OUT),
+        _ => return Ok(()),
+    };
+    let anew = "or install Windows anew on an empty disk";
+    Err(Misfit::manifest(format!("the Windows on {disk} has until now had {what}"), &format!("{change}, {anew}"), &m.name))
+}
+
 // ---- installing Windows on it ----
+
+/// What is on a seed CD: `limbo seed` makes one of less than 4 MiB, with its files on it as they are.
+fn on_cd(iso: &str) -> Option<String> {
+    let mut b = vec![];
+    sys::open_plain(iso, true).ok()?.take(4 << 20).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Whether a seed CD of `limbo seed` has the VirtIO drivers; None when it is not one of those.
+pub fn cd_virtio(iso: &str) -> Option<bool> {
+    // (the disk's driver is named by the file that describes it)
+    on_cd(iso).filter(|cd| cd.contains(crate::provision::SETUP_SCRIPT)).map(|cd| cd.contains("viostor.sys"))
+}
 
 /// The machine a seed CD's answer file prepares the disk for; None when there is no such answer file on it.
 pub fn cd_kind(iso: &str) -> Option<&'static str> {
-    // `limbo seed` makes a CD of well under a MiB, with its files on it as they are
-    let mut b = vec![];
-    sys::open_plain(iso, true).ok()?.take(4 << 20).read_to_end(&mut b).ok()?;
-    let text = String::from_utf8_lossy(&b);
+    let text = on_cd(iso)?;
     let (_, rest) = text.split_once("<DiskConfiguration>")?;
     let (disk, _) = rest.split_once("</DiskConfiguration>")?;
     Some(if disk.contains("<Type>EFI</Type>") { manifest::MACHINE_UEFI_TPM } else { manifest::MACHINE_BIOS })

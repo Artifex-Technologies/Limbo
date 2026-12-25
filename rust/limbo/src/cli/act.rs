@@ -314,8 +314,11 @@ pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), F
     give_to_sudo_user(io, out);
     let f = std::fs::File::open(out).map_err(|e| sys::go_path_error("open", out, &e))?;
     let sum = image::hash_open(&f).map_err(|e| sys::go_path_error("read", out, &e))?;
-    // a guest started from the image needs the machine it was installed on
-    let machine = if m.uefi() { format!(",\n  \"machine\": {}", quote(&m.machine)) } else { String::new() };
+    // a guest started from the image needs the machine it was installed on, and the kind of disk
+    let mut machine = if m.uefi() { format!(",\n  \"machine\": {}", quote(&m.machine)) } else { String::new() };
+    if m.virtio {
+        machine.push_str(",\n  \"virtio\": true");
+    }
     let _ = writeln!(io.out, "wrote {out}\n  \"image\": {{\"path\": {}, \"sha256\": {}}}{machine}", quote(out), quote(&sum));
     Ok(())
 }

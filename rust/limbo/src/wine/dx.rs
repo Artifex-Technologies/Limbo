@@ -13,9 +13,10 @@
 
 use super::{prefix, Dirs, ARCH_WIN32, WINE_PATH};
 use crate::gotext::quote;
+use crate::pinned::Pinned;
 use crate::sys;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek};
+use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::process::{Command, Stdio};
 
@@ -24,13 +25,9 @@ use std::process::{Command, Stdio};
 pub struct Release {
     /// its name on the command line and in the prefix's record
     pub name: &'static str,
-    pub title: &'static str,
     /// what it does, for the person
     pub what: &'static str,
-    pub version: &'static str,
-    pub url: &'static str,
-    pub size: u64,
-    pub sha256: &'static str,
+    pub pin: Pinned,
     /// the archive's one top folder
     pub top: &'static str,
     /// its folders of 64-bit and of 32-bit DLLs
@@ -41,12 +38,14 @@ pub struct Release {
 
 pub const DXVK: Release = Release {
     name: "dxvk",
-    title: "DXVK",
     what: "Direct3D 8 to 11 through Vulkan",
-    version: "3.2",
-    url: "https://github.com/doitsujin/dxvk/releases/download/v3.2/dxvk-3.2.tar.gz",
-    size: 18_662_088,
-    sha256: "17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692",
+    pin: Pinned {
+        title: "DXVK",
+        version: "3.2",
+        url: "https://github.com/doitsujin/dxvk/releases/download/v3.2/dxvk-3.2.tar.gz",
+        size: 18_662_088,
+        sha256: "17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692",
+    },
     top: "dxvk-3.2",
     dir64: "x64",
     dir32: "x32",
@@ -55,12 +54,14 @@ pub const DXVK: Release = Release {
 
 pub const VKD3D_PROTON: Release = Release {
     name: "vkd3d-proton",
-    title: "VKD3D-Proton",
     what: "Direct3D 12 through Vulkan",
-    version: "3.1",
-    url: "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.1/vkd3d-proton-3.1.tar.zst",
-    size: 5_665_978,
-    sha256: "b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b",
+    pin: Pinned {
+        title: "VKD3D-Proton",
+        version: "3.1",
+        url: "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.1/vkd3d-proton-3.1.tar.zst",
+        size: 5_665_978,
+        sha256: "b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b",
+    },
     top: "vkd3d-proton-3.1",
     dir64: "x64",
     dir32: "x86",
@@ -69,7 +70,6 @@ pub const VKD3D_PROTON: Release = Release {
 
 pub const RELEASES: [&Release; 2] = [&DXVK, &VKD3D_PROTON];
 
-pub const CURL_PATH: &str = "/usr/bin/curl";
 pub const GZIP_PATH: &str = "/usr/bin/gzip";
 pub const ZSTD_PATH: &str = "/usr/bin/zstd";
 
@@ -86,17 +86,6 @@ pub fn by_name(name: &str) -> Option<&'static Release> {
     RELEASES.into_iter().find(|r| r.name == name)
 }
 
-impl Release {
-    /// The archive's file name: the address's last part.
-    pub fn file(&self) -> &'static str {
-        self.url.rsplit('/').next().unwrap_or(self.url)
-    }
-
-    fn label(&self) -> String {
-        format!("{} {}", self.title, self.version)
-    }
-}
-
 /// Limbo's own folder in the person's cache for fetched archives: beside the prefixes' caches but never one of them (a
 /// prefix's name cannot start with a dot), so no sandbox sees it, and no share may overlap it (it is inside `cache`).
 pub fn store(d: &Dirs) -> String {
@@ -104,104 +93,7 @@ pub fn store(d: &Dirs) -> String {
 }
 
 pub fn archive(d: &Dirs, rel: &Release) -> String {
-    sys::join(&[&store(d), rel.file()])
-}
-
-/// The archive at `path`, opened without following a link, when it is a regular file of the pinned size and SHA-256;
-/// read from its start.
-pub fn verify(rel: &Release, path: &str) -> Result<File, String> {
-    let mut f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("{}: {}", rel.label(), sys::go_path_error("open", path, &e)))?;
-    let m = f.metadata().map_err(|e| format!("{}: {}", rel.label(), sys::go_path_error("stat", path, &e)))?;
-    if !m.is_file() || m.len() != rel.size {
-        return Err(format!("{}: {path} is not a file of the pinned {} bytes", rel.label(), rel.size));
-    }
-    let sum = crate::image::hash_open(&f).map_err(|e| format!("{}: {}", rel.label(), sys::go_path_error("read", path, &e)))?;
-    if sum != rel.sha256 {
-        return Err(format!("{}: {path} has SHA-256 {sum}, not the pinned {}", rel.label(), rel.sha256));
-    }
-    f.rewind().map_err(|e| format!("{}: {}", rel.label(), sys::go_path_error("seek", path, &e)))?;
-    Ok(f)
-}
-
-/// What a fetch found or did.
-#[derive(Debug, PartialEq)]
-pub enum Fetched {
-    /// the archive was there already, with the pinned SHA-256
-    Present,
-    Fetched,
-}
-
-/// Downloads an address into an open file. The real one is `curl`; tests give a local archive.
-pub type Download<'a> = &'a dyn Fn(&str, &File) -> Result<(), String>;
-
-/// `limbo wine-tools fetch`: the release's archive into the store, kept only when it is the pinned one; a download
-/// that is not is deleted and refused.
-pub fn fetch(rel: &Release, d: &Dirs, download: Download) -> Result<Fetched, String> {
-    let dir = store(d);
-    prefix::ensure_dir(&dir)?;
-    let path = archive(d, rel);
-    if verify(rel, &path).is_ok() {
-        return Ok(Fetched::Present);
-    }
-    let (f, tmp) = sys::create_temp(&dir, ".fetch-*").map_err(|e| format!("open {dir}/.fetch-*: {}", sys::go_err(&e)))?;
-    let r = download(rel.url, &f).and_then(|()| verify(rel, &tmp).map(drop));
-    drop(f);
-    if let Err(e) = r {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{e}; nothing was kept"));
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename {tmp} {path}: {}", sys::go_err(&e))
-    })?;
-    Ok(Fetched::Fetched)
-}
-
-/// The real download: curl over HTTPS only (redirects too), its own settings file ignored (-q), no more than the pinned
-/// size, into the open file.
-pub fn curl(rel: &Release) -> impl Fn(&str, &File) -> Result<(), String> + '_ {
-    move |url, out| {
-        let out = out.try_clone().map_err(|e| sys::go_err(&e))?;
-        let size = rel.size.to_string();
-        let args = [
-            "-q",
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--max-redirs",
-            "5",
-            "--max-filesize",
-            &size,
-            "--connect-timeout",
-            "30",
-            "--max-time",
-            "900",
-            "--url",
-            url,
-        ];
-        let st = Command::new(CURL_PATH)
-            .args(args)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::inherit())
-            .status()
-            .map_err(|e| format!("{}: {CURL_PATH}: {}", rel.label(), sys::go_err(&e)))?;
-        if !st.success() {
-            return Err(format!("{}: the download from {url} failed (curl: {st})", rel.label()));
-        }
-        Ok(())
-    }
+    sys::join(&[&store(d), rel.pin.file()])
 }
 
 /// A new folder of Limbo's in the store for one unpacking (0700).
@@ -246,7 +138,7 @@ fn entry_name(rel: &Release, raw: &str) -> Result<String, String> {
     } else {
         return Ok(n.to_string());
     };
-    Err(format!("{}: the archive's entry {} is refused ({why}), so nothing of it is used", rel.label(), quote(raw)))
+    Err(format!("{}: the archive's entry {} is refused ({why}), so nothing of it is used", rel.pin.label(), quote(raw)))
 }
 
 /// The release's DLLs from the verified archive into `dest` (an empty folder of Limbo's): `dest/DIR64/NAME.dll` and
@@ -254,12 +146,12 @@ fn entry_name(rel: &Release, raw: &str) -> Result<String, String> {
 /// that is not a folder or a regular file (a link, a device, a long-name or extended header) or whose name is not
 /// inside the release's own folder; entries it does not need are read past, never written.
 pub fn unpack(rel: &Release, archive: &File, dest: &str) -> Result<(), String> {
-    let (prog, args): (&str, &[&str]) = if rel.file().ends_with(".tar.gz") {
+    let (prog, args): (&str, &[&str]) = if rel.pin.file().ends_with(".tar.gz") {
         (GZIP_PATH, &["-dc"])
-    } else if rel.file().ends_with(".tar.zst") {
+    } else if rel.pin.file().ends_with(".tar.zst") {
         (ZSTD_PATH, &["-dcq"])
     } else {
-        return Err(format!("{}: {} is neither .tar.gz nor .tar.zst", rel.label(), rel.file()));
+        return Err(format!("{}: {} is neither .tar.gz nor .tar.zst", rel.pin.label(), rel.pin.file()));
     };
     let mut want = std::collections::BTreeMap::new();
     for dir in [rel.dir64, rel.dir32] {
@@ -277,7 +169,7 @@ pub fn unpack(rel: &Release, archive: &File, dest: &str) -> Result<(), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{}: {prog}: {}", rel.label(), sys::go_err(&e)))?;
+        .map_err(|e| format!("{}: {prog}: {}", rel.pin.label(), sys::go_err(&e)))?;
     let mut out = child.stdout.take().expect("piped");
     let read = entries(rel, &mut out, &mut want);
     // the rest of the stream (the end's padding), so the decompressor ends on its own
@@ -290,17 +182,17 @@ pub fn unpack(rel: &Release, archive: &File, dest: &str) -> Result<(), String> {
     let st = child.wait().map_err(|e| sys::go_err(&e))?;
     read?;
     if !st.success() {
-        return Err(format!("{}: {prog} could not read the archive ({st}): {}", rel.label(), err.trim()));
+        return Err(format!("{}: {prog} could not read the archive ({st}): {}", rel.pin.label(), err.trim()));
     }
     if let Some(missing) = want.keys().next() {
-        return Err(format!("{}: the archive has no {missing}", rel.label()));
+        return Err(format!("{}: the archive has no {missing}", rel.pin.label()));
     }
     Ok(())
 }
 
 /// The tar stream's entries; each wanted file is written and taken off `want`.
 fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMap<String, String>) -> Result<(), String> {
-    let short = || format!("{}: the archive ends before its end", rel.label());
+    let short = || format!("{}: the archive ends before its end", rel.pin.label());
     let (mut total, mut n) = (0u64, 0usize);
     loop {
         let mut h = [0u8; BLOCK];
@@ -310,7 +202,7 @@ fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMa
         }
         n += 1;
         if n > MAX_ENTRIES {
-            return Err(format!("{}: the archive has more than {MAX_ENTRIES} entries", rel.label()));
+            return Err(format!("{}: the archive has more than {MAX_ENTRIES} entries", rel.pin.label()));
         }
         let mut raw = field(&h[..100]).to_vec();
         // POSIX ustar: a name prefix (GNU's own format keeps other fields there)
@@ -320,16 +212,17 @@ fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMa
                 raw = [pre, b"/", &raw].concat();
             }
         }
-        let raw = String::from_utf8(raw).map_err(|_| format!("{}: an entry's name is not UTF-8, so nothing of it is used", rel.label()))?;
+        let raw =
+            String::from_utf8(raw).map_err(|_| format!("{}: an entry's name is not UTF-8, so nothing of it is used", rel.pin.label()))?;
         let name = entry_name(rel, &raw)?;
-        let size = octal(&h[124..136]).ok_or_else(|| format!("{}: the size of {} cannot be read", rel.label(), quote(&raw)))?;
+        let size = octal(&h[124..136]).ok_or_else(|| format!("{}: the size of {} cannot be read", rel.pin.label(), quote(&raw)))?;
         match h[156] {
             b'0' | 0 => {}
             b'5' if size == 0 => continue,
             t => {
                 return Err(format!(
                     "{}: the archive's entry {} is refused (type {}: only folders and regular files are taken), so nothing of it is used",
-                    rel.label(),
+                    rel.pin.label(),
                     quote(&raw),
                     quote(&(t as char).to_string())
                 ))
@@ -337,7 +230,7 @@ fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMa
         }
         total += size;
         if size > MAX_FILE || total > MAX_TOTAL {
-            return Err(format!("{}: {} is larger than Limbo takes from an archive", rel.label(), quote(&raw)));
+            return Err(format!("{}: {} is larger than Limbo takes from an archive", rel.pin.label(), quote(&raw)));
         }
         let pad = (BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64;
         let mut body = (&mut *r).take(size);
@@ -389,10 +282,10 @@ mod tests {
     #[test]
     fn the_pins_are_whole() {
         for rel in RELEASES {
-            assert!(rel.url.starts_with("https://github.com/") && rel.url.contains(&format!("/v{}/", rel.version)), "{rel:?}");
-            assert_eq!(rel.file(), format!("{}{}", rel.top, &rel.file()[rel.top.len()..]));
-            assert!(rel.sha256.len() == 64 && rel.sha256.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-            assert_eq!(by_name(rel.name).map(|r| r.url), Some(rel.url));
+            assert!(rel.pin.url.starts_with("https://github.com/") && rel.pin.url.contains(&format!("/v{}/", rel.pin.version)), "{rel:?}");
+            assert_eq!(rel.pin.file(), format!("{}{}", rel.top, &rel.pin.file()[rel.top.len()..]));
+            assert!(rel.pin.sha256.len() == 64 && rel.pin.sha256.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert_eq!(by_name(rel.name).map(|r| r.pin.url), Some(rel.pin.url));
         }
         assert!(by_name("wined3d").is_none());
     }

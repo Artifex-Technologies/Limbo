@@ -35,9 +35,9 @@ fd=$(expr "$*" : '.*"\(/dev/fd/[0-9]*\)"'); cat "$fd" > "$out""#;
     let base = qcow2("");
     std::fs::write(&image, &base).unwrap();
     let sum = sys::hex(&sha2::Sha256::digest(&base));
-    let export_of = |sum: &str, disposable: bool, to: &str| {
+    let export_as = |os: &str, sum: &str, disposable: bool, to: &str| {
         let m = format!(
-            r#"{{"name":"lab","os":"linux","image":{{"path":"{image}","sha256":"{sum}"}},"disposable":{disposable},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}}}}"#
+            r#"{{"name":"lab","os":{os},"image":{{"path":"{image}","sha256":"{sum}"}},"disposable":{disposable},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}}}}"#
         );
         let (mut stdin, mut out, mut err) = (std::io::empty(), vec![], vec![]);
         let mut io = Io { env: &|_| String::new(), euid: 1, stdin: &mut stdin, stdin_is_char_device: false, out: &mut out, err: &mut err };
@@ -48,6 +48,7 @@ fd=$(expr "$*" : '.*"\(/dev/fd/[0-9]*\)"'); cat "$fd" > "$out""#;
             Err(_) => Err("another error".into()),
         }
     };
+    let export_of = |sum: &str, disposable: bool, to: &str| export_as(r#""linux""#, sum, disposable, to);
     let export = |disposable: bool, to: &str| export_of(&sum, disposable, to);
     let asked = || std::fs::read_to_string(format!("{d}/bin/asked")).unwrap_or_default();
 
@@ -65,6 +66,20 @@ fd=$(expr "$*" : '.*"\(/dev/fd/[0-9]*\)"'); cat "$fd" > "$out""#;
         assert_eq!(std::fs::read(format!("{d}/{to}")).unwrap(), base);
         std::fs::remove_file(format!("{d}/bin/asked")).unwrap();
     }
+
+    // a guest made from the image is told what the Windows on it needs to start (LIM-54, LIM-55)
+    std::fs::write(&own, qcow2(&image)).unwrap();
+    for (keys, last) in [
+        (r#""windows""#, "}\n"),
+        (r#""windows","virtio":true"#, "},\n  \"virtio\": true\n"),
+        (r#""windows","machine":"uefi-tpm","virtio":true"#, "},\n  \"machine\": \"uefi-tpm\",\n  \"virtio\": true\n"),
+    ] {
+        std::fs::write(&image, &base).unwrap();
+        let said = export_as(keys, &sum, false, "windows").unwrap();
+        assert!(said.ends_with(&format!("\"sha256\": \"{sum}\"{last}")), "{said}");
+        std::fs::remove_file(format!("{d}/windows")).unwrap();
+    }
+    std::fs::remove_file(format!("{d}/bin/asked")).unwrap();
 
     let mut elsewhere = qcow2(&image);
     elsewhere[79] = 1 << 2;

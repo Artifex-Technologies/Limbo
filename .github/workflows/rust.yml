@@ -30,6 +30,8 @@ jobs:
         run: cargo fmt --all --check
       - working-directory: rust
         run: cargo clippy --locked --all-targets -- -D warnings
+      # without it the tests that make a CD skip themselves
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends xorriso
       - working-directory: rust
         run: cargo test --locked
       - name: both daemons on the same socket traffic

@@ -172,13 +172,17 @@ pub fn sentence(e: &Event) -> Option<String> {
             if d("step") == "windows" { "set to another Windows version" } else { "made" },
             or("run", "?")
         ),
-        "wine.fetch" => match d("result") {
-            "refused" => {
-                format!("A download of {} {} was refused: {}.", dx_title(d("name")), or("version", "?"), or("reason", "no reason given"))
+        "wine.fetch" | "virtio-win.fetch" => {
+            let (title, used) = match e.kind.as_str() {
+                "wine.fetch" => (dx_title(d("name")), "limbo wine"),
+                _ => ("The CD of VirtIO drivers for Windows", "limbo seed"),
+            };
+            match d("result") {
+                "refused" => format!("A download of {title} {} was refused: {}.", or("version", "?"), or("reason", "no reason given")),
+                "already_here" => format!("{title} {} was already fetched, its SHA-256 as pinned.", or("version", "?")),
+                _ => format!("{title} {} was fetched for {used}, its SHA-256 as pinned.", or("version", "?")),
             }
-            "already_here" => format!("{} {} was already fetched, its SHA-256 as pinned.", dx_title(d("name")), or("version", "?")),
-            _ => format!("{} {} was fetched for limbo wine, its SHA-256 as pinned.", dx_title(d("name")), or("version", "?")),
-        },
+        }
         "wine.start" => format!(
             "A Windows program started in its sandbox (network {}, graphics card {}){}.",
             or("network", "?"),
@@ -207,7 +211,7 @@ fn cap(s: &str) -> String {
 
 /// A DXVK or VKD3D-Proton release by its name in the log (LIM-9).
 fn dx_title(name: &str) -> &str {
-    crate::wine::dx::by_name(name).map_or("A Direct3D translation", |r| r.title)
+    crate::wine::dx::by_name(name).map_or("A Direct3D translation", |r| r.pin.title)
 }
 
 fn level(l: &str) -> &str {
@@ -300,6 +304,9 @@ mod tests {
             fetch(&[("name", "vkd3d-proton"), ("version", "3.1"), ("result", "refused"), ("reason", "the download failed")]),
             "A download of VKD3D-Proton 3.1 was refused: the download failed."
         );
+        let cd = |result: &str| sentence(&ev("virtio-win.fetch", "", &[("version", "0.1.302"), ("result", result)])).unwrap();
+        assert_eq!(cd("fetched"), "The CD of VirtIO drivers for Windows 0.1.302 was fetched for limbo seed, its SHA-256 as pinned.");
+        assert_eq!(cd("already_here"), "The CD of VirtIO drivers for Windows 0.1.302 was already fetched, its SHA-256 as pinned.");
         let setup = sentence(&ev("wine.setup", "wine:game", &[("step", "dxvk"), ("version", "3.2"), ("run", "r1")])).unwrap();
         assert_eq!(setup, "DXVK 3.2 was put into a Windows prefix (r1).");
     }

@@ -2261,6 +2261,12 @@ INTENDED = [
      "(processes, DLLs, network use, services) in the run's folder\n  -vkd3d-proton\n    \tVKD3D-Proton (Direct3D 12 through "
      "Vulkan) in the prefix, from the release limbo wine-tools fetch keeps\n  -windows string\n"),
     ("| limbo wine [options] -- PROGRAM [ARGS]\n", "| limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]\n"),
+    # limbo virtio-win fetch and limbo seed --virtio-win (LIM-55, 2026-12-25, docs/RUST_PORT.md): limbo's usage names the fetch;
+    # the two flags stand behind a line that ends in this run's folder, so they are left out of ours
+    ("| limbo wine-tools fetch [dxvk] [vkd3d-proton]\n", "| limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch\n"),
+    ("  -virtio-win string\n    \tseed: copy the VirtIO drivers for Windows onto the seed CD from this CD of virtio-win (limbo "
+     "virtio-win fetch)\n  -virtio-win-sha256 string\n    \tseed: that CD's SHA-256, when it is another one than limbo "
+     "virtio-win fetch keeps\n", ""),
     # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo analyze FILE"),
 ]

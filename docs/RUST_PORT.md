@@ -496,6 +496,9 @@ an answer) needs no entry when no fixture or case reaches it.
   folder a file `NAME.disk.qcow2.uuid`. For a disk without that file the Rust limbo asks `virsh dumpxml --inactive`. The comparisons
   look at the file (0600; the command line's also at the UUID in it and in the definition) and leave out the line, the file and the
   two questions (`dumpxml`, and the one for saved guests). A throwaway guest and a run are defined as Go did.
+- 2026-12-25, a Windows guest on VirtIO (LIM-55, docs/ARCHITECTURE.md section 6): the manifest key `virtio`, `limbo virtio-win fetch`, and
+  `limbo seed --virtio-win CD [--virtio-win-sha256 HEX]`. Without the key and the flags every guest, seed CD and definition is as
+  before. The usage names the fetch and the flag lists the two flags; the comparisons know both.
 
 ## The switch: why not a week of shadow mode
 

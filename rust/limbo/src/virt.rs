@@ -206,6 +206,8 @@ struct Disk<'a> {
     bus: &'a str,
     boot: Option<i32>,
     readonly: bool,
+    /// Windows' own disk on VirtIO ([`Manifest::virtio`])
+    windows_virtio: bool,
     /// the name under which QEMU is given what the manifest names here (below the guest's own disk: the image) as an open file
     given: Option<&'a str>,
 }
@@ -216,8 +218,17 @@ fn disk_el(d: &Disk) -> El {
     if let Some(name) = d.given.filter(|_| d.backing.is_none()) {
         from = from.at("fdgroup", name).kid(as_it_is());
     }
-    let mut e =
-        el("disk").at("type", "file").at("device", d.device).kid(el("driver").ao("type", d.driver_type).ao("name", "qemu")).kid(from);
+    let mut driver = el("driver").ao("type", d.driver_type).ao("name", "qemu");
+    if d.windows_virtio {
+        // What Windows deletes leaves the file as well. A write that the host could not do stops the guest: the driver of 0.1.302
+        // can tell Windows that such a write is on the disk (its issue 1755).
+        driver = driver.at("discard", "unmap").at("error_policy", "stop").at("rerror_policy", "report");
+    }
+    let mut e = el("disk").at("type", "file").at("device", d.device).kid(driver).kid(from);
+    if d.windows_virtio {
+        // A cluster of the file. With QEMU's own 4 KiB, a cluster of NTFS, Windows 11 since May 2026 gives up (its issue 1574).
+        e = e.kid(el("blockio").at("discard_granularity", "65536"));
+    }
     if let Some(base) = d.backing {
         let mut from = el("source").at("file", base);
         if let Some(name) = d.given {
@@ -257,7 +268,8 @@ pub const GIVEN: [&str; 4] = ["image", "seed", "windows", "media"];
 pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: bool, given: &[&str]) -> Result<String, String> {
     let [image, seed, windows, media] = GIVEN.map(|name| given.contains(&name).then_some(name));
     let win = m.os == manifest::OS_WINDOWS;
-    let (bus, nic, root_dev, seed_dev) = if win { ("sata", "e1000e", "sda", "sdb") } else { ("virtio", "virtio", "vda", "sda") };
+    let (bus, nic, root_dev) = if win && !m.virtio { ("sata", "e1000e", "sda") } else { ("virtio", "virtio", "vda") };
+    let seed_dev = if win { "sdb" } else { "sda" };
     let mut d = el("domain").at("type", "kvm").kid(el("name").text(domain_name(m)));
     if let Some(uuid) = uuid {
         d = d.kid(el("uuid").text(uuid));
@@ -299,6 +311,7 @@ pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: b
         bus,
         boot: win_iso.then_some(1),
         readonly: false,
+        windows_virtio: win && m.virtio,
         given: image,
     }));
     if !m.provision.seed_iso.is_empty() {
@@ -312,6 +325,7 @@ pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: b
             bus: "sata",
             boot: None,
             readonly: true,
+            windows_virtio: false,
             given: seed,
         }));
     }
@@ -326,6 +340,7 @@ pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: b
             bus: "sata",
             boot: Some(2),
             readonly: true,
+            windows_virtio: false,
             given: windows,
         }));
     }
@@ -340,6 +355,7 @@ pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: b
             bus: "sata",
             boot: None,
             readonly: true,
+            windows_virtio: false,
             given: media,
         }));
     }
@@ -657,12 +673,49 @@ mod tests {
         assert_eq!(new, want);
     }
 
+    /// LIM-55: with `"virtio": true` the disk and the network card are VirtIO's, and nothing else is changed: the CDs keep their
+    /// names on the SATA controller. A manifest without it, or with false, is defined as ever; a Linux guest is asked not to say it.
     #[test]
-    fn the_saved_copy_keeps_both_and_omits_them_when_unset() {
-        let m = guest("windows", r#","display":true,"media_iso":"/m/tools.iso","machine":"uefi-tpm""#);
+    fn virtio_changes_a_windows_guests_disk_and_network_card_only() {
+        for machine in ["uefi-tpm", "bios"] {
+            let all = format!(
+                r#","machine":"{machine}","media_iso":"/m/t.iso","provision":{{"seed_iso":"/s/seed.iso"}},"network":{{"mode":"internet-only"}}"#
+            );
+            let xml = |more: &str| super::domain_xml(&guest("windows", &format!("{all}{more}")), "/s/g.disk.qcow2").unwrap();
+            let old = xml("");
+            assert_eq!(xml(r#","virtio":false"#), old);
+            let mut want = old.clone();
+            for (before, after) in [
+                (
+                    "<driver type=\"qcow2\" name=\"qemu\"></driver>",
+                    "<driver type=\"qcow2\" name=\"qemu\" discard=\"unmap\" error_policy=\"stop\" rerror_policy=\"report\"></driver>",
+                ),
+                (
+                    "<source file=\"/s/g.disk.qcow2\"></source>",
+                    "<source file=\"/s/g.disk.qcow2\"></source>\n      <blockio discard_granularity=\"65536\"></blockio>",
+                ),
+                ("<target dev=\"sda\" bus=\"sata\"></target>", "<target dev=\"vda\" bus=\"virtio\"></target>"),
+                ("<model type=\"e1000e\"></model>", "<model type=\"virtio\"></model>"),
+            ] {
+                assert_eq!(old.matches(before).count(), 1, "{before} in {old}");
+                want = want.replace(before, after);
+            }
+            let new = xml(r#","virtio":true"#);
+            assert_eq!(new, want);
+            for cd in ["sdb", "sdc", "sdd"] {
+                assert!(new.contains(&format!("<target dev=\"{cd}\" bus=\"sata\">")), "{new}");
+            }
+        }
+        let e = crate::manifest::parse(guest("linux", "").json().replacen('{', r#"{"virtio":true,"#, 1).as_bytes()).unwrap_err();
+        assert!(e.contains("virtio is for Windows guests only"), "{e}");
+    }
+
+    #[test]
+    fn the_saved_copy_keeps_them_and_omits_them_when_unset() {
+        let m = guest("windows", r#","display":true,"media_iso":"/m/tools.iso","machine":"uefi-tpm","virtio":true"#);
         let back = crate::manifest::parse(m.json().as_bytes()).unwrap();
-        assert!(back.display && back.media_iso == "/m/tools.iso" && back.uefi());
+        assert!(back.display && back.media_iso == "/m/tools.iso" && back.uefi() && back.virtio);
         let j = guest("windows", "").json();
-        assert!(!j.contains("display") && !j.contains("media_iso") && !j.contains("machine"), "{j}");
+        assert!(!["display", "media_iso", "machine", "virtio"].iter().any(|k| j.contains(k)), "{j}");
     }
 }

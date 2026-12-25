@@ -147,6 +147,11 @@ pub const INTENDED: &[(&str, &str)] = &[
          Vulkan) in the prefix, from the release limbo wine-tools fetch keeps\n  -windows string\n",
     ),
     ("| limbo wine [options] -- PROGRAM [ARGS]\n", "| limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton]\n"),
+    // limbo virtio-win fetch (LIM-55, 2026-12-25): limbo's usage names it
+    (
+        "| limbo wine-tools fetch [dxvk] [vkd3d-proton]\n",
+        "| limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch\n",
+    ),
     // limbo's usage names limbo forget (LIM-34, 2026-12-22)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo analyze FILE"),
     // limbo doctor reports pasta and nft (LIM-13, 2026-12-02): two lines after bubblewrap's, keyed on bubblewrap's line
