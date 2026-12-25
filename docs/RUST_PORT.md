@@ -501,6 +501,8 @@ an answer) needs no entry when no fixture or case reaches it.
   before. The usage names the fetch and the flag lists the two flags; the comparisons know both.
 - 2026-12-25, QEMU waits without io_uring (LIM-67, docs/ARCHITECTURE.md section 6): a drop-in of the package for libvirt's daemon,
   `packaging/arch/limbo-qemu-io-uring.conf`. Nothing in the program changes, so the comparisons see nothing of it.
+- 2026-12-25, a Windows guest's processors are the cores of one socket (LIM-69, docs/ARCHITECTURE.md section 6): Go's had a socket each.
+  The comparisons leave that line of the definition out.
 
 ## The switch: why not a week of shadow mode
 
@@ -554,7 +556,7 @@ upgrade that a hand-installed `/usr/lib/limbo/limbo-go` (no package's file) can 
 
 From 2026-11-10 my PC ran the Rust daemon through the drop-in of step 4 above. Since 2026-11-11 the packages ship it:
 
-- **`packaging/arch/PKGBUILD`**: `/usr/bin/limbo` is limbo-rs: the daemon, every ported command, and the dispatcher that
+- **`packaging/arch/PKGBUILD`** (its files are listed in `files.sh` beside it): `/usr/bin/limbo` is limbo-rs: the daemon, every ported command, and the dispatcher that
   hands `net watch`, `capture` and any command line that is not UTF-8, unchanged, to the Go build at
   `/usr/lib/limbo/limbo-go` (where limbo-rs looks: `main.rs` `go_binary`; `/usr/bin/limbo` itself is skipped, so it
   never runs itself). The packaged `limbo.service` (`ExecStart=/usr/bin/limbo serve ...`), `limbo-image-verify.service`

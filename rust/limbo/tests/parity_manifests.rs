@@ -41,7 +41,7 @@ fn manifests_virt_policy_provision_match_go() {
                 m.subnet = c["in"]["subnet"].as_i64().unwrap_or(0);
                 let o = &c["out"];
                 let dom = virt::domain_xml(&m, &format!("/var/lib/limbo/state/{}", virt::disk_name(&m)));
-                d.eq(&format!("domain {doc}"), &dom.clone().unwrap_or_default(), &s(&o["domain"]));
+                d.eq(&format!("domain {doc}"), &common::in_sockets(&dom.clone().unwrap_or_default()), &s(&o["domain"]));
                 d.eq("domain error", &errtext(&dom), &s(&o["domain_error"]));
                 d.eq(&format!("network {doc}"), &virt::network_xml(&m), &s(&o["network"]));
                 let a = virt::addr(&m);
@@ -73,7 +73,8 @@ fn manifests_virt_policy_provision_match_go() {
             }
             "virt.DomainXML" => {
                 let m = manifest::parse(s(&c["in"]).as_bytes()).expect("parsed in Go");
-                d.eq("windows domain", &virt::domain_xml(&m, "/s/win.overlay.qcow2").unwrap_or_default(), &s(&c["out"]));
+                let dom = virt::domain_xml(&m, "/s/win.overlay.qcow2").unwrap_or_default();
+                d.eq("windows domain", &common::in_sockets(&dom), &s(&c["out"]));
             }
             "hostfw" => {
                 let b = s(&c["in"]);

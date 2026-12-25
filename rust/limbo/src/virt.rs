@@ -296,7 +296,13 @@ pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: b
         feat = feat.kid(el("smm").at("state", "on"));
     }
     d = d.kid(feat);
-    d = d.kid(el("cpu").ao("mode", "host-passthrough"));
+    // Without a topology QEMU gives each processor a socket of its own, and Windows uses two sockets at most (Home: one)
+    d = d.kid(if win {
+        let cores = el("topology").at("sockets", "1").at("cores", m.cpus.to_string()).ao("threads", "1");
+        el("cpu").at("mode", "host-passthrough").kid(cores)
+    } else {
+        el("cpu").ao("mode", "host-passthrough")
+    });
     d = d.kid(el("on_poweroff").text("destroy")).kid(el("on_reboot").text("restart")).kid(el("on_crash").text("destroy"));
 
     let mut dev = el("devices");
@@ -592,7 +598,7 @@ mod tests {
             assert!(x.contains("<graphics type=\"spice\">\n      <listen type=\"none\"></listen>\n    </graphics>"), "{x}");
             assert!(x.contains("<input type=\"tablet\" bus=\"usb\"></input>"), "{x}");
             assert!(x.contains("<model type=\"vga\">"), "{x}");
-            for no in ["port=", "autoport", "socket", "spicevmc", "redirdev", "<sound", "<audio"] {
+            for no in ["port=", "autoport", "\"socket", "socket=", "spicevmc", "redirdev", "<sound", "<audio"] {
                 assert!(!x.contains(no), "{no} in {x}");
             }
         }
@@ -675,6 +681,16 @@ mod tests {
 
     /// LIM-55: with `"virtio": true` the disk and the network card are VirtIO's, and nothing else is changed: the CDs keep their
     /// names on the SATA controller. A manifest without it, or with false, is defined as ever; a Linux guest is asked not to say it.
+    /// Windows uses the processors of two sockets at most, however many it is given.
+    #[test]
+    fn a_windows_guests_processors_are_the_cores_of_one() {
+        let x = super::domain_xml(&guest("windows", r#","cpus":6"#), "/s/o.qcow2").unwrap();
+        let cpu = "  <cpu mode=\"host-passthrough\">\n    <topology sockets=\"1\" cores=\"6\" threads=\"1\"></topology>\n  </cpu>\n";
+        assert!(x.contains("<vcpu>6</vcpu>") && x.contains(cpu), "{x}");
+        let x = super::domain_xml(&guest("linux", r#","cpus":6"#), "/s/o.qcow2").unwrap();
+        assert!(x.contains("<cpu mode=\"host-passthrough\"></cpu>"), "{x}");
+    }
+
     #[test]
     fn virtio_changes_a_windows_guests_disk_and_network_card_only() {
         for machine in ["uefi-tpm", "bios"] {

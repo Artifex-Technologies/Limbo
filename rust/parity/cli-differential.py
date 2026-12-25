@@ -46,6 +46,10 @@ import threading
 SHA_A = hashlib.sha256(b"hello from the guest\n").hexdigest()
 
 
+# a Windows guest's processors are the cores of one socket (LIM-69, docs/RUST_PORT.md, "Changed since the Go build left")
+ONE_SOCKET = (r'(<cpu mode="host-passthrough">)\n    <topology sockets="1" cores="\d+" threads="1"></topology>\n  </cpu>', r"\1</cpu>")
+
+
 def resp(body=b"", status="200 OK", headers=(), cl=True, proto="HTTP/1.1"):
     if isinstance(body, str):
         body = body.encode()
@@ -2369,7 +2373,7 @@ def run_one(binary, case, base, rust=False):
     if case.get("userns"):
         # uid 0 in a user namespace: the files made here are root's there (no real root)
         argv = [shutil.which("unshare") or "/usr/bin/unshare", "-r"] + argv
-    norm = case.get("norm", []) + (case.get("rs_norm", []) if rust else [])
+    norm = case.get("norm", []) + (case.get("rs_norm", []) + [ONE_SOCKET] if rust else [])
     stdin = case["stdin"]
     master = None
     try:
