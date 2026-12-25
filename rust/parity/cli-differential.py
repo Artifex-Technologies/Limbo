@@ -46,6 +46,10 @@ import threading
 SHA_A = hashlib.sha256(b"hello from the guest\n").hexdigest()
 
 
+# a Windows guest's processors are the cores of one socket (LIM-69, docs/RUST_PORT.md, "Changed since the Go build left")
+ONE_SOCKET = (r'(<cpu mode="host-passthrough">)\n    <topology sockets="1" cores="\d+" threads="1"></topology>\n  </cpu>', r"\1</cpu>")
+
+
 def resp(body=b"", status="200 OK", headers=(), cl=True, proto="HTTP/1.1"):
     if isinstance(body, str):
         body = body.encode()
@@ -1133,8 +1137,6 @@ def act_cases():
     rs_norm = [(r"(?m)^virsh -c qemu:///system (list|net-list --all) --name\n", ""),
                (r"(?m)^virsh -c qemu:///system (list --name --inactive --with-managed-save|dumpxml --inactive limbo-lab)\n", ""),
                (r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", ""),
-               # a Windows guest's processors are the cores of one socket (LIM-69)
-               (r'(<cpu mode="host-passthrough">)\n    <topology sockets="1" cores="\d+" threads="1"></topology>\n  </cpu>', r"\1</cpu>"),
                (r"qemu-img create -u (.*[.]qcow2) 10737418240\b", r"qemu-img create \1"), ("qemu-img resize " + own_disk, r"qemu-img resize -f qcow2 \1 "),
                (r"(virsh -c qemu:///system )dom-fd-associate limbo-lab --name image --pass-fds \d+; start ", r"\1start "),
                (r'(<source file="[^"]*/img/base[.]qcow2") fdgroup="image">', r"\1>"), (r"\n *<backingStore></backingStore>", "")]
@@ -2371,7 +2373,7 @@ def run_one(binary, case, base, rust=False):
     if case.get("userns"):
         # uid 0 in a user namespace: the files made here are root's there (no real root)
         argv = [shutil.which("unshare") or "/usr/bin/unshare", "-r"] + argv
-    norm = case.get("norm", []) + (case.get("rs_norm", []) if rust else [])
+    norm = case.get("norm", []) + (case.get("rs_norm", []) + [ONE_SOCKET] if rust else [])
     stdin = case["stdin"]
     master = None
     try:
