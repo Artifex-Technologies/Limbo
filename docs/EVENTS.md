@@ -23,7 +23,7 @@ backwards compatible; renaming or removing either is a contract change and needs
 | --- | --- | --- |
 | `image.verified` | base image checksum matched | `sha256`, `check` (since 2026-11-09: `full` when the image was hashed in full, `record` when a root-owned proof of an earlier full hash vouched for the unchanged file; see "Base image proofs" below) |
 | `image.rejected` | checksum mismatch, or a missing or unreadable image; nothing else was touched | `reason` |
-| `gate.blocked` | Windows guest lacked ISO/license, or its machine does not fit its disk, its seed CD or this computer, or one with UEFI and a TPM was left behind (both LIM-54, since 2026-12-23), or the guest runs already, or libvirt did not say who runs (LIM-62, since 2026-12-24; that the daemon refuses to start an instance for one of these two reasons is only in its answer, unless the guest was started between the daemon's look and its own start), or the guest is quarantined | `reason` |
+| `gate.blocked` | Windows guest lacked ISO/license, or its machine does not fit its disk, its seed CD or this computer, or one with UEFI and a TPM was left behind (both LIM-54, since 2026-12-23), or the guest runs already, or libvirt did not say who runs (LIM-62, since 2026-12-24; that the daemon refuses to start an instance for one of these two reasons is only in its answer, unless the guest was started between the daemon's look and its own start), or a CD or `console_log` of its manifest is no plain file or is where others than root choose it (LIM-61, since 2026-12-24), or the guest is quarantined | `reason` |
 | `guest.define` | before network/domain definition | `os`, `network` |
 | `policy.apply` | before the firewall table loads | `table` |
 | `guest.start` | before the guest is started | — |

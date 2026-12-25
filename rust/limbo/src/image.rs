@@ -548,25 +548,35 @@ impl Proofs {
     }
 }
 
-/// Opens and hashes the file (following a link, as before), with its signature when opened and whether it was the same
-/// after the hash.
+/// The largest file that is hashed as an image. A start waits for the hash, and a file with holes says any size and takes no space.
+const MAX_IMAGE: i64 = 1 << 40;
+
+/// Opens and hashes the file (following a link, as before; a plain file only, so that no pipe holds this up), with its signature
+/// when opened and whether it was the same after the hash.
 fn hash_path(path: &str) -> Result<(String, Sig, bool), CheckErr> {
-    let f = std::fs::File::open(path).map_err(|e| io_err("open", path, &e))?;
+    // (a folder can be opened and not read: said as before)
+    let what = |e: &std::io::Error| if e.raw_os_error() == Some(libc::EISDIR) { "read" } else { "open" };
+    let f = sys::open_plain(path, true).map_err(|e| io_err(what(&e), path, &e))?;
     let before = Sig::of(&sys::Stat::of(&f.metadata().map_err(|e| io_err("stat", path, &e))?));
+    if before.size > MAX_IMAGE {
+        return Err(io_err("read", path, &std::io::Error::other("larger than any image (1 TiB)")));
+    }
     let sum = hash_open(&f).map_err(|e| io_err("read", path, &e))?;
     let after = Sig::of(&sys::Stat::of(&f.metadata().map_err(|e| io_err("stat", path, &e))?));
     Ok((sum, before, after == before))
 }
 
-/// SHA-256 of the file from its current offset, dropping what was read from the page cache as it goes.
-pub fn hash_open(mut f: &std::fs::File) -> std::io::Result<String> {
+/// SHA-256 of the file from its current offset, dropping what was read from the page cache as it goes. No more is read than the
+/// file holds as this begins: somebody could make it longer all the time.
+pub fn hash_open(f: &std::fs::File) -> std::io::Result<String> {
     use rustix::fs::Advice;
     sys::fadvise(f, 0, 0, Advice::Sequential);
     let mut h = Sha256::new();
     let mut buf = vec![0u8; READ_CHUNK];
     let (mut off, mut kept) = (0u64, 0u64);
+    let mut content = f.take(f.metadata()?.len());
     loop {
-        let n = match f.read(&mut buf) {
+        let n = match content.read(&mut buf) {
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
@@ -586,4 +596,30 @@ pub fn hash_open(mut f: &std::fs::File) -> std::io::Result<String> {
     }
     sys::fadvise(f, 0, 0, Advice::DontNeed);
     Ok(sys::hex(&h.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIM-61: whoever can write to an image's folder decides how much there is to read, and it is read for a request.
+    #[test]
+    fn an_image_is_read_to_its_length_and_no_further() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // (this one has the length 0, and goes on for ever)
+        std::thread::spawn(move || tx.send(hash_open(&std::fs::File::open("/dev/zero").unwrap())));
+        let of_nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap(), of_nothing);
+
+        let d = std::env::temp_dir().join(format!("limbo-image-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("large.qcow2");
+        // (it takes no room: there is nothing in it)
+        std::fs::File::create(&p).unwrap().set_len(MAX_IMAGE as u64 + 1).unwrap();
+        let t = std::time::Instant::now();
+        let (_, r) = Proofs::new("", 0).check(p.to_str().unwrap(), of_nothing);
+        assert!(r.unwrap_err().to_string().contains("larger than any image (1 TiB)"));
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

@@ -103,9 +103,10 @@ fn engine_matches_go() {
         };
         let what = format!("{op} fail_on={fail:?} {}", s(&sc["manifest"]).chars().skip(150).take(120).collect::<String>());
         d.eq(&format!("error of {what}"), &norm(&err.unwrap_or_default()), &s(&o["error"]));
-        // (whether the guest runs already, asked before a start since LIM-62, which Go never did; it only asks)
+        // (whether the guest runs already, and whether its network was left behind, asked before a start since LIM-62 and LIM-61, which
+        // Go never did; they only ask)
         let mut calls = runner.calls.lock().unwrap().clone();
-        calls.retain(|(n, a, _)| n != "virsh" || a[2..] != ["list", "--name"]);
+        calls.retain(|(n, a, _)| n != "virsh" || a[2..] != ["list", "--name"] && a[2..] != ["net-list", "--all", "--name"]);
         let calls: Vec<String> = calls.iter().map(|(n, a, stdin)| norm(&format!("{n} {}\n{stdin}", a.join(" ")))).collect();
         let want: Vec<String> =
             o["calls"].as_array().map(|a| a.iter().map(|c| format!("{}\n{}", s(&c["cmd"]), s(&c["stdin"]))).collect()).unwrap_or_default();

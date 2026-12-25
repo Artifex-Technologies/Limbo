@@ -200,6 +200,8 @@ struct Disk<'a> {
     driver_type: &'a str,
     file: &'a str,
     backing: Option<&'a str>,
+    /// there is nothing below `backing`
+    ends: bool,
     dev: &'a str,
     bus: &'a str,
     boot: Option<i32>,
@@ -213,12 +215,14 @@ fn disk_el(d: &Disk) -> El {
         .kid(el("driver").ao("type", d.driver_type).ao("name", "qemu"))
         .kid(el("source").ao("file", d.file));
     if let Some(base) = d.backing {
-        e = e.kid(
-            el("backingStore")
-                .at("type", "file")
-                .kid(el("format").ao("type", "qcow2"))
-                .kid(el("source").at("file", base).kid(el("seclabel").at("model", "dac").at("relabel", "no"))),
-        );
+        let mut below = el("backingStore")
+            .at("type", "file")
+            .kid(el("format").ao("type", "qcow2"))
+            .kid(el("source").at("file", base).kid(el("seclabel").at("model", "dac").at("relabel", "no")));
+        if d.ends {
+            below = below.kid(el("backingStore"));
+        }
+        e = e.kid(below);
     }
     e = e.kid(el("target").ao("dev", d.dev).ao("bus", d.bus));
     if let Some(o) = d.boot {
@@ -236,6 +240,11 @@ pub const SHARE_TAG: &str = "limbo-exchange";
 /// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image; what a machine with UEFI and a
 /// TPM remembers is in the folder that belongs to it ([`machine::dir`]).
 pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
+    domain_xml_on(m, root_disk, false)
+}
+
+/// `alone`: the guest's image is known to lie on no other, and libvirt is told so: else it opens the image to look (LIM-61).
+pub fn domain_xml_on(m: &Manifest, root_disk: &str, alone: bool) -> Result<String, String> {
     let win = m.os == manifest::OS_WINDOWS;
     let (bus, nic, root_dev, seed_dev) = if win { ("sata", "e1000e", "sda", "sdb") } else { ("virtio", "virtio", "vda", "sda") };
     let mut d = el("domain")
@@ -273,6 +282,7 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
         driver_type: "qcow2",
         file: root_disk,
         backing: Some(&m.image.path),
+        ends: alone,
         dev: root_dev,
         bus,
         boot: win_iso.then_some(1),
@@ -284,6 +294,7 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             driver_type: "raw",
             file: &m.provision.seed_iso,
             backing: None,
+            ends: false,
             dev: seed_dev,
             bus: "sata",
             boot: None,
@@ -296,6 +307,7 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             driver_type: "raw",
             file: &m.windows.iso,
             backing: None,
+            ends: false,
             dev: "sdc",
             bus: "sata",
             boot: Some(2),
@@ -308,6 +320,7 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             driver_type: "raw",
             file: &m.media_iso,
             backing: None,
+            ends: false,
             dev: if win { "sdd" } else { "sdb" },
             bus: "sata",
             boot: None,

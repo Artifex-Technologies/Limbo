@@ -17,6 +17,7 @@ use crate::quarantine::{self, QErr, Store};
 use crate::{detail, go_struct, gotext, sys, Detail, Refusal};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Limbo's version: the VERSION file at the top of the repository, read when this is built (Labyrinth_OS's
 /// docs/VERSIONING.md), as the Go limbo embeds it. Reported by GET /v1/status and printed by `limbo version` and `limbo rs-version`.
@@ -234,6 +235,7 @@ pub trait Actions: Send + Sync {
     fn guest_to_hold(&self, name: &str) -> Result<Manifest, String> {
         self.guest(name)
     }
+    /// Whether libvirt has the guest, true also when it does not say.
     fn defined(&self, m: &Manifest) -> bool;
     /// Whether the guest of this name runs, or why that is not known (LIM-62).
     fn runs(&self, _name: &str) -> Result<bool, String> {
@@ -279,7 +281,9 @@ impl Actions for EngineActions {
         }
     }
     fn defined(&self, m: &Manifest) -> bool {
-        self.0.defined(&crate::engine::Ctx::background(), m)
+        // Heimdall waits 10 s for a hold, whose firewall table needs no libvirt: it is not kept waiting for one that hangs
+        const ASKS: Duration = Duration::from_secs(3);
+        self.0.defined(&crate::engine::Ctx::background().with_timeout(ASKS), m)
     }
     fn runs(&self, name: &str) -> Result<bool, String> {
         let running = self.0.running_domains(&crate::engine::Ctx::background()).map_err(|e| e.text)?;

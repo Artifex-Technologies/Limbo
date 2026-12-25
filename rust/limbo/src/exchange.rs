@@ -2,6 +2,7 @@
 //! copy that ClamAV scanned clean; a known file is held, a scan that cannot run hands nothing out. The outbox is never
 //! left: every path is opened beneath it (openat2 RESOLVE_BENEATH, the last part never through a link), as Go's os.Root.
 
+use crate::engine::{self, Ctx};
 use crate::events::Emitter;
 use crate::gojson::{self, Obj};
 use crate::gotime::Time;
@@ -10,6 +11,7 @@ use rustix::fs::{Mode, OFlags, ResolveFlags};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, Write};
 use std::os::fd::OwnedFd;
+use std::time::Duration;
 
 pub const MAX_FILE_BYTES: i64 = 2 << 30;
 const MAX_LISTED: usize = 1000;
@@ -336,7 +338,16 @@ fn read_names(dfd: &OwnedFd) -> rustix::io::Result<Vec<String>> {
 }
 
 /// clamdscan (the running clamd), else clamscan. Exit 0 clean, 1 a match, anything else an error.
-pub struct ClamAV;
+pub struct ClamAV {
+    /// how long both together may take: the file is the guest's, and whoever asked for it waits
+    pub within: Duration,
+}
+
+impl Default for ClamAV {
+    fn default() -> ClamAV {
+        ClamAV { within: Duration::from_secs(10 * 60) }
+    }
+}
 
 pub fn look_path(name: &str) -> Option<String> {
     let path = std::env::var("PATH").unwrap_or_default();
@@ -355,39 +366,81 @@ pub fn look_path(name: &str) -> Option<String> {
 
 impl Scanner for ClamAV {
     fn scan(&self, p: &str) -> Result<(String, String), String> {
+        let ctx = Ctx::background().with_timeout(self.within);
         let mut last = String::new();
         for argv in [vec!["clamdscan", "--no-summary", "--fdpass", "--", p], vec!["clamscan", "--no-summary", "--", p]] {
             if look_path(argv[0]).is_none() {
                 last = format!("exec: {}: executable file not found in $PATH", gotext::quote(argv[0]));
                 continue;
             }
-            let out = std::process::Command::new(argv[0])
-                .args(&argv[1..])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output();
-            match out {
-                Ok(o) if o.status.success() => return Ok((CLEAN.into(), String::new())),
-                Ok(o) if o.status.code() == Some(1) => {
-                    let mut sig = "unknown signature".to_string();
-                    for line in gotext::lossy(&o.stdout).trim().split('\n') {
-                        if let Some(s) = line.strip_suffix(" FOUND") {
-                            if let Some(i) = s.find(": ") {
-                                if i + 2 < s.len() {
-                                    sig = s[i + 2..].to_string();
-                                }
-                            }
-                        }
-                    }
-                    return Ok((INFECTED.into(), sig));
-                }
-                Ok(o) => last = format!("{}: exit status {}", argv[0], o.status.code().unwrap_or(-1)),
-                Err(e) => last = format!("{}: {}", argv[0], sys::go_err(&e)),
+            match says(&ctx, &argv) {
+                Ok(found) => return Ok(found),
+                Err(why) => last = format!("{}: {why}", argv[0]),
+            }
+            if ctx.done() {
+                break;
             }
         }
         if last.is_empty() {
             last = "no ClamAV scanner found".into();
         }
         Err(last)
+    }
+}
+
+/// What one scanner says of the file it is given, or why it says nothing.
+fn says(ctx: &Ctx, argv: &[&str]) -> Result<(String, String), String> {
+    let failed = |e: std::io::Error| sys::go_err(&e);
+    let mut child = std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(failed)?;
+    let mut out = child.stdout.take();
+    let said = std::thread::spawn(move || {
+        let mut b = vec![];
+        if let Some(out) = &mut out {
+            let _ = out.read_to_end(&mut b);
+        }
+        b
+    });
+    let (st, killed) = engine::wait_ctx(ctx, &mut child).map_err(failed)?;
+    if killed {
+        return Err("it did not end in its time".into());
+    }
+    let said = said.join().unwrap_or_default();
+    if st.success() {
+        return Ok((CLEAN.into(), String::new()));
+    }
+    if st.code() != Some(1) {
+        return Err(format!("exit status {}", st.code().unwrap_or(-1)));
+    }
+    let mut sig = "unknown signature".to_string();
+    for line in gotext::lossy(&said).trim().split('\n') {
+        if let Some((_, s)) = line.strip_suffix(" FOUND").and_then(|l| l.split_once(": ")).filter(|(_, s)| !s.is_empty()) {
+            sig = s.to_string();
+        }
+    }
+    Ok((INFECTED.into(), sig))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIM-61: the file is the guest's, and one that a scanner goes on with for ever is not waited for.
+    #[test]
+    fn a_scanner_that_does_not_end_is_ended() {
+        assert_eq!(ClamAV::default().within, Duration::from_secs(600));
+        let t = std::time::Instant::now();
+        let ask = |ms: u64, sh: &str| says(&Ctx::background().with_timeout(Duration::from_millis(ms)), &["sh", "-c", sh]);
+        assert_eq!(ask(300, "echo '/x: OK'; exec sleep 30"), Err("it did not end in its time".into()));
+        assert!(t.elapsed() < Duration::from_secs(15));
+        assert_eq!(ask(20_000, "echo '/x: OK'"), Ok((CLEAN.into(), String::new())));
+        assert_eq!(ask(20_000, "echo '/x: Eicar: Test FOUND'; exit 1"), Ok((INFECTED.into(), "Eicar: Test".into())));
+        assert_eq!(ask(20_000, "echo '/x:  FOUND'; exit 1"), Ok((INFECTED.into(), "unknown signature".into())));
+        assert_eq!(ask(20_000, "exit 2"), Err("exit status 2".into()));
     }
 }

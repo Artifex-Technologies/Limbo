@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The Go and the Rust `limbo serve` on the same scripted socket traffic, compared.
 
-Each daemon runs unprivileged inside its own user, mount and network namespace (`unshare -rmn`): root there, nobody
-outside. /etc/limbo is a private bind mount of an empty folder (no host policy), the network namespace has only
-loopback, and every program Limbo runs (virsh, qemu-img, nft, ssh, xorriso, ufw, clamscan, ...) is a fake on PATH that
-records its arguments and input. Nothing touches the host's libvirt, firewall, /var/lib/limbo or /etc/limbo.
+Each daemon runs unprivileged inside its own user, mount, network and process namespace (`unshare -rmnpf`): root there,
+nobody outside. (Processes of its own because the Rust daemon looks at a guest's files from process 1's root: LIM-61.)
+/etc/limbo is a private bind mount of an empty folder (no host policy), the network namespace has only loopback, and
+every program Limbo runs (virsh, qemu-img, nft, ssh, xorriso, ufw, clamscan, ...) is a fake on PATH that records its
+arguments and input. Nothing touches the host's libvirt, firewall, /var/lib/limbo or /etc/limbo.
 
 The same script of requests goes to admin.sock, control.sock, agent.sock and user.sock of each daemon: instances,
 Settings-page changes, holds and verdicts, licenses, the exchange outbox with a ClamAV hit, validation, bundle and
@@ -834,6 +835,9 @@ def normalise(rep, root, images, rust):
     # ones. Each side's own words are left out, so the other's would be a difference.
     asked = "virsh -c qemu:///system list --name" + ("" if rust else " --state-running")
     out["tools"] = [l for l in out["tools"] if l != asked]
+    # and whether its network was left behind (LIM-61, the same list): Go never asked
+    if rust:
+        out["tools"] = [l for l in out["tools"] if l != "virsh -c qemu:///system net-list --all --name"]
     return out
 
 
@@ -884,7 +888,7 @@ def main():
             os.chmod(out, 0o700)
             copy_host_state(root)
         rep = os.path.join(out, name + "-report.json")
-        cmd = ["unshare", "-rmn", sys.executable, "-I", me, "--inner", "--daemon", copies[name],
+        cmd = ["unshare", "-rmnpf", "--mount-proc", "--kill-child", sys.executable, "-I", me, "--inner", "--daemon", copies[name],
                "--root", root, "--images", images, "--report", rep, "--idle", str(args.idle), "--settle", str(args.settle)]
         if args.from_host:
             cmd.append("--from-host")

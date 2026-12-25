@@ -67,7 +67,7 @@ pub struct Misfit {
 
 impl Misfit {
     /// What helps is a change of the manifest.
-    fn manifest(why: String, change: &str, guest: &str) -> Misfit {
+    pub(crate) fn manifest(why: String, change: &str, guest: &str) -> Misfit {
         let instance = format!(
             "{change}, in the file it was registered from, then: sudo limbo instance remove {guest}; sudo limbo instance add FILE \
              (its disk and its snapshots stay, its settings do not)"
@@ -140,7 +140,7 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
         if let Some(why) = hidden(&m.console_log, &host.root) {
             return Err(Misfit::manifest(
                 format!("the start that installs Windows reads the firmware's messages in console_log {}, and {why}", m.console_log),
-                "put console_log below /var/log or /var/lib/limbo, or take it out",
+                A_PLACE,
                 &m.name,
             ));
         }
@@ -190,6 +190,9 @@ fn big_enough(m: &Manifest, on: &str) -> Result<(), Misfit> {
         instance: format!("limbo instance set {} {}", m.name, all(&|k, _, needs| format!("--{} {needs}", k.replace('_', "-")), " ")),
     })
 }
+
+/// What helps against a console log in a place that does not do.
+pub(crate) const A_PLACE: &str = "put console_log below /var/lib/limbo, or take it out";
 
 /// Why the firmware's messages cannot be read in a manifest's console log, though libvirt's log keeper may write them there.
 fn hidden(log: &str, root: &str) -> Option<&'static str> {

@@ -40,7 +40,7 @@ impl Libvirt {
     fn answer(&self, name: &str, args: &[String]) -> Result<String, CmdErr> {
         let line = format!("{name} {}", args.join(" "));
         self.calls.lock().unwrap().push(line.clone());
-        let err = |stderr: &str| Err(CmdErr { text: format!("{line}: exit status 1: {stderr}"), not_found: false });
+        let err = |stderr: &str| Err(CmdErr::new(format!("{line}: exit status 1: {stderr}")));
         if let Some((_, stderr)) = self.fail.lock().unwrap().iter().find(|(k, _)| line.starts_with(k.as_str())) {
             return err(stderr);
         }

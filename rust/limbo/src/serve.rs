@@ -16,7 +16,8 @@ use crate::instances;
 use crate::quarantine::Store;
 use crate::runs::{self, Manager};
 use crate::virt::{self, Subnets};
-use crate::{exchange, gotext, http, license, osuser, settings, sinkhole, sys, Detail};
+use crate::{exchange, gotext, http, license, osuser, settings, sinkhole, sys, Detail, Refusal};
+use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -272,42 +273,125 @@ fn kvm() -> bool {
     std::fs::metadata("/dev/kvm").is_ok_and(|m| m.file_type().is_char_device())
 }
 
-/// The connections being answered now; past the bound a new one waits for a slot.
+/// The connections being answered now, on all sockets.
 static CONNS: AtomicUsize = AtomicUsize::new(0);
+/// The most of them on one socket; past it a new one waits. Each socket has its own: whatever a person's programs ask on user.sock,
+/// Heimdall's holds come through on control.sock (LIM-61).
 const MAX_CONNS: usize = 128;
+/// The most of one account on user.sock, so that one person's programs leave room for another's; past it the answer is "busy".
+const MAX_OF_ACCOUNT: usize = 32;
+/// How many are taken from one socket before the others have their turn.
+const AT_ONCE: usize = 32;
 
-fn answer(srv: Arc<Server>, p: Principal, s: UnixStream) {
-    let peer = match rustix::net::sockopt::socket_peercred(&s) {
+/// The connections of one socket that are being answered, by [`account`].
+#[derive(Default)]
+struct Slots(Mutex<HashMap<Option<u32>, usize>>);
+
+/// One of them; it is free again when this goes.
+struct Slot(Arc<Slots>, Option<u32>);
+
+impl Slots {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Option<u32>, usize>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn full(&self) -> bool {
+        self.lock().values().sum::<usize>() >= MAX_CONNS
+    }
+    /// None when the account has `most` of them already.
+    fn take(self: &Arc<Slots>, uid: Option<u32>, most: usize) -> Option<Slot> {
+        let mut now = self.lock();
+        let its = now.entry(uid).or_default();
+        if *its >= most {
+            return None;
+        }
+        *its += 1;
+        CONNS.fetch_add(1, Ordering::SeqCst);
+        Some(Slot(self.clone(), uid))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut now = self.0.lock();
+        if let Some(its) = now.get_mut(&self.1) {
+            *its -= 1;
+            if *its == 0 {
+                now.remove(&self.1);
+            }
+        }
+        drop(now);
+        // the last connection out hands freed heap back (a burst of requests leaves nothing behind)
+        if CONNS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            sys::trim();
+        }
+    }
+}
+
+/// Whose part of a socket a connection takes. An account has thousands of ids besides its own (/etc/subuid), which its programs can
+/// take on: all that have no name here are counted as one.
+fn account(uid: Option<u32>) -> Option<u32> {
+    uid.filter(|u| osuser::user_name(*u).is_some())
+}
+
+/// The place of a new connection on a socket whose others are `its`, and whether it only hears that its account has too many. None: it
+/// gets no answer at all, since as many are being told so already (`refused`).
+fn place(its: &Arc<Slots>, refused: &Arc<Slots>, who: Principal, uid: Option<u32>) -> Option<(Slot, bool)> {
+    let most = if who == Principal::User { MAX_OF_ACCOUNT } else { MAX_CONNS };
+    let own = its.take(account(uid), most).map(|slot| (slot, false));
+    own.or_else(|| refused.take(None, MAX_OF_ACCOUNT).map(|slot| (slot, true)))
+}
+
+fn peer_of(s: &UnixStream) -> Peer {
+    match rustix::net::sockopt::socket_peercred(s) {
         Ok(c) => Peer { uid: Some(c.uid.as_raw()), pid: c.pid.as_raw_nonzero().get() },
         Err(_) => Peer::default(),
-    };
-    let _ = s.set_read_timeout(Some(http::HEADER_TIMEOUT));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
+    }
+}
+
+/// Answers that the account has too many requests under way; who is slow to send its own gets no answer.
+fn refuse(s: UnixStream) {
+    const WAITS: Duration = Duration::from_secs(1);
+    let until = http::Until::new(&s, WAITS);
+    if http::read_request(&until).is_err() {
+        return;
+    }
+    let why = format!("your account has {MAX_OF_ACCOUNT} requests to Limbo under way already");
+    let r = Refusal::new(Some(503), "busy", "try again when they are answered", why);
+    let (status, body) = api::error_body(&api::Fail::Coded(503, r));
+    until.next(WAITS);
+    let _ = http::write_response(&until, "", http::Response::json(status, body));
+}
+
+fn answer(srv: Arc<Server>, p: Principal, peer: Peer, s: UnixStream, times: http::Times) {
+    let until = http::Until::new(&s, times.head);
     // a run's bundle may make its request larger than any other, on the agent socket only (LIM-29)
-    let cap = move |method: &str, path: &str| {
+    let cap = |method: &str, path: &str| {
+        // (its head is read)
+        until.next(times.body);
         if p == Principal::Agent && method == "POST" && path == "/v1/runs" {
             http::RUN_BODY
         } else {
             http::MAX_BODY
         }
     };
-    let req = match http::read_request_capped(&s, &cap) {
+    let req = match http::read_request_capped(&until, &cap) {
         Ok(r) => r,
         Err(http::ReadErr::Closed) => return,
         Err(http::ReadErr::Status(st, text)) => {
+            until.next(times.body);
             let _ = std::io::Write::write_all(
-                &mut &s,
+                &mut &until,
                 format!("HTTP/1.1 {text}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{text}").as_bytes(),
             );
             let _ = st;
             return;
         }
     };
-    let _ = s.set_read_timeout(None);
     // a handler that panics loses this connection, not the daemon (Go's server recovers a handler's panic too)
     let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| srv.handle(p, peer, &req)));
     if let Ok(resp) = resp {
-        let _ = http::write_response(&s, &req.method, resp);
+        until.next(resp.time(times.body));
+        let _ = http::write_response(&until, &req.method, resp);
     }
 }
 
@@ -381,7 +465,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         root: f.exchange_root.clone(),
         scratch: sys::join(&[&f.state_dir, "exchange-scratch"]),
         held: sys::join(&[&f.state_dir, "exchange-held"]),
-        scanner: Some(Box::new(exchange::ClamAV)),
+        scanner: Some(Box::new(exchange::ClamAV::default())),
         events: Some(log.clone()),
     };
     let mut inst = instances::Service::new(&f.instances_dir, &f.state_dir, &f.limbo_root, &f.exchange_root, eng.clone());
@@ -486,17 +570,22 @@ fn serve_loop(
             eprintln!("limbo serve: the flows seen could not be kept for a restart: {}", sys::go_err(&e));
         }
     };
+    let slots: Vec<Arc<Slots>> = listeners.iter().map(|_| Arc::default()).collect();
+    let refused = Arc::<Slots>::default();
     loop {
-        let mut fds: Vec<PollFd> = listeners.iter().map(|(l, _, _)| PollFd::new(l, PollFlags::IN)).collect();
+        // a socket that is full is asked again soon, and meanwhile the others are served
+        let full: Vec<bool> = slots.iter().map(|s| s.full()).collect();
+        let events = |full: &bool| if *full { PollFlags::empty() } else { PollFlags::IN };
+        let mut fds: Vec<PollFd> = listeners.iter().zip(&full).map(|((l, _, _), f)| PollFd::new(l, events(f))).collect();
         fds.push(PollFd::new(sigfd, PollFlags::IN));
         if let Some(n) = nflog {
             fds.push(PollFd::new(n, PollFlags::IN));
         }
         // waiting forever unless the flows' memory has something to write later
-        let wait = unsaved.then(|| {
-            let d = KEEP_EVERY.saturating_sub(last_save.elapsed());
-            rustix::event::Timespec { tv_sec: d.as_secs() as i64, tv_nsec: i64::from(d.subsec_nanos()) }
-        });
+        let save = unsaved.then(|| KEEP_EVERY.saturating_sub(last_save.elapsed()));
+        let look = full.contains(&true).then_some(Duration::from_millis(20));
+        let wait = [save, look].into_iter().flatten().min();
+        let wait = wait.map(|d| rustix::event::Timespec { tv_sec: d.as_secs() as i64, tv_nsec: i64::from(d.subsec_nanos()) });
         match poll(&mut fds, wait.as_ref()) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
@@ -514,24 +603,24 @@ fn serve_loop(
             if !ready[i] {
                 continue;
             }
-            while let Ok((s, _)) = l.accept() {
-                let _ = s.set_nonblocking(false);
-                while CONNS.load(Ordering::SeqCst) >= MAX_CONNS {
-                    std::thread::sleep(Duration::from_millis(5));
+            for _ in 0..AT_ONCE {
+                if slots[i].full() {
+                    break;
                 }
-                CONNS.fetch_add(1, Ordering::SeqCst);
+                let Ok((s, _)) = l.accept() else { break };
+                let _ = s.set_nonblocking(false);
+                let peer = peer_of(&s);
+                let Some((slot, busy)) = place(&slots[i], &refused, *who, peer.uid) else { continue };
                 let srv = srv.clone();
                 let who = *who;
-                let spawned = std::thread::Builder::new().name("conn".into()).stack_size(256 << 10).spawn(move || {
-                    answer(srv, who, s);
-                    // the last connection out hands freed heap back (a burst of requests leaves nothing behind)
-                    if CONNS.fetch_sub(1, Ordering::SeqCst) == 1 {
-                        sys::trim();
+                // (a thread that cannot be made drops its slot too)
+                let _ = std::thread::Builder::new().name("conn".into()).stack_size(256 << 10).spawn(move || {
+                    let _slot = slot;
+                    match busy {
+                        true => refuse(s),
+                        false => answer(srv, who, peer, s, http::Times::USUAL),
                     }
                 });
-                if spawned.is_err() {
-                    CONNS.fetch_sub(1, Ordering::SeqCst);
-                }
             }
         }
         if let Some(n) = nflog {
@@ -574,5 +663,349 @@ fn serve_loop(
             last_trim = std::time::Instant::now();
         }
         let _ = (sigfd.as_fd().as_raw_fd(), &listeners);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{CmdErr, Ctx, Runner};
+    use crate::events::Recorder;
+    use std::io::{Read, Write};
+    use std::sync::{mpsc, Condvar};
+    use std::time::Instant;
+
+    #[test]
+    fn each_account_has_its_part_of_a_socket_and_gets_it_back() {
+        let slots = Arc::<Slots>::default();
+        let of = |uid: u32| slots.take(Some(uid), MAX_OF_ACCOUNT);
+        let ann: Vec<Slot> = (0..MAX_OF_ACCOUNT).map(|_| of(1000).unwrap()).collect();
+        assert!(of(1000).is_none() && !slots.full());
+        let others: Vec<Slot> = (1001..1004).flat_map(|uid| (0..MAX_OF_ACCOUNT).map(move |_| uid)).map(|uid| of(uid).unwrap()).collect();
+        assert!(slots.full());
+        drop(ann);
+        assert!(!slots.full() && of(1003).is_none());
+        // (the one that was only tried is free again, and nothing is remembered of an account that has none)
+        assert!(of(1000).is_some());
+        drop(others);
+        assert!(slots.lock().is_empty());
+
+        // LIM-61: whoever takes on the ids that belong to an account without a name of their own stays one of them
+        let me = rustix::process::getuid().as_raw();
+        let nobodys: Vec<u32> = (3_000_000_000..).filter(|u| osuser::user_name(*u).is_none()).take(4).collect();
+        assert_eq!((account(Some(me)), account(Some(0)), account(None)), (osuser::user_name(me).is_some().then_some(me), Some(0), None));
+        let theirs: Vec<Slot> =
+            nobodys.iter().cycle().take(4 * MAX_OF_ACCOUNT).filter_map(|u| slots.take(account(Some(*u)), MAX_OF_ACCOUNT)).collect();
+        assert_eq!((theirs.len(), slots.full()), (MAX_OF_ACCOUNT, false));
+    }
+
+    #[test]
+    fn as_many_as_are_answered_are_told_to_wait_and_the_rest_are_let_go() {
+        // (all of Sarina's requests come from one account)
+        let roots = [Principal::Admin, Principal::Control, Principal::Agent].map(|who| (who, MAX_CONNS));
+        for (who, most) in roots.into_iter().chain([(Principal::User, MAX_OF_ACCOUNT)]) {
+            let (its, refused) = (Arc::<Slots>::default(), Arc::<Slots>::default());
+            let all: Vec<_> = (0..MAX_CONNS + 2 * MAX_OF_ACCOUNT).map_while(|_| place(&its, &refused, who, Some(0))).collect();
+            assert_eq!(all.iter().map(|(_, busy)| *busy).collect::<Vec<_>>(), [vec![false; most], vec![true; MAX_OF_ACCOUNT]].concat());
+            drop(all);
+            assert!(place(&its, &refused, who, Some(0)).is_some_and(|(_, busy)| !busy));
+        }
+        // whoever is told so and sends nothing does not keep that place either
+        let ((a, _b), t) = (UnixStream::pair().unwrap(), Instant::now());
+        refuse(a);
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    }
+
+    /// LIM-61: a time each for the head, the body and the answer: a request that comes slowly, and one whose work takes longer than any of
+    /// them (a start may), are answered all the same.
+    #[test]
+    fn each_part_of_a_request_has_its_own_time() {
+        /// A hold that takes its time.
+        struct Slow(Duration);
+        impl Runner for Slow {
+            fn run(&self, _: &Ctx, _: &str, _: &str, _: &[String]) -> Result<(), CmdErr> {
+                std::thread::sleep(self.0);
+                Ok(())
+            }
+            fn output(&self, _: &Ctx, _: &str, _: &[String]) -> Result<String, CmdErr> {
+                Ok(String::new())
+            }
+        }
+        struct Clean;
+        impl exchange::Scanner for Clean {
+            fn scan(&self, _: &str) -> Result<(String, String), String> {
+                Ok((exchange::CLEAN.into(), String::new()))
+            }
+        }
+        let ms = Duration::from_millis;
+        let dir = std::env::temp_dir().join(format!("limbo-times-{}-{}", std::process::id(), sys::rand_hex(6)));
+        let d = dir.to_string_lossy().into_owned();
+        let events = Arc::new(Recorder::default());
+        let srv = Arc::new(Server {
+            store: Arc::new(Store::open(&format!("{d}/q")).unwrap()),
+            actions: Arc::new(api::EngineActions(Arc::new(Engine::new(Arc::new(Slow(ms(2500))), events.clone(), &format!("{d}/state"))))),
+            events,
+            runs: None,
+            instances: None,
+            licenses: None,
+            settings: None,
+            exchange: Some(Arc::new(exchange::Service {
+                root: format!("{d}/exchange"),
+                scratch: format!("{d}/scratch"),
+                held: format!("{d}/held"),
+                scanner: Some(Box::new(Clean)),
+                events: None,
+            })),
+            kvm: || false,
+        });
+        let times = http::Times { head: ms(1500), body: ms(2000) };
+        let begin = |who: Principal| {
+            let ((a, b), srv) = (UnixStream::pair().unwrap(), srv.clone());
+            b.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            (std::thread::spawn(move || answer(srv, who, Peer::default(), a, times)), b)
+        };
+        let rest = |mut b: UnixStream| {
+            let mut answer = String::new();
+            b.read_to_string(&mut answer).map(|_| answer).unwrap_or_default()
+        };
+        // nothing comes: it ends by itself
+        let ((one, b), t) = (begin(Principal::Control), Instant::now());
+        assert_eq!(rest(b), "");
+        assert!(t.elapsed() >= ms(1400) && t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
+        one.join().unwrap();
+        // the body comes when the head's time is over, and the hold takes longer than the body's
+        let (one, mut b) = begin(Principal::Control);
+        let body = r#"{"guest":"lab","reason":"probed the host","level":"isolate"}"#;
+        write!(b, "POST /v1/quarantine HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+        std::thread::sleep(ms(1700));
+        b.write_all(body.as_bytes()).unwrap();
+        let (t, a) = (Instant::now(), rest(b));
+        assert!(a.starts_with("HTTP/1.1 ") && t.elapsed() > ms(2000), "{:?} {a}", t.elapsed());
+        one.join().unwrap();
+        // a file of 4 MiB has 16 s more than another answer: whoever begins to read it late has all of it
+        std::fs::create_dir_all(format!("{d}/exchange/lab")).unwrap();
+        std::fs::write(format!("{d}/exchange/lab/file"), "x".repeat(4 << 20)).unwrap();
+        let ((one, mut b), body) = (begin(Principal::Admin), r#"{"path":"file"}"#);
+        write!(b, "POST /v1/exchange/lab/take HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        std::thread::sleep(ms(3000));
+        assert!(rest(b).len() > 4 << 20);
+        one.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Libvirt, whose `start` waits for ever, as one does whose QEMU opens a pipe.
+    #[derive(Default)]
+    struct Stuck {
+        ends: Mutex<bool>,
+        told: Condvar,
+        starts: AtomicUsize,
+    }
+
+    impl Runner for Stuck {
+        fn run(&self, _: &Ctx, _: &str, name: &str, args: &[String]) -> Result<(), CmdErr> {
+            if name == "virsh" && args[2] == "start" {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+                let mut ends = self.ends.lock().unwrap();
+                while !*ends {
+                    ends = self.told.wait(ends).unwrap();
+                }
+            }
+            Ok(())
+        }
+        fn output(&self, _: &Ctx, _: &str, _: &[String]) -> Result<String, CmdErr> {
+            Ok(String::new())
+        }
+    }
+
+    /// Libvirt hangs: `virsh` is ended at the end of its time.
+    #[derive(Default)]
+    struct Hangs(Mutex<Vec<String>>);
+
+    impl Runner for Hangs {
+        fn run(&self, ctx: &Ctx, _: &str, name: &str, _: &[String]) -> Result<(), CmdErr> {
+            self.0.lock().unwrap().push(name.into());
+            if name != "virsh" {
+                return Ok(());
+            }
+            let t = Instant::now();
+            while !ctx.done() && t.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(CmdErr { no_answer: true, ..CmdErr::new("virsh: signal: killed".into()) })
+        }
+        fn output(&self, _: &Ctx, _: &str, _: &[String]) -> Result<String, CmdErr> {
+            Err(CmdErr::new("not asked for".into()))
+        }
+    }
+
+    /// LIM-61: Heimdall waits 10 s for a hold. A libvirt that does not say whether the guest is there does not keep the firewall from
+    /// closing around it.
+    #[test]
+    fn a_hold_does_not_wait_for_a_libvirt_that_hangs() {
+        let dir = std::env::temp_dir().join(format!("limbo-hangs-{}-{}", std::process::id(), sys::rand_hex(6)));
+        let d = dir.to_string_lossy().into_owned();
+        let (libvirt, events) = (Arc::new(Hangs::default()), Arc::new(Recorder::default()));
+        let srv = Server {
+            store: Arc::new(Store::open(&format!("{d}/q")).unwrap()),
+            actions: Arc::new(api::EngineActions(Arc::new(Engine::new(libvirt.clone(), events.clone(), &format!("{d}/state"))))),
+            events,
+            runs: None,
+            instances: None,
+            licenses: None,
+            settings: None,
+            exchange: None,
+            kvm: || false,
+        };
+        let m = crate::manifest::Manifest { name: "lab".into(), ..Default::default() };
+        let t = Instant::now();
+        assert!(srv.actions.defined(&m));
+        srv.actions.hold(&m, "restrict").unwrap();
+        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+        assert_eq!(*libvirt.0.lock().unwrap(), ["virsh", "nft"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ask(path: &str, method: &str, what: &str, body: &str) -> io::Result<String> {
+        let mut s = UnixStream::connect(path)?;
+        s.set_read_timeout(Some(Duration::from_secs(60)))?;
+        write!(s, "{method} {what} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+        let mut answer = String::new();
+        s.read_to_string(&mut answer)?;
+        Ok(answer)
+    }
+
+    /// LIM-61: starts that hang, asked for again and again by one account, take its own part of user.sock and nothing else.
+    #[test]
+    fn requests_that_hang_hold_up_nobody_else() {
+        let dir = std::env::temp_dir().join(format!("limbo-lim61-{}-{}", std::process::id(), sys::rand_hex(6)));
+        let d = dir.to_string_lossy().into_owned();
+        for sub in ["state", "instances", "exchange", "run"] {
+            std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
+        }
+        let image = format!("{d}/base.qcow2");
+        std::fs::write(&image, b"a base image for LIM-61\n").unwrap();
+        let sha = image::hash_open(&std::fs::File::open(&image).unwrap()).unwrap();
+        let (libvirt, events) = (Arc::new(Stuck::default()), Arc::new(Recorder::default()));
+        let mut eng = Engine::new(libvirt.clone(), events.clone(), &format!("{d}/state"));
+        eng.subnets = Some(Subnets { path: format!("{d}/state/subnets.json"), in_use: Some(Vec::new) });
+        let eng = Arc::new(eng);
+        let mut inst = instances::Service::new(&format!("{d}/instances"), &format!("{d}/state"), &d, &format!("{d}/exchange"), eng.clone());
+        inst.patience = Duration::from_secs(3);
+        let root = instances::Caller { admin: true, uid: 0, user: "root".into() };
+        let m = format!(
+            r#"{{"name":"lab","os":"linux","image":{{"path":"{image}","sha256":"{sha}"}},"access":{{"user":"analyst"}},"app":{{"name":"Office","exec":"soffice"}}}}"#
+        );
+        inst.add(&crate::manifest::parse(m.as_bytes()).unwrap(), "", &root).unwrap();
+        let srv = Arc::new(Server {
+            store: Arc::new(Store::open(&format!("{d}/q")).unwrap()),
+            actions: Arc::new(api::EngineActions(eng)),
+            events: events.clone(),
+            runs: None,
+            instances: Some(Arc::new(inst)),
+            licenses: None,
+            settings: None,
+            exchange: None,
+            kvm: || false,
+        });
+        let at = |name: &str| format!("{d}/run/{name}");
+        let listeners =
+            [("control.sock", Principal::Control), ("admin.sock", Principal::Admin), ("user.sock", Principal::User)].map(|(n, who)| {
+                let l = UnixListener::bind(at(n)).unwrap();
+                l.set_nonblocking(true).unwrap();
+                (l, who, at(n))
+            });
+        let (ended, mut end) = UnixStream::pair().unwrap();
+        let agg = Arc::new(Mutex::new(Aggregator::new(None, Time::now)));
+        let state = format!("{d}/state");
+        let serving = std::thread::spawn(move || {
+            let r = serve_loop(&srv, &listeners, None, &ended.into(), &agg, &state);
+            // SAFETY: a plain timespec of this thread, filled by the call
+            let worked = unsafe {
+                let mut t: libc::timespec = std::mem::zeroed();
+                assert_eq!(libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t), 0);
+                Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+            };
+            (r, worked)
+        });
+
+        // 200 programs of one account, each with a start of the guest whose start hangs
+        let (tx, answers) = mpsc::channel();
+        for _ in 0..200 {
+            let (tx, sock) = (tx.clone(), at("user.sock"));
+            std::thread::Builder::new()
+                .stack_size(256 << 10)
+                .spawn(move || tx.send(ask(&sock, "POST", "/v1/instances/lab/start", r#"{"network":"none"}"#).unwrap_or_default()))
+                .unwrap();
+        }
+        let t = Instant::now();
+        while libvirt.starts.load(Ordering::SeqCst) == 0 {
+            assert!(t.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // (time for all of them to be there)
+        std::thread::sleep(Duration::from_millis(500));
+        for (sock, method, what, body, says) in [
+            (
+                "control.sock",
+                "POST",
+                "/v1/quarantine",
+                r#"{"guest":"lab","reason":"probed the host","level":"isolate"}"#,
+                "\"applied\":true",
+            ),
+            ("admin.sock", "GET", "/v1/instances", "", "\"name\":\"lab\""),
+        ] {
+            let t = Instant::now();
+            let a = ask(&at(sock), method, what, body).unwrap();
+            assert!(a.starts_with("HTTP/1.1 200") && a.contains(says), "{sock}: {a}");
+            assert!(t.elapsed() < Duration::from_secs(1), "{sock}: {:?}", t.elapsed());
+        }
+        assert_eq!(libvirt.starts.load(Ordering::SeqCst), 1);
+
+        // all but the first are answered, or let go, while that one still hangs
+        let count = |all: &[String], what: &str| all.iter().filter(|a| a.contains(what)).count();
+        let most: Vec<String> = (0..199).map(|_| answers.recv_timeout(Duration::from_secs(30)).unwrap()).collect();
+        assert_eq!(count(&most, "is being started, stopped or changed already"), MAX_OF_ACCOUNT - 1);
+        let busy = count(&most, "\"code\":\"busy\"");
+        assert!(busy >= 1 && busy + count(&most, "HTTP/1.1") >= MAX_OF_ACCOUNT, "{busy}");
+        assert!(most.iter().filter(|a| a.contains("busy")).all(|a| a.starts_with("HTTP/1.1 503 ")));
+        assert!(most.iter().all(|a| a.is_empty() || a.contains("already")), "{most:?}");
+        // and the account is heard again
+        let a = ask(&at("user.sock"), "GET", "/v1/instances", "").unwrap();
+        assert!(a.starts_with("HTTP/1.1 200"), "{a}");
+
+        // a socket that is full of requests which do not go on waits by itself: the hold and the other accounts do not
+        let head = |sock: &str| {
+            let mut s = UnixStream::connect(at(sock)).unwrap();
+            s.write_all(b"POST /v1/instances HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n").unwrap();
+            s
+        };
+        let mut waiting: Vec<UnixStream> = (0..MAX_CONNS).map(|_| head("admin.sock")).collect();
+        let mut later = UnixStream::connect(at("admin.sock")).unwrap();
+        later.write_all(b"GET /v1/instances HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        later.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+        assert!(later.read(&mut [0; 1]).is_err(), "there is a place left on admin.sock");
+        for (sock, method, what, body) in [
+            ("control.sock", "POST", "/v1/quarantine", r#"{"guest":"lab","reason":"once more","level":"isolate"}"#),
+            ("user.sock", "GET", "/v1/instances", ""),
+        ] {
+            let t = Instant::now();
+            let a = ask(&at(sock), method, what, body).unwrap();
+            assert!(a.starts_with("HTTP/1.1 200") && t.elapsed() < Duration::from_secs(1), "{sock}: {:?} {a}", t.elapsed());
+        }
+        waiting.pop();
+        later.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        assert_eq!(later.read(&mut [0; 1]).unwrap(), 1);
+        drop(waiting);
+
+        *libvirt.ends.lock().unwrap() = true;
+        libvirt.told.notify_all();
+        let last = answers.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(last.starts_with("HTTP/1.1 "), "{last}");
+        end.write_all(b"x").unwrap();
+        let (r, worked) = serving.join().unwrap();
+        r.unwrap();
+        // (a full socket is looked at now and then, not all the time)
+        assert!(worked < Duration::from_millis(400), "{worked:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

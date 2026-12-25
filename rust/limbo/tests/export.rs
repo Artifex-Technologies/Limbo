@@ -1,0 +1,86 @@
+//! LIM-61: `limbo export` runs `qemu-img` as root on a disk that QEMU's account has written, and on an image in whose folder somebody else
+//! may write. Two scripts stand in for virsh and qemu-img; this file has one test, because PATH is the whole program's.
+
+use limbo::cli::act;
+use limbo::cli::commands::{Fail, Io};
+use limbo::{manifest, sys};
+use sha2::Digest;
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
+
+fn qcow2(below: &str) -> Vec<u8> {
+    let mut f = vec![0u8; 512];
+    f[..8].copy_from_slice(b"QFI\xfb\0\0\0\x03");
+    (f[15], f[19]) = (200, below.len() as u8);
+    f[200..200 + below.len()].copy_from_slice(below.as_bytes());
+    f
+}
+
+#[test]
+fn nothing_is_converted_but_the_guests_disk_on_the_manifests_image() {
+    let d = std::env::temp_dir().join(format!("limbo-export-{}-{}", std::process::id(), sys::rand_hex(6))).to_str().unwrap().to_string();
+    for sub in ["bin", "state", "images"] {
+        std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
+    }
+    for (name, does) in
+        [("virsh", "echo shut off"), ("qemu-img", "echo \"$*\" >> \"${0%/*}/asked\"; for out; do :; done; echo image > \"$out\"")]
+    {
+        std::fs::write(format!("{d}/bin/{name}"), format!("#!/bin/sh\n{does}\n")).unwrap();
+        std::fs::set_permissions(format!("{d}/bin/{name}"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    std::env::set_var("PATH", format!("{d}/bin:{}", std::env::var("PATH").unwrap()));
+    let (image, own, thrown) =
+        (format!("{d}/images/base.qcow2"), format!("{d}/state/lab.disk.qcow2"), format!("{d}/state/lab.overlay.qcow2"));
+    let base = qcow2("");
+    std::fs::write(&image, &base).unwrap();
+    let sum = sys::hex(&sha2::Sha256::digest(&base));
+    let export = |disposable: bool, to: &str| {
+        let m = format!(
+            r#"{{"name":"lab","os":"linux","image":{{"path":"{image}","sha256":"{sum}"}},"disposable":{disposable},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}}}}"#
+        );
+        let (mut stdin, mut out, mut err) = (std::io::empty(), vec![], vec![]);
+        let mut io = Io { env: &|_| String::new(), euid: 1, stdin: &mut stdin, stdin_is_char_device: false, out: &mut out, err: &mut err };
+        let r = act::export(&manifest::parse(m.as_bytes()).unwrap(), &format!("{d}/state"), &format!("{d}/{to}"), &mut io);
+        match r {
+            Ok(()) => Ok(String::from_utf8(out).unwrap()),
+            Err(Fail::Msg(why)) => Err(why),
+            Err(_) => Err("another error".into()),
+        }
+    };
+    let asked = || std::fs::read_to_string(format!("{d}/bin/asked")).unwrap_or_default();
+
+    // the disk's own name for what lies below it is not used: the manifest's is
+    for (disposable, disk) in [(false, &own), (true, &thrown)] {
+        std::fs::write(disk, qcow2(&image)).unwrap();
+        let to = format!("whole-{disposable}");
+        assert!(export(disposable, &to).unwrap().starts_with(&format!("wrote {d}/{to}\n")));
+        let of = |f: &str| format!(r#""driver":"qcow2","file":{{"driver":"file","filename":"{f}"}}"#);
+        let line = format!("convert -O qcow2 json:{{{},\"backing\":{{{}}}}} {d}/{to}\n", of(disk), of(&image));
+        assert_eq!(asked(), line);
+        std::fs::remove_file(format!("{d}/bin/asked")).unwrap();
+    }
+
+    let mut elsewhere = qcow2(&image);
+    elsewhere[79] = 1 << 2;
+    for (disk, why) in [
+        (elsewhere, "its content is in another file"),
+        (qcow2("/etc/shadow"), "is based on \"/etc/shadow\", but its manifest names"),
+        (qcow2("nbd:192.0.2.1:10809"), "is based on \"nbd:192.0.2.1:10809\", but its manifest names"),
+    ] {
+        std::fs::write(&own, disk).unwrap();
+        let e = export(false, "bad").unwrap_err();
+        assert!(e.contains(why) && asked().is_empty(), "{e}");
+    }
+    // nor is another image than the one the manifest means read, or a pipe in its place
+    std::fs::write(&own, qcow2(&image)).unwrap();
+    std::fs::write(&image, qcow2("/etc/shadow")).unwrap();
+    let e = export(false, "bad").unwrap_err();
+    assert!(e.starts_with("export: image: checksum mismatch") && asked().is_empty(), "{e}");
+    std::fs::remove_file(&image).unwrap();
+    rustix::fs::mknodat(rustix::fs::CWD, &image, rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+    let t = Instant::now();
+    let e = export(false, "bad").unwrap_err();
+    assert!(e.contains("not a plain file") && asked().is_empty() && t.elapsed() < Duration::from_secs(20), "{e}");
+    assert!(!std::path::Path::new(&format!("{d}/bad")).exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}

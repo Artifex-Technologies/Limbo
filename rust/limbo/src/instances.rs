@@ -3,16 +3,16 @@
 //! rules here hold whoever asks: an owner's instance only by them (or root), a held guest never except by root, a held
 //! guest's disk is evidence.
 
-use crate::engine::{Ctx, Engine, EngineErr};
+use crate::engine::{self, Ctx, Engine, EngineErr};
 use crate::events::Emitter;
 use crate::gojson::{self, Obj};
 use crate::gotime::Time;
 use crate::manifest::{self, Allow, Manifest, Network};
 use crate::quarantine::Holder;
 use crate::{detail, disk, go_struct, gotext, machine, sys, virt, Detail, Refusal};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const DEFAULT_DIR: &str = "/etc/limbo/instances";
@@ -297,12 +297,28 @@ pub struct Service {
     /// The processors and memory (MiB) a new instance gets when its manifest names none (settings.json, LIM-22); 0: Limbo's
     /// own. None: Limbo's own.
     pub defaults: Option<Box<dyn Fn() -> (i64, i64) + Send + Sync>>,
-    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// the instances that somebody changes, starts or stops now, and how long the next one waits for that
+    busy: Mutex<HashSet<String>>,
+    free: Condvar,
+    pub patience: Duration,
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$` (manifest's user rule)
 fn user_ok(n: &str) -> bool {
     manifest::user_ok(n)
+}
+
+/// Held while an instance is changed, started or stopped ([`Service::turn`]).
+struct Turn<'a> {
+    of: &'a Service,
+    name: String,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.of.busy.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.name);
+        self.of.free.notify_all();
+    }
 }
 
 fn not_found(name: &str) -> Refusal {
@@ -337,12 +353,23 @@ impl Service {
             license_of: None,
             host_limits: None,
             defaults: None,
-            locks: Mutex::new(HashMap::new()),
+            busy: Mutex::default(),
+            free: Condvar::new(),
+            patience: Duration::from_secs(10),
         }
     }
 
-    fn lock(&self, name: &str) -> Arc<Mutex<()>> {
-        self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_string()).or_default().clone()
+    /// The caller's turn to change, start or stop the instance: one at a time, and nobody waits for the one before longer than
+    /// [`Service::patience`]. What that one waits for can take minutes, and every request that waits holds a connection (LIM-61).
+    fn turn(&self, name: &str) -> Result<Turn<'_>, Refusal> {
+        let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let waited = self.free.wait_timeout_while(busy, self.patience, |b| b.contains(name));
+        let (mut busy, _) = waited.unwrap_or_else(|e| e.into_inner());
+        if !busy.insert(name.to_string()) {
+            let why = format!("instance {} is being started, stopped or changed already", gotext::quote(name));
+            return Err(refuse(409, CODE_RUNNING, "wait until that is over", why));
+        }
+        Ok(Turn { of: self, name: name.to_string() })
     }
 
     fn entry_path(&self, name: &str) -> String {
@@ -699,8 +726,7 @@ impl Service {
 
     pub fn start(&self, name: &str, c: &Caller, how: Start) -> Result<View, Refusal> {
         let e = self.may_change(name, c)?;
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let turn = self.turn(name)?;
         let o = self.overrides(name);
         let mut m = self.effective(&e, &o)?;
         if how != Start::AsSet {
@@ -741,7 +767,7 @@ impl Service {
             };
             refuse(500, CODE_START_FAILED, remedy, format!("instance {} did not start: {why}", gotext::quote(name)))
         })?;
-        drop(_g);
+        drop(turn);
         let mut v = self.get(name, c)?;
         if begun {
             v.note = machine::no_key(&format!("limbo instance stop {name}; limbo instance free-space {name}"));
@@ -749,7 +775,7 @@ impl Service {
         Ok(v)
     }
 
-    /// Held against a start by hand (`limbo up`), which knows nothing of the instance's lock: refused while there is one.
+    /// Held against a start by hand (`limbo up`), which knows nothing of the instance's turn: refused while there is one.
     fn no_start_of(&self, name: &str) -> Result<sys::FileLock, Refusal> {
         self.guests.starting(name, false).map_err(internal)?.ok_or_else(|| {
             let q = gotext::quote(name);
@@ -759,15 +785,16 @@ impl Service {
 
     pub fn stop(&self, name: &str, c: &Caller) -> Result<View, Refusal> {
         self.may_change(name, c)?;
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let turn = self.turn(name)?;
+        // (nothing is taken from a guest that libvirt may not have stopped, and it is not said of one that it does not run)
+        let running = self.running()?;
         let ctx = Ctx::background();
         let q = gotext::quote(name);
         let m = match self.started_from(name) {
             Ok(m) if self.guests.defined(&ctx, &m) => m,
             record => {
                 // (nor is it said of a guest that libvirt does not speak of)
-                let runs = self.running()?.contains(&virt::domain_name(&Manifest { name: name.into(), ..Manifest::default() }));
+                let runs = running.contains(&virt::domain_name(&Manifest { name: name.into(), ..Manifest::default() }));
                 match record {
                     Ok(m) if runs => m,
                     Err(why) if runs => {
@@ -787,7 +814,7 @@ impl Service {
                 format!("instance {q} did not stop cleanly: {err}"),
             ));
         }
-        drop(_g);
+        drop(turn);
         self.get(name, c)
     }
 
@@ -804,7 +831,7 @@ impl Service {
             if self.load(name).is_err() || self.hold(name).is_some() {
                 continue;
             }
-            match crate::engine::load_guest(&self.state_dir, name) {
+            match engine::load_guest(&self.state_dir, name) {
                 // a disposable guest of an instance's name was started by hand: its disk would go with it
                 Ok(m) if !m.disposable => started.push(m),
                 _ => {}
@@ -822,7 +849,7 @@ impl Service {
         for m in &started {
             let name = &m.name;
             // asked again for each guest: someone may have started one with virsh while the one before was torn down
-            match self.guests.stopped_domains(&Ctx::background().with_timeout(crate::engine::ASK_LIBVIRT)) {
+            match self.guests.stopped_domains(&Ctx::background().with_timeout(engine::ASK_LIBVIRT)) {
                 Ok(off) if off.contains(&virt::domain_name(m)) => {}
                 Ok(_) => continue,
                 Err(e) => return say(format!("libvirt cannot be asked which guests are off, so their networks stay: {}", e.text)),
@@ -831,7 +858,7 @@ impl Service {
                 Ok(()) => say(format!("{name} had stopped by itself: its network and firewall table are removed")),
                 Err(e) => say(format!(
                     "{name} had stopped by itself, but not everything it left could be removed: {e}; to try again: sudo limbo down {}",
-                    crate::engine::manifest_path(&self.state_dir, name)
+                    engine::manifest_path(&self.state_dir, name)
                 )),
             }
         }
@@ -839,8 +866,7 @@ impl Service {
 
     pub fn configure(&self, name: &str, ch: &Change, c: &Caller) -> Result<View, Refusal> {
         let e = self.may_change(name, c)?;
-        let l = self.lock(name);
-        let g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let turn = self.turn(name)?;
         let mut o = self.overrides(name);
         let (cpus, mem_mb) = self.host_limits.map(|f| f()).unwrap_or((64, 1 << 20));
         let bad = |remedy: String, msg: String| refuse(400, CODE_OUT_OF_RANGE, &remedy, msg);
@@ -948,7 +974,7 @@ impl Service {
         d.insert("changed".into(), changed.join(","));
         self.audit(EVENT_CHANGE, name, c, d)?;
         self.save_overrides(name, &o).map_err(|err| Refusal::new(Some(500), "internal", "", err))?;
-        drop(g);
+        drop(turn);
         self.get(name, c)
     }
 
@@ -963,8 +989,7 @@ impl Service {
                 format!("instance {q} is held ({})", h.id),
             ));
         }
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let _turn = self.turn(name)?;
         let _alone = self.no_start_of(name)?;
         let m = &e.manifest;
         self.not_there(m)?;
@@ -1004,8 +1029,7 @@ impl Service {
     /// never for a held guest, at most MAX_SNAPSHOTS. What a machine with UEFI and a TPM remembers is copied before
     /// (LIM-54): the disk's own list says which snapshots there are, so one that is on it is whole.
     pub fn snapshot(&self, name: &str, c: &Caller) -> Result<Snapshot, Refusal> {
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let _turn = self.turn(name)?;
         let (e, p, _alone) = self.stopped_disk(name, c)?;
         let own = machine::dir(&p);
         if e.manifest.uefi() && !machine::exists(&own) {
@@ -1038,7 +1062,7 @@ impl Service {
         tidy_machines(&p);
         let copy = machine::snapshot_dir(&p, &id);
         let made = if machine::exists(&own) { machine::copy(&own, &copy).map_err(internal) } else { Ok(()) };
-        if let Err(err) = made.and_then(|()| self.qemu_img(&["snapshot", "-c", &id, &p])) {
+        if let Err(err) = made.and_then(|()| self.snapshot_img("-c", &id, &p)) {
             let _ = machine::remove(&copy);
             return Err(err);
         }
@@ -1050,8 +1074,7 @@ impl Service {
     /// before the disk changes and put back after, and without it the guest does not start
     /// ([`Engine::up`](crate::engine::Engine::up)), so wherever this is cut off, a disk never meets another time's TPM.
     pub fn restore(&self, name: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let _turn = self.turn(name)?;
         let (e, p, _alone) = self.stopped_disk(name, c)?;
         self.known_snapshot(&e.manifest, name, id)?;
         let own = machine::dir(&p);
@@ -1067,7 +1090,7 @@ impl Service {
         }
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "restore"), ("snapshot", id)]))?;
         if !has {
-            return self.qemu_img(&["snapshot", "-a", id, &p]);
+            return self.snapshot_img("-a", id, &p);
         }
         let (new, old) = (format!("{own}.new"), format!("{own}.old"));
         machine::copy(&copy, &new).map_err(|e| {
@@ -1085,7 +1108,7 @@ impl Service {
         }
         let as_it_is = || std::fs::symlink_metadata(&p).ok().map(|m| sys::Stat::of(&m));
         let before = as_it_is();
-        if let Err(e) = self.qemu_img(&["snapshot", "-a", id, &p]) {
+        if let Err(e) = self.snapshot_img("-a", id, &p) {
             // (nothing was written, as when someone else reads the disk right now: its machine still belongs to it)
             if aside && before.is_some() && before == as_it_is() {
                 mv(&old, &own)?;
@@ -1100,12 +1123,11 @@ impl Service {
 
     /// Deletes a snapshot (`qemu-img snapshot -d`); the disk as it is now stays.
     pub fn forget_snapshot(&self, name: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let _turn = self.turn(name)?;
         let (e, p, _alone) = self.stopped_disk(name, c)?;
         self.known_snapshot(&e.manifest, name, id)?;
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "forget_snapshot"), ("snapshot", id)]))?;
-        self.qemu_img(&["snapshot", "-d", id, &p])?;
+        self.snapshot_img("-d", id, &p)?;
         machine::remove(&machine::snapshot_dir(&p, id)).map_err(internal)
     }
 
@@ -1122,7 +1144,7 @@ impl Service {
     }
 
     /// The instance as its owner (or root) may change it, not held, stopped, with its own disk: the entry, the disk's path, and
-    /// what keeps it from being started meanwhile. The caller holds the instance's lock.
+    /// what keeps it from being started meanwhile. The caller has the instance's turn.
     fn stopped_disk(&self, name: &str, c: &Caller) -> Result<(Entry, String, sys::FileLock), Refusal> {
         let e = self.may_change(name, c)?;
         let q = gotext::quote(name);
@@ -1141,11 +1163,14 @@ impl Service {
         if disk::virtual_size(&p).is_err() {
             return Err(refuse(409, CODE_NO_DISK, "start it once first", format!("instance {q} has no disk of its own yet")));
         }
+        engine::kept_overlay_on(&p, &m.image.path).map_err(|why| refuse(409, CODE_NO_DISK, "free its space to start again", why))?;
         Ok((e, p, alone))
     }
 
-    fn qemu_img(&self, args: &[&str]) -> Result<(), Refusal> {
-        let a: Vec<String> = args.iter().map(|x| x.to_string()).collect();
+    /// `qemu-img snapshot` for a snapshot of an instance's own disk. The disk is opened alone, without the image below it: none of
+    /// this reads that, and it can lie where somebody puts a pipe in its place.
+    fn snapshot_img(&self, how: &str, id: &str, path: &str) -> Result<(), Refusal> {
+        let a = ["snapshot", how, id, &disk::source(path, None)].map(String::from);
         self.guests.runner.run(&Ctx::background(), "", "qemu-img", &a).map_err(|e| Refusal::new(Some(500), "internal", "", e.text))
     }
 
@@ -1191,8 +1216,11 @@ impl Service {
                 format!("owner {} is not an account name", gotext::quote(owner)),
             ));
         }
-        let l = self.lock(&pm.name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        // (said now, and not first when it does not start)
+        self.guests
+            .console_log_fits(&pm)
+            .map_err(|e| refuse(400, CODE_BAD_REQUEST, "change the manifest, then add it again", e.to_string()))?;
+        let _turn = self.turn(&pm.name)?;
         if std::fs::symlink_metadata(self.entry_path(&pm.name)).is_ok() {
             return Err(refuse(
                 409,
@@ -1234,8 +1262,7 @@ impl Service {
             return Err(refuse(403, CODE_BAD_REQUEST, "use the password (sudo or pkexec)", "only root removes instances".into()));
         }
         let e = self.load(name)?;
-        let l = self.lock(name);
-        let _g = l.lock().unwrap_or_else(|x| x.into_inner());
+        let _turn = self.turn(name)?;
         let q = gotext::quote(name);
         let _alone = self.no_start_of(name)?;
         self.not_there(&e.manifest)?;
@@ -1309,6 +1336,26 @@ mod tests {
         v.allow.iter().map(|a| format!("{}:{}:{}", a.addr, a.proto, a.port)).collect::<Vec<_>>().join(",")
     }
 
+    /// LIM-61: nobody waits for a request that is about another instance, nor longer than the one before takes.
+    #[test]
+    fn a_turn_comes_as_soon_as_it_is_free() {
+        let eng = Arc::new(Engine::new(Arc::new(FakeRunner::default()), Arc::new(Recorder::default()), "/nowhere"));
+        let mut svc = Service::new("/nowhere", "/nowhere", "/nowhere", "/nowhere", eng);
+        assert_eq!(svc.patience, Duration::from_secs(10));
+        svc.patience = Duration::from_secs(30);
+        let (svc, t) = (&svc, std::time::Instant::now());
+        let one = svc.turn("one").unwrap();
+        drop(svc.turn("two").unwrap());
+        std::thread::scope(|s| {
+            let next = s.spawn(move || svc.turn("one").map(drop).is_ok());
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!next.is_finished());
+            drop(one);
+            assert!(next.join().unwrap());
+        });
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    }
+
     /// LIM-22: a new instance whose manifest names no processors or memory gets the settings' defaults; one that names
     /// them keeps its own; without defaults, Limbo's own (2 and 4096).
     #[test]
@@ -1340,12 +1387,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A qcow2 file whose snapshot table holds `names` (taken a minute apart), as qemu-img writes it.
+    /// A qcow2 file on /images/base.qcow2 whose snapshot table holds `names` (taken a minute apart), as qemu-img writes it.
     fn disk_with(path: &str, names: &[&str]) {
         let at = 4096usize;
         let mut f = vec![0u8; at];
         f[0..4].copy_from_slice(b"QFI\xfb");
         f[4..8].copy_from_slice(&3u32.to_be_bytes());
+        let below = b"/images/base.qcow2";
+        f[8..16].copy_from_slice(&512u64.to_be_bytes());
+        f[16..20].copy_from_slice(&(below.len() as u32).to_be_bytes());
+        f[512..512 + below.len()].copy_from_slice(below);
         f[24..32].copy_from_slice(&(10u64 << 30).to_be_bytes());
         f[60..64].copy_from_slice(&(names.len() as u32).to_be_bytes());
         f[64..72].copy_from_slice(&(at as u64).to_be_bytes());
@@ -1412,12 +1463,14 @@ mod tests {
         svc.forget_snapshot("lab", "limbo-20261201T120100Z", &root).unwrap();
         let qemu: Vec<String> =
             runner.calls.lock().unwrap().iter().filter(|(n, ..)| n == "qemu-img").map(|(_, a, _)| a.join(" ")).collect();
+        // (by itself, without the image below it: LIM-61)
+        let alone = format!(r#"json:{{"driver":"qcow2","file":{{"driver":"file","filename":"{disk}"}},"backing":null}}"#);
         assert_eq!(
             qemu,
             [
-                format!("snapshot -c {} {disk}", taken.id),
-                format!("snapshot -a limbo-20261201T120000Z {disk}"),
-                format!("snapshot -d limbo-20261201T120100Z {disk}")
+                format!("snapshot -c {} {alone}", taken.id),
+                format!("snapshot -a limbo-20261201T120000Z {alone}"),
+                format!("snapshot -d limbo-20261201T120100Z {alone}")
             ]
         );
         let changed: Vec<String> = rec

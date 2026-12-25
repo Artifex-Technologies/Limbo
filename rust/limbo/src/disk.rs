@@ -1,7 +1,8 @@
 //! What a guest's disk files take and look like, without running anything (Go: internal/disk).
 
+use crate::gojson::Obj;
 use std::io::Read;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 
 /// The space a file takes on the host's disk (allocated blocks); 0 for a missing file or one that is not regular.
 pub fn allocated(path: &str) -> i64 {
@@ -14,7 +15,7 @@ pub fn allocated(path: &str) -> i64 {
 pub const ERR_NOT_QCOW2: &str = "disk: not a qcow2 image";
 
 fn open_nofollow(path: &str) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
+    crate::sys::open_plain(path, false)
 }
 
 /// The size the guest sees, from a qcow2 header. Never follows a link.
@@ -50,6 +51,25 @@ fn backing_of(f: &std::fs::File) -> Result<String, String> {
         return Err(ERR_NOT_QCOW2.into());
     }
     Ok(crate::gotext::lossy_owned(name))
+}
+
+/// A qcow2 file for `qemu-img`, with what lies below it given here (another one, or nothing) and not by its own header.
+pub fn source(path: &str, below: Option<&str>) -> String {
+    let of = |p: &str| Obj::new().str("driver", "qcow2").raw("file", &Obj::new().str("driver", "file").str("filename", p).end());
+    let below = below.map_or_else(|| "null".into(), |b| of(b).end());
+    format!("json:{}", of(path).raw("backing", &below).end())
+}
+
+/// Whether a qcow2 file's content lies in another file, which its header names (an external data file). Never follows a link.
+pub fn data_elsewhere(path: &str) -> Result<bool, String> {
+    let f = open_nofollow(path).map_err(|e| crate::sys::go_path_error("open", path, &e))?;
+    let mut h = [0u8; 80];
+    // (the first version of the format has a shorter header, and none of this)
+    let n = f.read_at(&mut h, 0).map_err(|e| crate::sys::go_path_error("read", path, &e))?;
+    if n < 8 || &h[0..4] != b"QFI\xfb" {
+        return Err(ERR_NOT_QCOW2.into());
+    }
+    Ok(u32::from_be_bytes(h[4..8].try_into().unwrap_or_default()) >= 3 && h[79] & 1 << 2 != 0)
 }
 
 /// A snapshot kept inside a qcow2 file (LIM-21): its name and when it was taken (seconds since 1970).
@@ -253,6 +273,52 @@ mod tests {
             }
         }
         std::fs::write(path, f).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_disk_is_not_followed() {
+        let d = std::env::temp_dir().join(format!("limbo-disk-link-{}-{}", std::process::id(), crate::sys::rand_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        let (disk, link) = (d.join("a.qcow2"), d.join("link.qcow2"));
+        qcow2(&disk, 512, &[]);
+        std::os::unix::fs::symlink("a.qcow2", &link).unwrap();
+        let of = |p: &std::path::Path| (virtual_size(p.to_str().unwrap()).ok(), backing_file(p.to_str().unwrap()).ok());
+        assert_eq!((of(&disk), of(&link)), ((Some(10 << 30), Some(String::new())), (None, None)));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// LIM-61: the third version of the format can say that the content is in another file; neither that file nor a pipe is opened.
+    #[test]
+    fn a_disk_whose_content_is_elsewhere_is_told() {
+        let d = std::env::temp_dir().join(format!("limbo-disk-data-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.qcow2");
+        let of = |b: &[u8]| {
+            std::fs::write(&p, b).unwrap();
+            data_elsewhere(p.to_str().unwrap())
+        };
+        qcow2(&p, 512, &[]);
+        let plain = std::fs::read(&p).unwrap();
+        assert_eq!(of(&plain), Ok(false));
+        // (the bit is the third of the features that a program must know; those beside it are others)
+        for (bits, elsewhere) in [(0b100u8, true), (0b1011, false), (0b111, true)] {
+            let mut b = plain.clone();
+            b[79] = bits;
+            assert_eq!(of(&b), Ok(elsewhere), "{bits:b}");
+            // the second version has no such field: there is something else in that place, or the file ends before
+            b[7] = 2;
+            assert_eq!((of(&b), of(&b[..72])), (Ok(false), Ok(false)));
+        }
+        assert_eq!((of(b"QFI"), of(b"not a disk, whatever is in it")), (Err(ERR_NOT_QCOW2.into()), Err(ERR_NOT_QCOW2.into())));
+        let pipe = d.join("pipe");
+        rustix::fs::mknodat(rustix::fs::CWD, &pipe, rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let p = pipe.to_str().unwrap();
+            tx.send([data_elsewhere(p).is_err(), backing_file(p).is_err(), snapshots(p).is_err(), virtual_size(p).is_err()])
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok([true; 4]));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -369,8 +369,8 @@ the same as `# GATE:`. It refuses when
 - the disk is empty and the guest is below Microsoft's minimum, where Setup would stop: 2 processors, 4096 MiB of memory, a
   disk of 64 GB (counted in GiB, as `disk_gb` is);
 - the disk is empty and the manifest's `console_log`, where the firmware's messages are then read (below), is hidden from
-  `limbo serve`: its unit gives it no /home, /root or /run/user, and a /tmp and a /var/tmp of its own. /var/log and
-  /var/lib/limbo are seen;
+  `limbo serve`: its unit gives it no /home, /root or /run/user, and a /tmp and a /var/tmp of its own. /var/lib/limbo is
+  seen;
 - what the machine remembers (below) is not there;
 - a guest of that name stopped and was not taken down (`up` only, not `plan`).
 
@@ -395,6 +395,36 @@ checksum is the manifest's; and whatever is no plain file (a pipe, a device) is 
 says nothing: a disk packed with `qemu-img convert -c` or made with `extended_l2=on` starts without a word, and an empty one
 of those without the key below, so nothing is installed. (`limbo export` makes neither.)
 
+**The files that a manifest names (every guest, LIM-61).** Root reads the image and a guest's own disk, QEMU the CDs
+(`provision.seed_iso`, `media_iso`, `windows.iso`), and libvirt's log keeper, which is root, writes `console_log`. Whoever may
+write to the folder that one of them is in decides what is there when the guest starts, and opening a pipe waits for ever. So:
+
+- `up` and the checksum of the image open plain files only (a link to one is fine), and an image is read to the length that
+  it has at the beginning, 1 TiB at most. A file whose owner holds a lease on it (fcntl(2)) is refused at once, where an open
+  that waits would wait 45 seconds. When nothing lies below the image, libvirt is told so (`<backingStore/>`), and does
+  not open it to look;
+- `up` refuses a CD that is there and is no plain file, before it changes anything. It looks where the computer has the file,
+  also when `limbo serve` does not see it (/home, /tmp). It follows no link in a folder that others than root can change, and
+  does not look where one leads: libvirt hands the file at its end to QEMU's account, whosever it is. A CD that is exchanged after that look holds the start
+  for two minutes at most: then `virsh start` is ended, and `virsh destroy` ends QEMU and its wait;
+- a `console_log` has to be where root alone decides what is there: below /var/lib/limbo, for example. Every folder on the way
+  is root's and not writable by others. (The log keeper is one program with one thread: a pipe that somebody puts there would
+  hold up every guest that has a log, and nothing that Limbo does ends that wait.) `limbo instance add` says so as well;
+- `qemu-img` gets a guest's own disk only after the look above: `limbo export`, a snapshot, a restore and a snapshot's
+  removal refuse a disk that names another image than the manifest (whole paths only), or a data file outside itself
+  (`data_file`). The last three open that disk alone. `export` opens it on the manifest's image, once that image has the
+  manifest's checksum, whatever the disk's header says by then.
+
+**When libvirt does not answer.** Who runs is asked for 20 seconds, as above, and anything else for a minute (LIM-61); a question
+that has no answer is not a no. Nothing is started, changed or deleted then, and `limbo down` takes nothing away. A hold asks
+for three seconds and closes the firewall table all the same, which needs no libvirt; taking the guest's link down as well
+(`isolate`) waits for libvirt.
+
+**What a start finds from a cut.** The network of a guest whose start or stop was killed in the middle stays, and libvirt
+makes no second one of that name. A start looks for it first and takes it down with whatever else is left, by the manifest
+which that start had; until LIM-61 the next start failed once. A guest with UEFI and a TPM that libvirt still has is refused, as
+above: the daemon takes it down itself, and by hand it is `limbo down`.
+
 **The key for the CD.** Microsoft's UEFI loader waits a few seconds for a key, and without one nothing is installed. When the
 disk is empty, `up` reads the guest's serial port until the firmware says that it starts the CD drive (at most 30 seconds, or
 the start fails), waits 2 seconds and sends Enter once. No other start sends a key, because in Setup or in Windows it would
@@ -404,11 +434,19 @@ because whoever did it cleans up.
 
 **One at a time.** What Limbo makes for a guest (its network, firewall table, rules, disk) goes by the guest's name, so whoever
 sets a guest up or takes it down has it alone, by two places in `starts.lock` that the kernel frees when the program ends.
-Starts of one guest wait for each other. A start and a stop do too: a stop that comes while the guest is set up waits until it
-runs (never for the CD, and never for a start that only waits its turn), and a start waits until a stop that has begun has
-removed everything. Neither waits longer than a minute for that: then the start fails and says so, and the stop goes on. The
-daemon refuses to start, snapshot, restore, free or remove a guest that somebody is starting by hand. A hold waits for nobody,
-and one given while a start sets the guest up counts: the start looks again just before the guest would run.
+Starts of one guest wait for each other. A start and a stop do too: a stop (`limbo down`) that comes while the guest is set up
+waits until it runs (never for the CD, and never for a start that only waits its turn), and a start waits until a stop that
+has begun has removed everything. Neither waits longer than a minute for that: then the start fails and says so, and the stop
+goes on. The daemon refuses to start, snapshot, restore, free or remove a guest that somebody is starting by hand, and a
+request for one that another request is starting, stopping or changing waits ten seconds at most (`running`). A hold waits for
+nobody, and one given while a start sets the guest up counts: the start looks again just before the guest would run.
+
+**Each socket for itself (LIM-61).** The daemon answers 128 connections at once on each of its sockets, and 32 of one account
+on `user.sock`; past those the answer there is `busy`, and while 32 more are being told that, a connection is closed without an
+answer. All accounts without a line in /etc/passwd count as one, since a person's programs can take on thousands of ids
+(/etc/subuid). So whatever one account's programs ask for, and however long that takes, Heimdall's holds on `control.sock` are
+applied at once, and other accounts are heard. A request has 5 seconds for its head and a minute for its body, an answer a
+minute (a file from an outbox as long as a slow disk takes), all told, not for each byte. ClamAV has ten minutes for a file.
 
 An installation that was cut off after it wrote the partition table is not begun again. The next start says so, once, with the
 commands that free the guest's space (it says the same once after an installation that was completed, which Limbo cannot tell

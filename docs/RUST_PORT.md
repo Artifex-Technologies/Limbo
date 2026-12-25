@@ -252,7 +252,8 @@ no error); a command's end was noticed only every 25 ms (now a pidfd in poll(2))
   port; `limbo image list` shows it and the CLI differential compares it.)
 - One request per connection (`Connection: close`); Go keeps connections open. Limbo's clients (the Go CLI, Heimdall,
   Sarina's Go client, the Settings page) open one per request. A chunked body is read (Go reads it too).
-- Over 128 connections at once wait for a slot (Go has no bound).
+- Over 128 connections at once on one socket wait for a slot, and past 32 of one account on `user.sock` the answer is `busy`,
+  or none while 32 more are being refused (Go has no bound).
 - The CLI's client (cli/client.rs) sends no `User-Agent` and no `Accept-Encoding: gzip` (Go's transport adds both; no
   Limbo daemon reads them, and the port could not undo a gzip answer). It opens a connection per request; Go reuses an
   open one. A Location to `https://` is refused as an unsupported scheme (Go would try TLS over the unix socket, which no
@@ -458,6 +459,16 @@ an answer) needs no entry when no fixture or case reaches it.
   `parity_engine.rs`, `parity_runs.rs` and both differentials; every other command is compared as before. Where a case makes every
   command of virsh fail (`down all fail` in cli-differential.py), the stand-in still answers who runs, since Go goes on there
   without an answer and the Rust limbo does not. The tests are in `tests/windows_machine.rs`.
+- 2026-12-24, no request holds a connection for ever (LIM-61, docs/ARCHITECTURE.md section 6, "The files that a manifest
+  names", "When libvirt does not answer", "What a start finds from a cut" and "Each socket for itself"). Go opened whatever a
+  manifest named, waited for `virsh` and for ClamAV without an end, took no answer from libvirt for "there is no such guest", and
+  had one lock for everything that changes an instance. The commands are Go's but for these: before a start the Rust limbo asks
+  which networks there are (`virsh net-list --all --name`), a line that the comparisons leave out as they do LIM-62's; and
+  `qemu-img snapshot` and `qemu-img convert` get the disk as `json:{...}`, the first with nothing below it and the second with the
+  manifest's image (the comparison takes that form for the disk's path). A domain whose image is a qcow2 file with nothing below it
+  says so with an empty `<backingStore/>`; the images of the comparisons are none, so their domains are Go's. `limbo export`
+  looks at the disk and the image before `qemu-img` does, so the export cases have a disk with a real header. A `console_log`
+  in a folder that others than root can change, and a CD behind a link in one, are refused, where Go started.
 
 ## The switch: why not a week of shadow mode
 

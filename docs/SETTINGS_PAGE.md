@@ -154,7 +154,8 @@ Every failure is a JSON object, with an HTTP status:
 | `unknown_caller` | 403 | the kernel did not say who is connecting | show the error |
 | `not_owner` | 403 | the instance belongs to another account | show "belongs to OWNER"; offer the password |
 | `held_by_heimdall` | 409 | Heimdall (or a person) holds the guest | link to Heimdall's page (Settings > Security) |
-| `running` | 409 | must be stopped first (start of a running guest, snapshots, free space, remove), or somebody is starting it right now | offer Stop |
+| `running` | 409 | must be stopped first (start of a running guest, snapshots, free space, remove), or somebody is starting, stopping or changing it right now | offer Stop |
+| `busy` | 503 | 32 requests of this account are under way already (LIM-61); a connection that is closed without an answer means the same | show it; try again |
 | `not_running` | 409 | stop of a stopped guest | refresh |
 | `not_an_instance` | 409 | a run or a hand-started guest: shown, not changed here | no buttons on that row |
 | `exists` | 409 | instance or license already there | |
@@ -269,14 +270,16 @@ after its first start (`no_disk` before; free-space deletes the disk and its sna
 guest whoever asks (`held_by_heimdall`). An instance keeps at most 8 (`too_many`: forget one first). A restore puts the
 disk back as it was and deletes what changed since; the snapshot stays. The ids are Limbo's own (`limbo-` and the UTC
 time); snapshots made by hand in the same file are neither listed nor touched. Each change is in events.jsonl as
-`instance.change` with `changed` and `snapshot`.
+`instance.change` with `changed` and `snapshot`. All three are refused (`no_disk`) for a disk that is based on another image
+than the manifest's or says that its content is in another file: QEMU's account writes the disk, and `qemu-img` runs as root
+(LIM-61).
 
 **A Windows guest with UEFI and a TPM** (LIM-54, 2026-12-23, ARCHITECTURE.md section 6): its firmware variables and TPM state are
 one with its disk. A snapshot holds them, a restore brings them back, free-space deletes them. When they are missing (a restore
 was cut off), start, snapshot and a restore without them are refused (the last two with `no_disk`) and the message says what to do.
 A start is also refused when the machine does not fit the disk, the seed CD or this computer; the remedy names the commands that
 help. The start that installs Windows answers only after the firmware has started the CD, up to 32 seconds later than other starts,
-and a stop sent to the daemon meanwhile waits for that. A hold does not wait.
+and a stop sent to the daemon meanwhile waits ten seconds at most and then answers `running`: send it again. A hold does not wait.
 
 ### Root only (admin.sock; from the page: `pkexec limbo ...`)
 

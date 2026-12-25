@@ -57,9 +57,9 @@ impl Runner for PRunner {
         for r in self.rules.lock().unwrap().iter() {
             if line.starts_with(&r.prefix) {
                 if r.not_found {
-                    return Err(CmdErr { text: format!("{line}: {}: ", engine::not_found(name).text), not_found: true });
+                    return Err(CmdErr { not_found: true, ..CmdErr::new(format!("{line}: {}: ", engine::not_found(name).text)) });
                 }
-                return Err(CmdErr { text: format!("{line}: exit status 1: {}", r.stderr.trim()), not_found: false });
+                return Err(CmdErr::new(format!("{line}: exit status 1: {}", r.stderr.trim())));
             }
         }
         Ok(())
@@ -480,8 +480,9 @@ fn runs_match_go() {
         if !quiet {
             let mut calls: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (cmd, stdin) in runner.calls.lock().unwrap().iter() {
-                // whether the guest runs already, asked before each start since LIM-62 (as in parity_engine.rs)
-                if cmd == "virsh -c qemu:///system list --name (output)" {
+                // whether the guest runs already, asked before each start since LIM-62, and whether its network was left behind,
+                // since LIM-61 (as in parity_engine.rs)
+                if ["list --name", "net-list --all --name"].iter().any(|q| *cmd == format!("virsh -c qemu:///system {q} (output)")) {
                     continue;
                 }
                 calls.entry(run_of(&[cmd, stdin])).or_default().push(norm(&format!("{cmd}\n{stdin}")));

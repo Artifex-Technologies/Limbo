@@ -427,7 +427,9 @@ impl Manager {
             ));
         }
         let path = sys::join(&[&self.sample_dir, sample]);
-        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(|_| {
+        // (a pipe, and one whose owner holds a lease on it, are not waited for)
+        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(&path).map_err(|_| {
             new_err(
                 CODE_BAD_REQUEST,
                 "put the file in Limbo's inbox first",
@@ -1408,7 +1410,7 @@ mod tests {
             self.found.lock().unwrap().push((md.permissions().mode() & 0o777, md.len()));
             std::fs::write(&args[3], "a CD").unwrap();
             if self.fails {
-                return Err(CmdErr { text: "xorriso: exit status 5".into(), not_found: false });
+                return Err(CmdErr::new("xorriso: exit status 5".into()));
             }
             Ok(())
         }
