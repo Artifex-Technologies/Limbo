@@ -361,8 +361,9 @@ sign-in).
 
 ### The machine of a Windows guest (LIM-54, 2026-12-23)
 
-**No Windows has been installed on the new machine yet**, and nothing below has been seen with Microsoft's own CD; what has
-run is at the end of this section.
+**One Windows 11 has been installed on the new machine** (2026-12-25, with VirtIO; the end of the next section says how). It was
+started without Limbo and libvirt, so what Limbo does around the machine is still only seen with a small CD in the place of
+Windows' (at the end of this section).
 
 The manifest's `machine` says which one a Windows guest gets (a Linux guest has none to choose):
 
@@ -611,7 +612,7 @@ swtpm 0.10.2, a small UEFI CD in the place of Windows'):
 
 ### A Windows guest on VirtIO (LIM-55, 2026-12-25)
 
-**No Windows has been installed this way yet**; what has run is at the end of this section.
+**One Windows 11 has been installed this way**, not yet through `limbo up`; what has run is at the end of this section.
 
 A Windows guest has an emulated SATA disk and an e1000e network card, because Windows has no drivers of its own for VirtIO's, which
 are faster. With `"virtio": true` in its manifest it has VirtIO's. A manifest without the key gives what it always gave, and no
@@ -670,6 +671,15 @@ if its manifest says so; a program can see either, and both say that it is in QE
 
 **Run so far** (2026-12-25):
 
+- A real install: Windows 11 (Enterprise LTSC evaluation, build 26100) from Microsoft's ISO and the seed CD of `limbo seed`, on the
+  `"uefi-tpm"` machine with 4 processors and 8 GiB, without a network to the outside. QEMU ran as an ordinary account with the
+  firmware, TPM, disk and network card that a guest of Limbo's gets, but with half of the interrupt controller in QEMU
+  (`kernel-irqchip=split`): the cure for guests that stand still in the firmware (section 6, "QEMU waits without io_uring") was not
+  there yet. Nobody touched it after the one key that starts from the CD.
+  Setup loaded both drivers from the seed CD, found the disk, restarted twice and shut down when it was done, after 40 minutes on a
+  busy computer. The installed Windows has both drivers in its driver store and in use, the files as on the seed CD. It started again to its
+  sign-in screen and went off at the power button. No read, write or trim failed; trimming had taken 75 GiB back out of the disk's
+  file, which ended at 10 GiB for a disk of 64 GiB and has no errors.
 - `limbo seed` with the real CD: the seven files are on the seed CD, byte for byte, and `limbo plan` finds them there. Both Windows ISOs at
   hand (builds 26100 and 26300) have the part of Setup that looks for `$WinPEDriver$` on every drive.
 - With the real libvirt 12.10 and QEMU 11.2 in a container without KVM, and a small UEFI CD in the place of Windows': both machines start on
