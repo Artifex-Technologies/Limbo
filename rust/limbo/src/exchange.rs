@@ -2,6 +2,7 @@
 //! copy that ClamAV scanned clean; a known file is held, a scan that cannot run hands nothing out. The outbox is never
 //! left: every path is opened beneath it (openat2 RESOLVE_BENEATH, the last part never through a link), as Go's os.Root.
 
+use crate::engine::{self, Ctx};
 use crate::events::Emitter;
 use crate::gojson::{self, Obj};
 use crate::gotime::Time;
@@ -10,6 +11,8 @@ use rustix::fs::{Mode, OFlags, ResolveFlags};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, Write};
 use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub const MAX_FILE_BYTES: i64 = 2 << 30;
 const MAX_LISTED: usize = 1000;
@@ -27,12 +30,43 @@ pub trait Scanner: Send + Sync {
     fn scan(&self, path: &str) -> Result<(String, String), String>;
 }
 
+/// The takes that are under way, each counted by whose it is.
+#[derive(Clone, Default)]
+pub struct Turns(Arc<Mutex<Vec<String>>>);
+
+/// One of them, until it is dropped.
+pub struct Turn(Turns, String);
+
+impl Turns {
+    fn begin(&self, whose: String, most: usize) -> Option<Turn> {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if all.iter().filter(|w| **w == whose).count() >= most {
+            return None;
+        }
+        all.push(whose.clone());
+        Some(Turn(self.clone(), whose))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut all = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = all.iter().position(|w| *w == self.1) {
+            all.swap_remove(i);
+        }
+    }
+}
+
+/// The most files that one account can take out at a time, until each has reached it: a copy of 2 GiB and a scanner for each.
+const MAX_OF_ACCOUNT: usize = 4;
+
 pub struct Service {
     pub root: String,
     pub scratch: String,
     pub held: String,
     pub scanner: Option<Box<dyn Scanner>>,
-    pub events: Option<std::sync::Arc<dyn Emitter>>,
+    pub events: Option<Arc<dyn Emitter>>,
+    pub turns: Turns,
 }
 
 pub struct File {
@@ -75,6 +109,10 @@ impl Drop for Taken {
 
 fn refuse(status: u16, code: &str, remedy: &str, msg: String) -> Refusal {
     Refusal::new(Some(status), code, remedy, msg)
+}
+
+fn busy(why: String) -> Refusal {
+    refuse(503, "busy", "try again when that is over", why)
 }
 
 /// Makes the outbox (and the root above it) root-only. The engine calls it before a guest with a writable share starts.
@@ -154,61 +192,37 @@ impl Service {
             .map_err(|e| Refusal::new(Some(500), "internal", "", sys::go_path_error("openat", &dir, &e.into())))
     }
 
-    /// What a guest left in its outbox.
+    /// What a guest left in its outbox. One folder after the other: a guest puts as many into each other as a path has room for, and
+    /// none of them may take an open file or room on the stack while the next one is read (LIM-61).
     pub fn list(&self, guest: &str) -> Result<Listing, Refusal> {
+        use rustix::fs::FileType;
         let root = self.open(guest)?;
         let mut out = Listing { guest: guest.to_string(), files: Vec::new(), unlisted: 0 };
         let mut n = 0usize;
-        // depth first, each folder's entries in name order (fs.WalkDir)
-        fn walk(dfd: &OwnedFd, prefix: &str, out: &mut Listing, n: &mut usize) -> bool {
-            let names = match read_names(dfd) {
-                Ok(v) => v,
-                Err(_) => {
-                    out.unlisted += 1;
-                    return true;
-                }
+        let mut folders = vec![String::new()];
+        'all: while let Some(folder) = folders.pop() {
+            let at = if folder.is_empty() { "." } else { &folder };
+            let Ok((dfd, names)) = beneath(&root, at, OFlags::RDONLY | OFlags::DIRECTORY).and_then(|d| read_names(&d).map(|n| (d, n)))
+            else {
+                out.unlisted += 1;
+                continue;
             };
             for name in names {
-                let p = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-                *n += 1;
-                if *n > MAX_WALK {
-                    return false;
+                n += 1;
+                if n > MAX_WALK {
+                    break 'all;
                 }
-                let st = match rustix::fs::statat(dfd, name.as_str(), rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(st) => st,
-                    Err(_) => {
-                        out.unlisted += 1;
-                        continue;
+                let p = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+                let st = rustix::fs::statat(&dfd, name.as_str(), rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
+                match st.map(|st| (FileType::from_raw_mode(st.st_mode), st)) {
+                    Ok((FileType::Directory, _)) if safe_name(&p) => folders.push(p),
+                    Ok((FileType::RegularFile, st)) if safe_name(&p) && out.files.len() < MAX_LISTED => {
+                        out.files.push(File { path: p, size: st.st_size, modified: Time::from_unix(st.st_mtime, st.st_mtime_nsec as u32) })
                     }
-                };
-                let ft = rustix::fs::FileType::from_raw_mode(st.st_mode);
-                if ft == rustix::fs::FileType::Directory {
-                    if !safe_name(&p) {
-                        out.unlisted += 1;
-                        continue;
-                    }
-                    match beneath(dfd, &name, OFlags::RDONLY | OFlags::DIRECTORY) {
-                        Ok(sub) => {
-                            if !walk(&sub, &p, out, n) {
-                                return false;
-                            }
-                        }
-                        Err(_) => {
-                            *n += 1;
-                            out.unlisted += 1;
-                        }
-                    }
-                    continue;
+                    _ => out.unlisted += 1,
                 }
-                if ft != rustix::fs::FileType::RegularFile || !safe_name(&p) || out.files.len() >= MAX_LISTED {
-                    out.unlisted += 1;
-                    continue;
-                }
-                out.files.push(File { path: p, size: st.st_size, modified: Time::from_unix(st.st_mtime, st.st_mtime_nsec as u32) });
             }
-            true
         }
-        walk(&root, "", &mut out, &mut n);
         out.files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
@@ -220,7 +234,14 @@ impl Service {
         }
     }
 
-    /// Copies one file out of the outbox, scans the copy, and returns it if ClamAV finds nothing.
+    /// The place of one more file for an account, to be held until the file has reached it.
+    pub fn turn(&self, uid: Option<u32>) -> Result<Turn, Refusal> {
+        let whose = format!("account {uid:?}");
+        self.turns.begin(whose, MAX_OF_ACCOUNT).ok_or_else(|| busy(format!("your account takes out {MAX_OF_ACCOUNT} files already")))
+    }
+
+    /// Copies one file out of the outbox, scans the copy, and returns it if ClamAV finds nothing. One at a time for each guest: nobody
+    /// waits for another one's scan (LIM-61).
     pub fn take(&self, guest: &str, rel: &str, mut detail: Detail) -> Result<Taken, Refusal> {
         let Some(p) = clean_rel(rel) else {
             return Err(refuse(
@@ -231,6 +252,10 @@ impl Service {
             ));
         };
         let root = self.open(guest)?;
+        let _turn = self
+            .turns
+            .begin(format!("guest {guest}"), 1)
+            .ok_or_else(|| busy(format!("another file is being taken out of {guest}'s outbox")))?;
         let src = beneath(&root, &p, OFlags::RDONLY | OFlags::NONBLOCK)
             .map_err(|_| refuse(404, "not_found", "list the outbox again", format!("there is no such file in {guest}'s outbox")))?;
         let mut src = std::fs::File::from(src);
@@ -319,6 +344,7 @@ impl Service {
     }
 }
 
+/// The names in a folder, no more than are looked at.
 fn read_names(dfd: &OwnedFd) -> rustix::io::Result<Vec<String>> {
     let dup = rustix::fs::openat(dfd, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
     let mut d = rustix::fs::Dir::read_from(&dup)?;
@@ -330,13 +356,25 @@ fn read_names(dfd: &OwnedFd) -> rustix::io::Result<Vec<String>> {
             continue;
         }
         names.push(gotext::lossy(b));
+        if names.len() > MAX_WALK {
+            break;
+        }
     }
     names.sort();
     Ok(names)
 }
 
 /// clamdscan (the running clamd), else clamscan. Exit 0 clean, 1 a match, anything else an error.
-pub struct ClamAV;
+pub struct ClamAV {
+    /// how long both together may take: the file is the guest's, and whoever asked for it waits
+    pub within: Duration,
+}
+
+impl Default for ClamAV {
+    fn default() -> ClamAV {
+        ClamAV { within: Duration::from_secs(10 * 60) }
+    }
+}
 
 pub fn look_path(name: &str) -> Option<String> {
     let path = std::env::var("PATH").unwrap_or_default();
@@ -355,39 +393,101 @@ pub fn look_path(name: &str) -> Option<String> {
 
 impl Scanner for ClamAV {
     fn scan(&self, p: &str) -> Result<(String, String), String> {
+        let ctx = Ctx::background().with_timeout(self.within);
         let mut last = String::new();
         for argv in [vec!["clamdscan", "--no-summary", "--fdpass", "--", p], vec!["clamscan", "--no-summary", "--", p]] {
             if look_path(argv[0]).is_none() {
                 last = format!("exec: {}: executable file not found in $PATH", gotext::quote(argv[0]));
                 continue;
             }
-            let out = std::process::Command::new(argv[0])
-                .args(&argv[1..])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output();
-            match out {
-                Ok(o) if o.status.success() => return Ok((CLEAN.into(), String::new())),
-                Ok(o) if o.status.code() == Some(1) => {
-                    let mut sig = "unknown signature".to_string();
-                    for line in gotext::lossy(&o.stdout).trim().split('\n') {
-                        if let Some(s) = line.strip_suffix(" FOUND") {
-                            if let Some(i) = s.find(": ") {
-                                if i + 2 < s.len() {
-                                    sig = s[i + 2..].to_string();
-                                }
-                            }
-                        }
-                    }
-                    return Ok((INFECTED.into(), sig));
-                }
-                Ok(o) => last = format!("{}: exit status {}", argv[0], o.status.code().unwrap_or(-1)),
-                Err(e) => last = format!("{}: {}", argv[0], sys::go_err(&e)),
+            match says(&ctx, &argv) {
+                Ok(found) => return Ok(found),
+                Err(why) => last = format!("{}: {why}", argv[0]),
+            }
+            if ctx.done() {
+                break;
             }
         }
         if last.is_empty() {
             last = "no ClamAV scanner found".into();
         }
         Err(last)
+    }
+}
+
+/// What one scanner says of the file it is given, or why it says nothing.
+fn says(ctx: &Ctx, argv: &[&str]) -> Result<(String, String), String> {
+    let failed = |e: std::io::Error| sys::go_err(&e);
+    let mut child = sys::command(argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(failed)?;
+    let said = engine::reads(child.stdout.take()).map_err(|e| {
+        let _ = child.kill().and_then(|()| child.wait());
+        failed(e)
+    })?;
+    let (st, killed) = engine::wait_ctx(ctx, &mut child).map_err(failed)?;
+    if killed {
+        return Err("it did not end in its time".into());
+    }
+    let said = said.join().unwrap_or_default();
+    if st.success() {
+        return Ok((CLEAN.into(), String::new()));
+    }
+    if st.code() != Some(1) {
+        return Err(format!("exit status {}", st.code().unwrap_or(-1)));
+    }
+    let mut sig = "unknown signature".to_string();
+    for line in gotext::lossy(&said).trim().split('\n') {
+        if let Some((_, s)) = line.strip_suffix(" FOUND").and_then(|l| l.split_once(": ")).filter(|(_, s)| !s.is_empty()) {
+            sig = s.to_string();
+        }
+    }
+    Ok((INFECTED.into(), sig))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIM-61: the file is the guest's, and one that a scanner goes on with for ever is not waited for.
+    #[test]
+    fn a_scanner_that_does_not_end_is_ended() {
+        assert_eq!(ClamAV::default().within, Duration::from_secs(600));
+        let t = std::time::Instant::now();
+        let ask = |ms: u64, sh: &str| says(&Ctx::background().with_timeout(Duration::from_millis(ms)), &["sh", "-c", sh]);
+        assert_eq!(ask(300, "echo '/x: OK'; exec sleep 30"), Err("it did not end in its time".into()));
+        assert!(t.elapsed() < Duration::from_secs(15));
+        assert_eq!(ask(20_000, "echo '/x: OK'"), Ok((CLEAN.into(), String::new())));
+        assert_eq!(ask(20_000, "echo '/x: Eicar: Test FOUND'; exit 1"), Ok((INFECTED.into(), "Eicar: Test".into())));
+        assert_eq!(ask(20_000, "echo '/x:  FOUND'; exit 1"), Ok((INFECTED.into(), "unknown signature".into())));
+        assert_eq!(ask(20_000, "exit 2"), Err("exit status 2".into()));
+    }
+
+    /// LIM-61: a guest leaves as many files as it likes, in as many folders. So many are looked at, in all of them together.
+    #[test]
+    fn an_outbox_is_looked_at_up_to_its_limit() {
+        let root = std::env::temp_dir().join(format!("limbo-many-{}", std::process::id())).to_str().unwrap().to_string();
+        for (folder, i) in ["a", "b"].iter().flat_map(|f| (0..MAX_WALK * 3 / 5).map(move |i| (f, i))) {
+            if i == 0 {
+                std::fs::create_dir_all(format!("{root}/win/{folder}")).unwrap();
+            }
+            std::fs::File::create(format!("{root}/win/{folder}/{i}")).unwrap();
+        }
+        let s = Service {
+            root: root.clone(),
+            scratch: String::new(),
+            held: String::new(),
+            scanner: None,
+            events: None,
+            turns: Turns::default(),
+        };
+        let l = s.list("win").unwrap_or_else(|e| panic!("{}", e.message));
+        // (the two folders count, too)
+        assert_eq!((l.files.len(), l.unlisted as usize), (MAX_LISTED, MAX_WALK - 2 - MAX_LISTED));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

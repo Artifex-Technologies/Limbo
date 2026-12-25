@@ -3,6 +3,8 @@
 //! The engine runs against stand-ins (no virsh, qemu-img or nft is run): what it would have done is checked from the commands
 //! it gave them, the rules it fed nft and the network and domain XML it wrote.
 
+#[allow(dead_code)]
+mod common;
 use limbo::api::{Actions, Peer, Principal, Server, SettingsStore};
 use limbo::engine::{Engine, FakeRunner};
 use limbo::events::Recorder;
@@ -60,7 +62,7 @@ impl Host {
         for sub in ["state", "instances", "images", "exchange"] {
             std::fs::create_dir_all(format!("{d}/{sub}")).unwrap();
         }
-        std::fs::write(format!("{d}/images/base.qcow2"), b"a base image for LIM-37\n").unwrap();
+        std::fs::write(format!("{d}/images/base.qcow2"), common::image()).unwrap();
         let runner = Arc::new(FakeRunner::default());
         let events = Arc::new(Recorder::default());
         let state = format!("{d}/state");

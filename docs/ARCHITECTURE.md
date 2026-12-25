@@ -369,8 +369,8 @@ the same as `# GATE:`. It refuses when
 - the disk is empty and the guest is below Microsoft's minimum, where Setup would stop: 2 processors, 4096 MiB of memory, a
   disk of 64 GB (counted in GiB, as `disk_gb` is);
 - the disk is empty and the manifest's `console_log`, where the firmware's messages are then read (below), is hidden from
-  `limbo serve`: its unit gives it no /home, /root or /run/user, and a /tmp and a /var/tmp of its own. /var/log and
-  /var/lib/limbo are seen;
+  `limbo serve`: its unit gives it no /home, /root or /run/user, and a /tmp and a /var/tmp of its own. /var/lib/limbo is
+  seen;
 - what the machine remembers (below) is not there;
 - a guest of that name stopped and was not taken down (`up` only, not `plan`).
 
@@ -395,6 +395,85 @@ checksum is the manifest's; and whatever is no plain file (a pipe, a device) is 
 says nothing: a disk packed with `qemu-img convert -c` or made with `extended_l2=on` starts without a word, and an empty one
 of those without the key below, so nothing is installed. (`limbo export` makes neither.)
 
+**The files that a manifest names (every guest, LIM-61).** Root reads the image and a guest's own disk, QEMU the image and the
+CDs (`provision.seed_iso`, `media_iso`, `windows.iso`), virtiofsd shows a guest a read-only `exchange_dir`, and libvirt's log
+keeper, which is root, writes `console_log`. Whoever may write to a folder on the way to one of them decides what is there
+when the guest starts, may exchange it between a look and its use, and opening a pipe waits for ever. So `up` looks at all of
+them before it changes anything, where the computer has them, also when `limbo serve` does not see them (/home, /tmp):
+
+- a drive that is mounted when somebody goes there (autofs, `x-systemd.automount`) is mounted by that look;
+- it opens plain files only, without waiting: a pipe is refused, and so is a file whose owner holds a lease on it (fcntl(2)),
+  at once, where an open that waits would wait 45 seconds. An image is read to the length that it has at the beginning, 1 TiB
+  at most;
+- it follows no link in a folder that others than root can change, and does not look where one leads: an answer would tell
+  what is in places that they may not read. The message names the link; the manifest is to name the file;
+- an image, or a CD, on whose way others than root can change something reaches QEMU as the open file that was looked at
+  (libvirt's `virsh dom-fd-associate`, since libvirt 9.0), and not by its name. Whatever is put in its place afterwards, the
+  guest gets what was proven. Libvirt changes the owner of no such file, and a home folder that only its owner may enter
+  (0700) is no hindrance. The owner of a CD in a folder of root's changes to QEMU's account as before;
+- a CD that is handed over like that has to be readable for everybody, or be one by its content (ISO 9660), as the seed CDs of
+  `limbo seed` are (0600). Another file is refused with the words that help (`chmod a+r`): root would hand a guest somebody's
+  private file. (An image is the one that root registered, by its checksum);
+- an image is qcow2. When it lies on another image, all of them are where root alone changes anything, because nothing proves
+  the lower ones and libvirt opens them by name. When nothing lies below the image, libvirt is told so (`<backingStore/>`),
+  and does not open it to look;
+- `qemu-img` makes a guest's own disk without opening the image (`create -u`, with the size that `up` read from the open
+  file), and grows that disk alone;
+- a read-only `exchange_dir` in a folder that others can change: virtiofsd takes no open folder, so the guest starts paused,
+  `up` compares the folder that virtiofsd shows with the one that it looked at, and the guest runs only when they are the
+  same. Otherwise it is taken down before it ran;
+- a `console_log` has to be where root alone decides what is there: below /var/lib/limbo, for example. Every folder on the way
+  is root's and not writable by others. (The log keeper is one program with one thread: a pipe that somebody puts there would
+  hold up every guest that has a log, and nothing that Limbo does ends that wait.) `limbo instance add` says so as well;
+- `qemu-img` gets a guest's own disk only after a look at its header: `limbo export`, a snapshot, a restore and a snapshot's
+  removal refuse a disk that names another image than the manifest (whole paths only), or a data file outside itself
+  (`data_file`). The last three open that disk alone. `export` gives `qemu-img` the image as the open file that has the
+  manifest's checksum, whatever the disk's header says by then.
+
+Three things stay as they are. Root's virtiofsd shows a guest everything in its read-only `exchange_dir`, whosever it is:
+whoever may write to that folder can move into it what they own, not what they may not read, but a folder of somebody else's
+that lies in theirs already can be given that name before the start. A CD of somebody else that lies in one's own folder can
+be named the same way. And a file system of a person's own (FUSE) is closed to root unless `/etc/fuse.conf` has
+`user_allow_other`; with it, a read of such an image can wait as long as that person likes, and only that guest's start waits
+with it.
+
+**When libvirt does not answer.** Who runs is asked for 20 seconds, as above, and anything else for a minute (LIM-61); a
+question that has no answer is not a no. Nothing is started, changed or deleted then, and `limbo down` takes nothing away. The
+same goes for a program that could not be started, because the computer has no room for one more process or open file. A hold
+asks for three seconds and closes the firewall table all the same, which needs no libvirt; taking the guest's link down as
+well (`isolate`) waits for libvirt.
+
+**A hold that cannot be written down.** A hold is there to stop a guest, so a full disk does not stop the hold (LIM-61): when
+its record (`quarantine/ID.json`) cannot be written, the guest is held all the same, and the answer is an error that says so.
+Limbo writes the record as soon as there is room, looking every 5 seconds, so nobody has to ask again. Until then only the
+running daemon knows of the hold: it ends when Limbo is started again before there was room, and `limbo up` as root does not
+see it. `isolate` closes the firewall and takes the link down, the one although
+the other, or the line in `events.jsonl`, failed, and its answer names what did. A hold for a guest that is not known, or a
+start that cannot be written to `events.jsonl`, is refused as before, and so is a release. But when `events.jsonl` has room and
+the record has not, a release (the verdict "safe") answers with an error although it was done: the guest has its firewall and
+its link back, and because the file still says so, the record is open again once Limbo is started again.
+
+**What a start finds from a cut.** The network of a guest whose start or stop was killed in the middle stays, and libvirt
+makes no second one of that name. A start looks for it first and takes it down with whatever else is left, by the manifest
+which that start had; until LIM-61 the next start failed once. A guest with UEFI and a TPM that libvirt still has is refused, as
+above: the daemon takes it down itself, and by hand it is `limbo down`.
+
+**A guest that libvirt saved (LIM-61).** Virt-manager's Save, and `libvirt-guests` when the computer shuts down, put a guest's
+memory into a file and end it. Limbo shows such a guest as stopped, and its next start (`limbo up`, `limbo instance start`, the
+Settings page) lets it go on where it was: libvirt gets the open files again, and the guest's network and firewall come first,
+which a restart of the computer has ended. It goes on only with the manifest and the settings that it was started with; with
+others the start is refused and says so. When it cannot go on, it stays as it was saved. A stop (`limbo down`,
+`limbo instance stop`) gives up what was in its memory, as it does with a guest that runs. (Before, a start failed and took the
+saved guest's network away, and a stop failed as well.)
+
+`virsh start` is not the way to start a guest of Limbo's, neither one that was saved nor one that powered itself off: it
+brings no firewall table after a restart of the computer, and when the image or a CD lies in somebody's folder it fails
+("file descriptor group 'seed' was not associated with the domain"), because libvirt forgets an open file when the guest ends.
+Without Limbo, and only while the computer has not been restarted since, root can hand the files over; `virsh dumpxml
+limbo-NAME` shows which there are (`fdgroup`):
+
+    virsh "dom-fd-associate limbo-NAME --name seed --pass-fds 7; dom-fd-associate limbo-NAME --name image --pass-fds 8; start limbo-NAME" 7<CD 8<IMAGE
+
 **The key for the CD.** Microsoft's UEFI loader waits a few seconds for a key, and without one nothing is installed. When the
 disk is empty, `up` reads the guest's serial port until the firmware says that it starts the CD drive (at most 30 seconds, or
 the start fails), waits 2 seconds and sends Enter once. No other start sends a key, because in Setup or in Windows it would
@@ -404,11 +483,27 @@ because whoever did it cleans up.
 
 **One at a time.** What Limbo makes for a guest (its network, firewall table, rules, disk) goes by the guest's name, so whoever
 sets a guest up or takes it down has it alone, by two places in `starts.lock` that the kernel frees when the program ends.
-Starts of one guest wait for each other. A start and a stop do too: a stop that comes while the guest is set up waits until it
-runs (never for the CD, and never for a start that only waits its turn), and a start waits until a stop that has begun has
-removed everything. Neither waits longer than a minute for that: then the start fails and says so, and the stop goes on. The
-daemon refuses to start, snapshot, restore, free or remove a guest that somebody is starting by hand. A hold waits for nobody,
-and one given while a start sets the guest up counts: the start looks again just before the guest would run.
+Starts of one guest wait for each other. A start and a stop do too: a stop (`limbo down`) that comes while the guest is set up
+waits until it runs (never for the CD, and never for a start that only waits its turn), and a start waits until a stop that
+has begun has removed everything. Neither waits longer than a minute for that: then the start fails and says so, and the stop
+goes on. The daemon refuses to start, snapshot, restore, free or remove a guest that somebody is starting by hand, and a
+request for one that another request is starting, stopping or changing waits ten seconds at most (`running`). A hold waits for
+nobody, and one given while a start sets the guest up counts: the start looks again just before the guest would run.
+
+**Each socket for itself (LIM-61).** The daemon answers 128 connections at once on each of its sockets, and 32 of one account
+on `user.sock`; past those the answer there is `busy`, and while 32 more are being told that, a connection is closed without
+an answer. All accounts without a line in /etc/passwd count as one, since a person's programs can take on thousands of ids
+(/etc/subuid). So whatever one account's programs ask for, and however long that takes, Heimdall's holds on `control.sock` are
+applied at once, and other accounts are heard. A request has 5 seconds for its head and a minute for its body, an answer a
+minute (a file from an outbox as long as a slow disk takes), all told, not for each byte. ClamAV has ten minutes for a file. A
+second request for a file of the same guest is told `busy` at once until the first file is scanned, and a fifth of one account
+until one of its four files is sent.
+
+**What a request can use up (LIM-61).** JSON is read 64 brackets deep (Go read 10,000); nothing that Limbo writes or reads
+itself is a quarter as deep. The walks through folders that a guest made (an outbox's list, the space on the Settings page)
+need little memory and a few open files, however deep those are. The daemon raises its limit of open files to the most that
+the system allows (systemd: 524,288); the programs that it runs get the usual one (1,024), since some close every number up to
+it.
 
 An installation that was cut off after it wrote the partition table is not begun again. The next start says so, once, with the
 commands that free the guest's space (it says the same once after an installation that was completed, which Limbo cannot tell
@@ -704,8 +799,8 @@ the drop-in asks game time only when `/usr/bin/yggdrasil-gametime` exists and ot
 and never hands a shared base back. So QEMU could have written to every base image, and the root-only rule above could
 never apply. Since 2026-11-09 the domain declares the base as the overlay's backing store with
 `<seclabel model='dac' relabel='no'/>` (`internal/virt`), and libvirt leaves its owner alone; QEMU reads it as anyone
-can (it must be world-readable, 0644, as downloads and `limbo export` make it). No terminating `<backingStore/>`
-follows, so libvirt still probes below the base if it has a backing file itself. Because libvirt follows the declared
+can (it must be world-readable, 0644, as downloads and `limbo export` make it). A terminating `<backingStore/>`
+follows when nothing lies below the base (LIM-61); otherwise libvirt still probes there. Because libvirt follows the declared
 chain rather than the overlay's header, a persistent guest's kept overlay must be based on the manifest's image: `Up`
 reads the overlay's qcow2 header and refuses one made on another base (it would show the guest its writes over the
 wrong disk; before, libvirt booted whatever base the header named while `Up` had verified the manifest's).
@@ -1227,8 +1322,8 @@ file beside the cloud-init files, whose user-data holds the same key. Any local 
 the guest to whoever connects to it over ssh (`limbo launch` pins that key). Now the CD is created owner-only (0600)
 before xorriso writes into it and holds only the files made for it (user-data and meta-data; a Windows guest's answer
 file, first-logon script and keys), and every file of the seed folder that holds the key or a Windows guest's password
-is 0600, an older looser one included. libvirt still reads the CD: it hands each disk without `relabel='no'` to
-QEMU's user when the guest starts (the base images are the exception, section 12.1). A CD built before this fix keeps
+is 0600, an older looser one included. QEMU still reads the CD: in a folder that only root can change libvirt hands it to
+QEMU's user when the guest starts, and elsewhere Limbo gives it to QEMU as an open file (LIM-61, section 6). A CD built before this fix keeps
 its mode until it is rebuilt or made 0600 by hand.
 
 Since 2026-12-22 (LIM-38) a validation run's seed CD is made the same way, 0600 from its first byte. It holds no key and

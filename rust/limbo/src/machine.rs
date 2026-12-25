@@ -40,12 +40,38 @@ pub struct Host {
     /// How long the firmware has until it starts the installation CD, and the CD's loader until it asks for a key.
     pub starts_cd: Duration,
     pub asks: Duration,
+    /// The folder (device and inode) that a guest sees as its shared one, by the name of its domain.
+    pub shows: Box<dyn Fn(&str) -> io::Result<(u64, u64)> + Send + Sync>,
 }
 
 impl Default for Host {
     fn default() -> Host {
-        Host { ready, root: "/proc/1/root".into(), starts_cd: Duration::from_secs(30), asks: Duration::from_secs(2) }
+        Host {
+            ready,
+            root: "/proc/1/root".into(),
+            starts_cd: Duration::from_secs(30),
+            asks: Duration::from_secs(2),
+            shows: Box::new(|domain| shows("/run/libvirt/qemu", domain)),
+        }
     }
+}
+
+/// The folder that virtiofsd shows a guest is the root of its own small world. Libvirt writes its process number to
+/// `<its number of the run>-<the domain>-fs0-fs.pid` (`run`: the folder of these files).
+fn shows(run: &str, domain: &str) -> io::Result<(u64, u64)> {
+    let mut last = None;
+    for e in std::fs::read_dir(run)? {
+        let e = e?;
+        let name = e.file_name();
+        let Some((id, rest)) = name.to_str().and_then(|n| n.split_once('-')) else { continue };
+        if rest.strip_suffix("-fs0-fs.pid") == Some(domain) {
+            last = last.max(id.parse::<u32>().ok().map(|id| (id, e.path())));
+        }
+    }
+    let (_, file) = last.ok_or(io::ErrorKind::NotFound)?;
+    let pid: u32 = std::fs::read_to_string(file)?.trim().parse().map_err(io::Error::other)?;
+    let root = std::fs::metadata(format!("/proc/{pid}/root"))?;
+    Ok((root.dev(), root.ino()))
 }
 
 fn ready() -> Result<(), String> {
@@ -67,7 +93,7 @@ pub struct Misfit {
 
 impl Misfit {
     /// What helps is a change of the manifest.
-    fn manifest(why: String, change: &str, guest: &str) -> Misfit {
+    pub(crate) fn manifest(why: String, change: &str, guest: &str) -> Misfit {
         let instance = format!(
             "{change}, in the file it was registered from, then: sudo limbo instance remove {guest}; sudo limbo instance add FILE \
              (its disk and its snapshots stay, its settings do not)"
@@ -75,7 +101,7 @@ impl Misfit {
         Misfit { why, by_hand: change.into(), instance }
     }
     /// What helps is the same for both.
-    fn either(why: String, what: &str) -> Misfit {
+    pub(crate) fn either(why: String, what: &str) -> Misfit {
         Misfit { why, by_hand: what.into(), instance: what.into() }
     }
 }
@@ -140,7 +166,7 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
         if let Some(why) = hidden(&m.console_log, &host.root) {
             return Err(Misfit::manifest(
                 format!("the start that installs Windows reads the firmware's messages in console_log {}, and {why}", m.console_log),
-                "put console_log below /var/log or /var/lib/limbo, or take it out",
+                A_PLACE,
                 &m.name,
             ));
         }
@@ -190,6 +216,9 @@ fn big_enough(m: &Manifest, on: &str) -> Result<(), Misfit> {
         instance: format!("limbo instance set {} {}", m.name, all(&|k, _, needs| format!("--{} {needs}", k.replace('_', "-")), " ")),
     })
 }
+
+/// What helps against a console log in a place that does not do.
+pub(crate) const A_PLACE: &str = "put console_log below /var/lib/limbo, or take it out";
 
 /// Why the firmware's messages cannot be read in a manifest's console log, though libvirt's log keeper may write them there.
 fn hidden(log: &str, root: &str) -> Option<&'static str> {
@@ -478,6 +507,21 @@ mod tests {
         let e = engine::Engine::new(std::sync::Arc::new(engine::Exec), std::sync::Arc::new(crate::events::Recorder::default()), "/x");
         assert_eq!((e.uefi.starts_cd, e.uefi.asks), (Duration::from_secs(30), Duration::from_secs(2)));
         assert_eq!(e.uefi.root, "/proc/1/root");
+    }
+
+    /// The folder that a guest sees is that of the process of its last run, of no other guest's.
+    #[test]
+    fn what_virtiofsd_shows_is_found_by_the_last_run() {
+        let d = scratch("shows");
+        let here = std::fs::metadata("/").unwrap();
+        let write = |f: &str, pid: &str| std::fs::write(format!("{d}/{f}"), pid).unwrap();
+        for f in ["9-limbo-lab-fs0-fs.pid", "11-limbo-lab2-fs0-fs.pid", "x-limbo-lab-fs0-fs.pid", "12-limbo-lab-swtpm.pid"] {
+            write(f, "none");
+        }
+        assert!(shows(&d, "limbo-lab").is_err() && shows(&d, "limbo-none").is_err() && shows(&format!("{d}/none"), "limbo-lab").is_err());
+        write("10-limbo-lab-fs0-fs.pid", &format!("{}\n", std::process::id()));
+        assert_eq!(shows(&d, "limbo-lab").unwrap(), (here.dev(), here.ino()));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Limbo's service sees no /home and a /tmp of its own: the folder of a console log is compared with the computer's.

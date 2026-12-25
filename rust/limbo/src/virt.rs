@@ -200,25 +200,34 @@ struct Disk<'a> {
     driver_type: &'a str,
     file: &'a str,
     backing: Option<&'a str>,
+    /// there is nothing below `backing`
+    ends: bool,
     dev: &'a str,
     bus: &'a str,
     boot: Option<i32>,
     readonly: bool,
+    /// the name under which QEMU is given what the manifest names here (below the guest's own disk: the image) as an open file
+    given: Option<&'a str>,
 }
 
 fn disk_el(d: &Disk) -> El {
-    let mut e = el("disk")
-        .at("type", "file")
-        .at("device", d.device)
-        .kid(el("driver").ao("type", d.driver_type).ao("name", "qemu"))
-        .kid(el("source").ao("file", d.file));
+    let as_it_is = || el("seclabel").at("model", "dac").at("relabel", "no");
+    let mut from = el("source").ao("file", d.file);
+    if let Some(name) = d.given.filter(|_| d.backing.is_none()) {
+        from = from.at("fdgroup", name).kid(as_it_is());
+    }
+    let mut e =
+        el("disk").at("type", "file").at("device", d.device).kid(el("driver").ao("type", d.driver_type).ao("name", "qemu")).kid(from);
     if let Some(base) = d.backing {
-        e = e.kid(
-            el("backingStore")
-                .at("type", "file")
-                .kid(el("format").ao("type", "qcow2"))
-                .kid(el("source").at("file", base).kid(el("seclabel").at("model", "dac").at("relabel", "no"))),
-        );
+        let mut from = el("source").at("file", base);
+        if let Some(name) = d.given {
+            from = from.at("fdgroup", name);
+        }
+        let mut below = el("backingStore").at("type", "file").kid(el("format").ao("type", "qcow2")).kid(from.kid(as_it_is()));
+        if d.ends {
+            below = below.kid(el("backingStore"));
+        }
+        e = e.kid(below);
     }
     e = e.kid(el("target").ao("dev", d.dev).ao("bus", d.bus));
     if let Some(o) = d.boot {
@@ -236,6 +245,16 @@ pub const SHARE_TAG: &str = "limbo-exchange";
 /// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image; what a machine with UEFI and a
 /// TPM remembers is in the folder that belongs to it ([`machine::dir`]).
 pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
+    domain_xml_on(m, root_disk, false, &[])
+}
+
+/// What of a manifest can be given to QEMU as an open file ([`domain_xml_on`]), and the names it has there for libvirt.
+pub const GIVEN: [&str; 4] = ["image", "seed", "windows", "media"];
+
+/// `alone`: the guest's image is known to lie on no other, and libvirt is told so: else it opens the image to look (LIM-61). `given`:
+/// which of [`GIVEN`] the start hands over as open files. Libvirt opens no name for them then, and changes nobody's owner.
+pub fn domain_xml_on(m: &Manifest, root_disk: &str, alone: bool, given: &[&str]) -> Result<String, String> {
+    let [image, seed, windows, media] = GIVEN.map(|name| given.contains(&name).then_some(name));
     let win = m.os == manifest::OS_WINDOWS;
     let (bus, nic, root_dev, seed_dev) = if win { ("sata", "e1000e", "sda", "sdb") } else { ("virtio", "virtio", "vda", "sda") };
     let mut d = el("domain")
@@ -273,10 +292,12 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
         driver_type: "qcow2",
         file: root_disk,
         backing: Some(&m.image.path),
+        ends: alone,
         dev: root_dev,
         bus,
         boot: win_iso.then_some(1),
         readonly: false,
+        given: image,
     }));
     if !m.provision.seed_iso.is_empty() {
         dev = dev.kid(disk_el(&Disk {
@@ -284,10 +305,12 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             driver_type: "raw",
             file: &m.provision.seed_iso,
             backing: None,
+            ends: false,
             dev: seed_dev,
             bus: "sata",
             boot: None,
             readonly: true,
+            given: seed,
         }));
     }
     if win_iso {
@@ -296,10 +319,12 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             driver_type: "raw",
             file: &m.windows.iso,
             backing: None,
+            ends: false,
             dev: "sdc",
             bus: "sata",
             boot: Some(2),
             readonly: true,
+            given: windows,
         }));
     }
     if !m.media_iso.is_empty() {
@@ -308,10 +333,12 @@ pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
             driver_type: "raw",
             file: &m.media_iso,
             backing: None,
+            ends: false,
             dev: if win { "sdd" } else { "sdb" },
             bus: "sata",
             boot: None,
             readonly: true,
+            given: media,
         }));
     }
     let a = addr(m);

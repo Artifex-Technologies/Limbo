@@ -8,6 +8,7 @@ use crate::gotime::Time;
 use crate::{go_struct, sys};
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub const LEVEL_RESTRICT: &str = "restrict";
@@ -152,11 +153,16 @@ impl Record {
     }
 }
 
+/// How long after a hold found no room it is written again, and again.
+const WRITE_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Records as one JSON file each (0600) in a folder.
 pub struct Store {
     dir: String,
     recs: Mutex<BTreeMap<String, Record>>,
     now: fn() -> Time,
+    /// somebody waits for room to write the holds that found none
+    waits: AtomicBool,
 }
 
 fn now_utc() -> Time {
@@ -182,7 +188,7 @@ impl Store {
                 gojson::unmarshal(&b, Record::default(), "quarantine.Record").map_err(|e| format!("quarantine: {name} is corrupt: {e}"))?;
             recs.insert(r.id.clone(), r);
         }
-        Ok(Store { dir: dir.to_string(), recs: Mutex::new(recs), now })
+        Ok(Store { dir: dir.to_string(), recs: Mutex::new(recs), now, waits: AtomicBool::new(false) })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Record>> {
@@ -311,6 +317,26 @@ impl Store {
         let mut out: Vec<Record> = self.lock().values().cloned().collect();
         out.sort_by_key(|r| std::cmp::Reverse(r.opened));
         out
+    }
+
+    /// Writes the holds again until they are all on the disk, on one thread for all of them: whoever asked for one that found no room
+    /// there does not ask again (Heimdall), and another process, or this one after a restart, knows only what is written.
+    pub fn write_later(self: &std::sync::Arc<Store>) {
+        if self.waits.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        let made = std::thread::Builder::new().name("holds".into()).stack_size(128 << 10).spawn(move || loop {
+            std::thread::sleep(WRITE_AGAIN);
+            let recs = me.lock();
+            if recs.values().filter(|r| r.holding()).all(|r| me.save(r).is_ok()) {
+                me.waits.store(false, Ordering::SeqCst);
+                return;
+            }
+        });
+        if made.is_err() {
+            self.waits.store(false, Ordering::SeqCst);
+        }
     }
 
     fn save(&self, r: &Record) -> Result<(), Error> {

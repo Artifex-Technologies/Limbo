@@ -101,6 +101,8 @@ struct Libvirt {
     /// the domains it knows, with their XML, and those that run, with the number of their run
     domains: BTreeMap<String, String>,
     running: BTreeMap<String, u32>,
+    /// those that libvirt saved with their memory
+    saved: std::collections::BTreeSet<String>,
     /// one of those that run is paused; libvirt does not answer who runs
     paused: bool,
     silent: bool,
@@ -111,6 +113,8 @@ struct Libvirt {
     machines: usize,
     /// the runs that got a key, and when
     keys: Vec<(u32, Instant)>,
+    /// the open files that the last start was given: the name, what the definition says of it, and the file's number
+    given: Vec<(String, String, u64)>,
     /// a command (its start) that fails, one whose end nobody lives to see, and one nobody lives to give
     fails: Option<String>,
     cut: Option<String>,
@@ -160,6 +164,7 @@ impl Libvirt {
     }
 
     fn start(&mut self, dom: &str) {
+        self.saved.remove(dom);
         self.runs += 1;
         self.running.insert(dom.into(), self.runs);
         let xml = &self.domains[dom];
@@ -184,12 +189,16 @@ impl Libvirt {
 
     fn does(&mut self, name: &str, a: &[&str]) -> Result<(), String> {
         match (name, a) {
-            ("qemu-img", ["create", "-f", "qcow2", "-b", base, "-F", "qcow2", path]) => {
+            // (no qemu-img opens the image, LIM-61)
+            ("qemu-img", ["create", "-u", "-f", "qcow2", "-b", base, "-F", "qcow2", path, size]) => {
+                assert_eq!(Ok(size.parse().unwrap()), disk::virtual_size(std::fs::canonicalize(base).unwrap().to_str().unwrap()));
                 self.disks.insert(path.to_string(), Disk { on: On::Nothing, backing: base.to_string(), snapshots: vec![] });
                 self.write_disk(path);
             }
-            ("qemu-img", ["snapshot", how, id, path]) => {
-                let d = self.disks.get_mut(*path).unwrap();
+            ("qemu-img", ["resize", alone, _]) => assert!(self.disks.contains_key(&alone_at(alone))),
+            ("qemu-img", ["snapshot", how, id, alone]) => {
+                let path = &alone_at(alone);
+                let d = self.disks.get_mut(path).unwrap();
                 match *how {
                     "-c" => d.snapshots.push((id.to_string(), d.on)),
                     "-a" => d.on = d.snapshots.iter().find(|s| s.0 == *id).unwrap().1,
@@ -200,7 +209,9 @@ impl Libvirt {
             ("virsh", ["net-define" | "define", path]) => {
                 let xml = std::fs::read_to_string(path).unwrap();
                 let named = between(&xml, "<name>", "</name>").unwrap();
-                if a[0] == "define" {
+                if a[0] == "define" && self.saved.contains(&named) {
+                    return Err(format!("error: operation failed: domain '{named}' already exists with uuid 1"));
+                } else if a[0] == "define" {
                     self.domains.insert(named, xml);
                 } else if self.networks.insert(named.clone(), false).is_some() {
                     return Err(format!("error: operation failed: network '{named}' already exists"));
@@ -208,15 +219,19 @@ impl Libvirt {
             }
             ("virsh", [how @ ("net-start" | "net-destroy"), net]) => {
                 let active = self.networks.get_mut(*net).ok_or(format!("error: failed to get network '{net}'"))?;
+                if *how == "net-start" && *active {
+                    return Err("error: Requested operation is not valid: network is already active".into());
+                }
                 if std::mem::replace(active, *how == "net-start") == (*how == "net-start") {
                     return Err(format!("error: Requested operation is not valid: network '{net}' is not active"));
                 }
             }
             ("virsh", ["net-undefine", net]) => drop(self.networks.remove(*net).ok_or("error: failed to get network")?),
-            ("virsh", ["dominfo" | "start" | "destroy", dom]) if !self.domains.contains_key(*dom) => {
+            ("virsh", ["dominfo" | "start" | "destroy", dom, ..]) if !self.domains.contains_key(*dom) => {
                 return Err("error: failed to get domain".into())
             }
-            ("virsh", ["start", dom]) => self.start(dom),
+            ("virsh", ["start", dom] | ["start", dom, "--paused"]) => self.start(dom),
+            ("virsh", ["resume", dom]) => assert!(self.running.contains_key(*dom)),
             ("virsh", ["destroy", dom]) => {
                 if self.running.remove(*dom).is_none() {
                     return Err("error: Requested operation is not valid: domain is not running".into());
@@ -224,6 +239,10 @@ impl Libvirt {
             }
             ("virsh", ["undefine", dom, how @ ..]) => {
                 let xml = self.domains.get(*dom).ok_or("error: failed to get domain")?;
+                if self.saved.contains(*dom) && !how.contains(&"--managed-save") {
+                    return Err("error: Refusing to undefine while domain managed save image exists".into());
+                }
+                self.saved.remove(*dom);
                 if let Some((vars, tpm)) = state_of(xml) {
                     if how.contains(&"--nvram") {
                         std::fs::remove_file(vars).unwrap();
@@ -240,6 +259,7 @@ impl Libvirt {
                 let run = run.parse().ok().filter(|r| self.running.values().any(|x| x == r)).ok_or("error: failed to get domain")?;
                 self.keys.push((run, Instant::now()));
             }
+            ("qemu-img", _) => panic!("qemu-img {a:?}"),
             _ => {}
         }
         Ok(())
@@ -256,7 +276,8 @@ impl Libvirt {
             }
             ["--name", "--state-running"] if self.paused => vec![],
             ["--name"] | ["--name", "--state-running"] => self.running.keys().cloned().collect(),
-            ["--name", "--inactive", "--without-managed-save"] => off.cloned().collect(),
+            ["--name", "--inactive", "--without-managed-save"] => off.filter(|d| !self.saved.contains(*d)).cloned().collect(),
+            ["--name", "--inactive", "--with-managed-save"] => self.saved.iter().cloned().collect(),
             _ => panic!("virsh list {how:?}"),
         };
         lines.join("\n") + "\n\n"
@@ -286,12 +307,41 @@ impl Stand {
     }
 }
 
+/// The disk that a `qemu-img` command names, which opens it without the image below it (LIM-61).
+fn alone_at(source: &str) -> String {
+    let what: serde_json::Value = serde_json::from_str(source.strip_prefix("json:").unwrap()).unwrap();
+    assert!(what["backing"].is_null() && what.as_object().unwrap().contains_key("backing"), "{source}");
+    what["file"]["filename"].as_str().unwrap().into()
+}
+
 impl Runner for Stand {
+    /// `virsh` gives libvirt open files, and starts the guest whose they are: libvirt knows them by the names in its definition.
+    fn run_with(&self, ctx: &Ctx, name: &str, args: &[String], files: &[&std::fs::File]) -> Result<(), CmdErr> {
+        let [c, uri, all] = args else { panic!("{args:?}") };
+        let (gives, start) = all.rsplit_once("; ").unwrap();
+        let dom = start.split(' ').nth(1).unwrap();
+        let xml = self.0.lock().unwrap().domains[dom].clone();
+        let mut given = vec![];
+        for (give, f) in gives.split("; ").zip(files) {
+            let ["dom-fd-associate", of, "--name", group, "--pass-fds", number] = give.split(' ').collect::<Vec<_>>()[..] else {
+                panic!("{give}")
+            };
+            use std::os::fd::AsRawFd;
+            assert!(of == dom && number == f.as_raw_fd().to_string(), "{give}");
+            let named = between(&xml, "<source file=\"", &format!("\" fdgroup=\"{group}\">")).unwrap();
+            let named = named.rsplit('"').next().unwrap().to_string();
+            assert!(xml.contains(&format!("{named}\" fdgroup=\"{group}\">\n")), "{xml}");
+            given.push((group.to_string(), named, std::os::unix::fs::MetadataExt::ino(&f.metadata().unwrap())));
+        }
+        assert_eq!((given.len(), xml.matches("fdgroup").count()), (files.len(), files.len()));
+        self.0.lock().unwrap().given = given;
+        self.run(ctx, "", name, &[&[c.clone(), uri.clone()][..], &start.split(' ').map(String::from).collect::<Vec<_>>()].concat())
+    }
     fn run(&self, _: &Ctx, _: &str, name: &str, args: &[String]) -> Result<(), CmdErr> {
         let (line, a) = self.asked(name, args);
         let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let is = |what: &Option<String>| what.as_ref().is_some_and(|w| line.starts_with(w.as_str()));
-        let failed = |text: String| CmdErr { text, not_found: false };
+        let failed = CmdErr::new;
         // Limbo is killed here (no panic message: this is no failure of the test)
         let killed = || std::panic::resume_unwind(Box::new("cut"));
         if l.silent && name == "virsh" {
@@ -314,10 +364,13 @@ impl Runner for Stand {
     }
     fn output(&self, _: &Ctx, name: &str, args: &[String]) -> Result<String, CmdErr> {
         let (line, a) = self.asked(name, args);
-        assert!(a[0] == "list", "{line}");
         let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if a[..] == ["net-list", "--all", "--name"] {
+            return Ok(l.networks.keys().cloned().collect::<Vec<_>>().join("\n") + "\n\n");
+        }
+        assert!(a[0] == "list", "{line}");
         if l.silent {
-            return Err(CmdErr { text: format!("{line}: exit status 1: error: failed to connect to the hypervisor"), not_found: false });
+            return Err(CmdErr::new(format!("{line}: exit status 1: error: failed to connect to the hypervisor")));
         }
         let (answer, then) = (l.lists(&a[1..]), l.then.take_if(|t| line.starts_with(&t.at)));
         drop(l);
@@ -368,7 +421,13 @@ impl Host {
         let mut eng = Engine::new(Arc::new(Stand(virt.clone())), events.clone(), &format!("{d}/state"));
         eng.holds = Some(store.clone());
         eng.subnets = Some(Subnets { path: format!("{d}/state/subnets.json"), in_use: Some(Vec::new) });
-        eng.uefi = machine::Host { ready: || Ok(()), root: String::new(), starts_cd: Duration::from_millis(300), asks: Duration::ZERO };
+        eng.uefi = machine::Host {
+            ready: || Ok(()),
+            root: String::new(),
+            starts_cd: Duration::from_millis(300),
+            asks: Duration::ZERO,
+            ..Default::default()
+        };
         set(&mut eng.uefi);
         eng
     }
@@ -434,7 +493,8 @@ impl Host {
     /// The commands since the last question that change something, without the looks at who runs.
     fn calls(&self) -> Vec<String> {
         let all = std::mem::take(&mut self.libvirt().calls);
-        all.into_iter().filter(|c| !c.starts_with("virsh list") && !c.starts_with("virsh dominfo")).collect()
+        let looks = ["virsh list", "virsh net-list", "virsh dominfo"];
+        all.into_iter().filter(|c| !looks.iter().any(|l| c.starts_with(l))).collect()
     }
     fn libvirt(&self) -> std::sync::MutexGuard<'_, Libvirt> {
         self.virt.lock().unwrap_or_else(|e| e.into_inner())
@@ -613,7 +673,8 @@ fn a_console_log_the_service_cannot_read_is_refused_first() {
         (On::Uefi, "", None),
     ] {
         let h = Host::new(on);
-        std::fs::create_dir_all(format!("{0}/computer{0}", h.dir)).unwrap();
+        std::fs::create_dir_all(format!("{0}/computer{0}/images", h.dir)).unwrap();
+        std::fs::copy(format!("{0}/images/win.qcow2", h.dir), format!("{0}/computer{0}/images/win.qcow2", h.dir)).unwrap();
         let mut m = h.manifest(&NEW);
         m.console_log = format!("{}{dir}/console.log", h.dir);
         let root = format!("{}/computer", h.dir);
@@ -623,7 +684,7 @@ fn a_console_log_the_service_cannot_read_is_refused_first() {
             continue;
         };
         let e = r.unwrap_err().to_string();
-        assert!(e.contains(&m.console_log) && e.contains(want) && e.contains("put console_log below /var/log or /var/lib/limbo"), "{e}");
+        assert!(e.contains(&m.console_log) && e.contains(want) && e.contains("put console_log below /var/lib/limbo"), "{e}");
         assert!(h.calls().is_empty() && h.left().is_empty());
         // nor is one needed that the manifest does not name
         m.console_log.clear();
@@ -682,7 +743,8 @@ fn a_guest_from_before_starts_as_it_did() {
                 // (at first, and once nobody else can start it)
                 "virsh list --name".into(),
                 "virsh list --name".into(),
-                format!("qemu-img create -f qcow2 -b {d}/images/win.qcow2 -F qcow2 {own}"),
+                "virsh net-list --all --name".into(),
+                format!("qemu-img create -u -f qcow2 -b {d}/images/win.qcow2 -F qcow2 {own} {}", 64u64 << 30),
                 format!("virsh net-define {d}/state/win.network.xml"),
                 "virsh net-start limbo-win".into(),
                 format!("virsh define {d}/state/win.domain.xml"),
@@ -842,7 +904,9 @@ fn no_file_that_a_disk_names_is_opened() {
     std::fs::write(&file, "another's").unwrap();
     // (nor is the disk judged by an image it does not stand on: this one's is for the other machine)
     h.image("other", On::Uefi, "", 64);
-    for named in [&pipe, &file, "/dev/null"] {
+    // (the last two would lead to the manifest's own image if they were taken for paths: QEMU takes one for a server, and the other from
+    // where the kernel finds it, links on the way included; Limbo writes whole paths)
+    for named in [&pipe, &file, "/dev/null", "nbd:192.0.2.1:10809:exportname=/../images/win.qcow2", "../images/win.qcow2"] {
         qcow2(&h.state("win.disk.qcow2"), On::Nothing, named, &[], 64);
         for m in [m.clone(), h.manifest(&Win { image: "other", ..Win::default() })] {
             let eng = h.eng.clone();
@@ -852,6 +916,11 @@ fn no_file_that_a_disk_names_is_opened() {
             assert!(e.contains(&format!("is based on \"{named}\", but its manifest names")), "{e}");
         }
     }
+
+    // the same image by another whole path is the manifest's
+    qcow2(&h.state("win.disk.qcow2"), On::Nothing, &format!("{0}/images/../images/win.qcow2", h.dir), &[], 64);
+    h.up(&m).unwrap();
+    h.down(&m).unwrap();
 
     let h = Host::new(On::Nothing);
     h.image("below", On::Uefi, "", 64);
@@ -1530,6 +1599,593 @@ fn a_second_start_leaves_the_record_of_the_guest_s_device() {
     refused(&eng);
     let _ = eng.down(&Ctx::background(), &m);
     assert!(!stuck(), "the card never left its driver");
+
+    // LIM-61: a guest whose stop had no answer ends by itself, and the next start takes down what it left: its card is compared with
+    // what was written down for that guest, and only then is it written down anew
+    *own.lock().unwrap() = "nvidia";
+    eng.up(&Ctx::background(), &mut m).unwrap();
+    h.libvirt().silent = true;
+    assert!(matches!(eng.down(&Ctx::background(), &m), Err(EngineErr::MayRun(_))));
+    h.libvirt().silent = false;
+    h.libvirt().running.clear();
+    *own.lock().unwrap() = "vfio-pci";
+    assert!(!stuck());
+    eng.up(&Ctx::background(), &mut m).unwrap();
+    assert!(stuck(), "the card did not come back from the guest before");
+    h.events.events.lock().unwrap().clear();
+    eng.down(&Ctx::background(), &m).unwrap();
+    assert!(!stuck(), "the card has the driver it had when this guest started");
+}
+
+/// LIM-61: what a manifest names is a plain file, or it is not opened and nothing starts: a pipe would hold up whoever opens it, for
+/// ever. QEMU does that for the CDs and Limbo for the image, which has the checksum of what was there before.
+#[test]
+fn what_a_manifest_names_is_a_plain_file_or_nothing_starts() {
+    let h = Host::new(On::Bios);
+    let whole = h.manifest(&Win::default());
+    let at = |f: &str| format!("{}/{f}", h.dir);
+    let pipe = at("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    std::fs::create_dir(at("folder")).unwrap();
+    std::os::unix::fs::symlink(&pipe, at("link")).unwrap();
+    type Names = (&'static str, fn(&mut Manifest) -> &mut String);
+    let names: [Names; 6] = [
+        ("windows.iso", |m| &mut m.windows.iso),
+        ("windows.license_file", |m| &mut m.windows.license_file),
+        ("provision.seed_iso", |m| &mut m.provision.seed_iso),
+        ("media_iso", |m| &mut m.media_iso),
+        ("console_log", |m| &mut m.console_log),
+        ("image", |m| &mut m.image.path),
+    ];
+    for (key, of) in names {
+        for there in [pipe.clone(), at("folder"), at("link"), "/dev/null".into()] {
+            let mut m = whole.clone();
+            *of(&mut m) = there.clone();
+            let eng = h.eng.clone();
+            let e = within(20, move || eng.up(&Ctx::background(), &mut m)).unwrap_err().to_string();
+            let why = match key {
+                "image" if there == at("folder") => "is a directory",
+                "windows.iso" | "windows.license_file" => "is missing or empty",
+                _ => "not a plain file",
+            };
+            assert!(e.contains(why) && e.contains(&there), "{key} {there}: {e}");
+            assert!(h.calls().is_empty() && h.left().is_empty(), "{key} {there}");
+        }
+    }
+    // (what is not there is libvirt's to say, and a link to a plain file is one)
+    std::fs::write(at("cd"), "x").unwrap();
+    std::os::unix::fs::symlink(at("cd"), at("link to the cd")).unwrap();
+    for there in [at("nothing"), at("link to the cd")] {
+        let mut m = whole.clone();
+        m.provision.seed_iso = there;
+        h.up(&m).unwrap();
+        h.down(&m).unwrap();
+    }
+
+    // The daemon has no /home and a /tmp of its own: what it does not see is looked at where the computer has it.
+    let hidden = format!("{}/home/ann", h.dir);
+    std::fs::create_dir_all(format!("{0}/computer{hidden}", h.dir)).unwrap();
+    let root = format!("{}/computer", h.dir);
+    let eng = h.another(|c| c.root = root.clone());
+    assert!(std::process::Command::new("mkfifo").arg(format!("{root}{hidden}/cd")).status().unwrap().success());
+    std::os::unix::fs::symlink(format!("{hidden}/cd"), format!("{root}{hidden}/link")).unwrap();
+    h.calls();
+    for (key, of) in names.into_iter().filter(|(key, _)| ["provision.seed_iso", "media_iso", "console_log"].contains(key)) {
+        for there in ["cd", "link"].map(|f| format!("{hidden}/{f}")) {
+            let mut m = whole.clone();
+            *of(&mut m) = there.clone();
+            let eng = eng.clone();
+            let e = within(20, move || eng.up(&Ctx::background(), &mut m)).unwrap_err().to_string();
+            assert!(e.contains("not a plain file") && e.contains(&there) && h.calls().is_empty(), "{key} {there}: {e}");
+        }
+    }
+    // (the ISO is seen by the daemon or missing)
+}
+
+/// LIM-61: whoever may write to a file's folder decides what is there. Libvirt gives QEMU's account the file that a CD's path leads to,
+/// and its log keeper writes the console log as root: no link of others than root is followed for the first, and the second lies
+/// where root alone can change anything (here root is whoever runs the test).
+#[test]
+fn others_than_root_do_not_choose_the_files_of_a_guest() {
+    let h = Host::new(On::Bios);
+    let whole = h.manifest(&Win::default());
+    let at = |f: &str| format!("{}/{f}", h.dir);
+    for (dir, mode) in [("theirs", 0o777), ("ours", 0o755)] {
+        std::fs::create_dir(at(dir)).unwrap();
+        std::fs::write(at(&format!("{dir}/file")), "x").unwrap();
+        std::os::unix::fs::symlink(at("win.iso"), at(&format!("{dir}/link"))).unwrap();
+        sys::chmod(at(dir), mode).unwrap();
+    }
+    type Names = (&'static str, fn(&mut Manifest) -> &mut String);
+    let cds: [Names; 3] = [
+        ("provision.seed_iso", |m| &mut m.provision.seed_iso),
+        ("media_iso", |m| &mut m.media_iso),
+        ("windows.iso", |m| &mut m.windows.iso),
+    ];
+    for (key, of) in cds {
+        for (there, fits) in [("ours/link", true), ("ours/file", true), ("theirs/file", true), ("theirs/link", false)] {
+            let mut m = whole.clone();
+            *of(&mut m) = at(there);
+            let r = h.up(&m);
+            if fits {
+                r.unwrap_or_else(|e| panic!("{key} {there}: {e}"));
+                h.down(&m).unwrap();
+                h.calls();
+                continue;
+            }
+            let e = r.unwrap_err();
+            assert!(e.contains(&format!("{key} {0} is found by the link {0}, which others than root can change", at(there))), "{e}");
+            assert!(e.ends_with(": name what it leads to") && h.calls().is_empty() && h.libvirt().networks.is_empty());
+        }
+    }
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    for (there, fits) in [("ours/file", true), ("ours/new", true), ("theirs/file", false), ("theirs/new", false), ("theirs/link", false)] {
+        let mut m = whole.clone();
+        m.console_log = at(there);
+        let (r, added) = (h.up(&m), h.svc.add(&m, "", &root));
+        if fits {
+            r.unwrap_or_else(|e| panic!("{there}: {e}"));
+            added.unwrap();
+            h.down(&m).unwrap();
+            h.svc.remove("win", false, &root).unwrap();
+            h.calls();
+            continue;
+        }
+        let why = format!("root writes console_log {}, and others than root can change {}", at(there), at("theirs"));
+        let e = r.unwrap_err();
+        assert!(e.contains(&why) && e.ends_with("put console_log below /var/lib/limbo, or take it out"), "{e}");
+        assert!(h.calls().is_empty());
+        // and it is said when the guest is registered
+        let e = added.unwrap_err();
+        let there = h.svc.get("win", &root).is_ok_and(|v| v.kind == "instance");
+        assert!(e.message.contains(&why) && e.status == Some(400) && !there, "{}", e.message);
+    }
+}
+
+/// LIM-61: libvirt opens the image to look for another one below it, and a pipe that somebody put there would hold up libvirt itself. It
+/// is told that there is none, and only when there is none.
+#[test]
+fn libvirt_is_told_when_nothing_lies_below_the_image() {
+    let h = Host::new(On::Bios);
+    h.image("top", On::Bios, &format!("{}/images/win.qcow2", h.dir), 64);
+    std::os::unix::fs::symlink("win.qcow2", format!("{}/images/link.qcow2", h.dir)).unwrap();
+    for (image, alone) in [("win", true), ("link", true), ("top", false)] {
+        let m = h.manifest(&Win { image, disposable: true, ..Win::default() });
+        h.up(&m).unwrap();
+        let xml = h.libvirt().domains["limbo-win"].clone();
+        let below = between(&xml, "<backingStore type=\"file\">", "<target").unwrap();
+        assert_eq!(below.contains("<backingStore>") || below.contains("<backingStore/>"), alone, "{image}: {below}");
+        h.down(&m).unwrap();
+    }
+    std::fs::write(format!("{}/images/other.qcow2", h.dir), "not one that Limbo knows").unwrap();
+    h.calls();
+    let e = h.up(&h.manifest(&Win { image: "other", disposable: true, ..Win::default() })).unwrap_err();
+    assert!(e.contains("images/other.qcow2 cannot be used") && e.contains("not a qcow2 image") && h.calls().is_empty(), "{e}");
+}
+
+/// LIM-61: somebody who may write to a folder puts another file into it after Limbo has looked. QEMU gets the file that was looked at, or
+/// proven, already open: libvirt neither opens the name nor gives QEMU's account what is there now.
+#[test]
+fn what_somebody_puts_there_after_the_look_is_not_what_the_guest_gets() {
+    let h = Host::new(On::Bios);
+    let whole = h.manifest(&Win { disposable: true, ..Win::default() });
+    let at = |f: &str| format!("{}/{f}", h.dir);
+    std::fs::create_dir(at("theirs")).unwrap();
+    sys::chmod(at("theirs"), 0o777).unwrap();
+    std::fs::write(at("secret"), "root's").unwrap();
+    let number = |f: &str| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(f).unwrap());
+    type Names = (&'static str, &'static str, fn(&mut Manifest) -> &mut String);
+    let names: [Names; 4] = [
+        ("image", "images/win.qcow2", |m| &mut m.image.path),
+        ("seed", "win.iso", |m| &mut m.provision.seed_iso),
+        ("windows", "win.iso", |m| &mut m.windows.iso),
+        ("media", "win.iso", |m| &mut m.media_iso),
+    ];
+    for (group, like, of) in names {
+        let (there, secret) = (at(&format!("theirs/{group}")), at("secret"));
+        std::fs::copy(at(like), &there).unwrap();
+        let (looked_at, mut m, name) = (number(&there), whole.clone(), there.clone());
+        *of(&mut m) = there.clone();
+        h.meanwhile("virsh net-define", 0, move || {
+            // (the file stays, so that no other one gets its number)
+            std::fs::rename(&name, format!("{name}.was")).unwrap();
+            std::os::unix::fs::symlink(secret, &name).unwrap();
+        });
+        h.up(&m).unwrap_or_else(|e| panic!("{group}: {e}"));
+        assert_eq!(h.libvirt().given, [(group.to_string(), there.clone(), looked_at)]);
+        let xml = h.libvirt().domains["limbo-win"].clone();
+        let source = between(&xml, &format!("\" fdgroup=\"{group}\">"), "</source>").unwrap();
+        assert!(source.contains("<seclabel model=\"dac\" relabel=\"no\">"), "{xml}");
+        h.down(&m).unwrap();
+        h.calls();
+        // the link itself is refused, whatever it leads to
+        let e = h.up(&m).unwrap_err();
+        assert!(e.contains(&format!("is found by the link {there}, which others than root can change")), "{e}");
+        assert!(h.calls().is_empty(), "{group}");
+    }
+    // all of them in one start: each open file is handed over by its own name
+    let mut all = whole.clone();
+    for (group, like, of) in names {
+        let there = at(&format!("theirs/all-{group}"));
+        std::fs::copy(at(like), &there).unwrap();
+        *of(&mut all) = there;
+    }
+    h.up(&all).unwrap();
+    let mut given = std::mem::take(&mut h.libvirt().given);
+    given.sort();
+    let of = |group: &str| (group.to_string(), at(&format!("theirs/all-{group}")), number(&at(&format!("theirs/all-{group}"))));
+    assert_eq!(given, ["image", "media", "seed", "windows"].map(of));
+    h.down(&all).unwrap();
+    // where only root changes anything the names do: nothing is handed over
+    h.libvirt().given.clear();
+    h.up(&whole).unwrap();
+    assert!(h.libvirt().given.is_empty() && h.calls().contains(&"virsh start limbo-win".to_string()));
+}
+
+/// LIM-61: a private file in somebody's folder may be one that they cannot read: a guest gets it only if it is a CD. Those of `limbo
+/// seed` are, and private, and they start as ever.
+#[test]
+fn a_private_file_in_somebodys_folder_is_given_only_as_a_cd() {
+    let h = Host::new(On::Bios);
+    let mut m = h.manifest(&Win { disposable: true, ..Win::default() });
+    let cd = format!("{}/theirs/cd", h.dir);
+    std::fs::create_dir(sys::dir(&cd)).unwrap();
+    sys::chmod(sys::dir(&cd), 0o777).unwrap();
+    m.provision.seed_iso = cd.clone();
+    let mut iso = vec![0u8; 0x8800];
+    iso[0x8001..0x8006].copy_from_slice(b"CD001");
+    for (content, mode, fits) in [(&iso[..], 0o600, true), (b"text", 0o644, true), (b"text", 0o640, false), (&iso[1..], 0o600, false)] {
+        std::fs::write(&cd, content).unwrap();
+        sys::chmod(&cd, mode).unwrap();
+        let r = h.up(&m);
+        if fits {
+            r.unwrap();
+            h.down(&m).unwrap();
+            h.calls();
+            continue;
+        }
+        let e = r.unwrap_err();
+        assert!(e.contains(&cd) && e.contains("chmod a+r") && h.calls().is_empty(), "{e}");
+    }
+    std::fs::remove_file(&cd).unwrap();
+    let e = h.up(&m).unwrap_err();
+    assert!(e.contains(&cd) && e.contains("no such file") && h.calls().is_empty(), "{e}");
+}
+
+/// LIM-61: nobody proves what lies below an image, and libvirt opens that by its name.
+#[test]
+fn an_image_on_another_one_is_where_only_root_changes_anything() {
+    let h = Host::new(On::Bios);
+    let at = |f: &str| format!("{}/images/{f}.qcow2", h.dir);
+    std::fs::create_dir(format!("{}/images/theirs", h.dir)).unwrap();
+    sys::chmod(format!("{}/images/theirs", h.dir), 0o777).unwrap();
+    std::fs::write(at("raw"), "a disk without a header").unwrap();
+    std::fs::copy(at("win"), at("theirs/win")).unwrap();
+    std::fs::create_dir(format!("{}/images/deeper", h.dir)).unwrap();
+    h.image("deeper/middle", On::Bios, "lowest.qcow2", 64);
+    std::fs::copy(at("win"), at("deeper/lowest")).unwrap();
+    for (n, (top, below, fits)) in [
+        ("top", at("win"), Ok(())),
+        ("top", "win.qcow2".into(), Ok(())),
+        ("top", at("raw"), Ok(())),
+        // (each name goes from the folder of the image that has it)
+        ("top", "deeper/middle.qcow2".into(), Ok(())),
+        ("top", at("theirs/win"), Err("others than root can change")),
+        ("theirs/top", at("win"), Err("others than root can change")),
+        ("top", at("none"), Err("no such file")),
+        ("top", "nbd:192.0.2.1:10809".into(), Err("no such file")),
+        ("top", at("top"), Err("more than 8 files")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.image(top, On::Bios, &below, 64);
+        let m = h.manifest(&Win { image: top, disposable: true, ..Win::default() });
+        match (h.up(&m), fits) {
+            (Ok(_), Ok(())) => h.down(&m).unwrap(),
+            (Err(e), Err(why)) => assert!(e.contains(why) && h.calls().is_empty(), "{n}: {e}"),
+            (r, _) => panic!("{n}: {r:?}"),
+        }
+        h.calls();
+    }
+}
+
+/// LIM-61: root's virtiofsd shows the guest a read-only shared folder, whatever its path leads to by then. What is shown is looked at
+/// before the guest runs.
+#[test]
+fn a_guest_does_not_run_with_another_folder_than_the_manifests() {
+    let h = Host::new(On::Bios);
+    let at = |f: &str| format!("{}/{f}", h.dir);
+    for (dir, mode) in [("theirs", 0o777), ("ours", 0o755)] {
+        std::fs::create_dir_all(at(&format!("{dir}/share"))).unwrap();
+        std::fs::write(at(&format!("{dir}/file")), "x").unwrap();
+        std::os::unix::fs::symlink(at("ours/share"), at(&format!("{dir}/link"))).unwrap();
+        sys::chmod(at(dir), mode).unwrap();
+    }
+    let of = |f: &str| {
+        let md = std::fs::metadata(at(f)).unwrap();
+        (std::os::unix::fs::MetadataExt::dev(&md), std::os::unix::fs::MetadataExt::ino(&md))
+    };
+    let sees = |shown: Option<(u64, u64)>| {
+        h.another(|c| {
+            c.shows = Box::new(move |domain| {
+                assert_eq!(domain, "limbo-win");
+                shown.ok_or(std::io::ErrorKind::NotFound.into())
+            })
+        })
+    };
+    let (own, other) = (Some(of("theirs/share")), Some(of("ours/share")));
+    let cases = [
+        ("theirs/share", own, &["virsh start limbo-win --paused", "virsh resume limbo-win"][..], ""),
+        ("theirs/share", other, &["virsh start limbo-win --paused"], "another folder was put in its place, so the guest did not run"),
+        ("theirs/share", None, &["virsh start limbo-win --paused"], "what the guest would see could not be looked at"),
+        // (nobody but root can change these: there is nothing to look at)
+        ("ours/share", None, &["virsh start limbo-win"], ""),
+        ("ours/link", None, &["virsh start limbo-win"], ""),
+        ("theirs/link", own, &[], "theirs/link, which others than root can change, so nothing was started: name what it leads to"),
+        ("theirs/file", own, &[], "is not a folder, so nothing was started"),
+        ("theirs/none", own, &[], "is not a folder, so nothing was started"),
+    ];
+    // (a guest that keeps its disk is no different)
+    for (disposable, (dir, shown, starts, why)) in [true, false].into_iter().flat_map(|d| cases.map(|c| (d, c))) {
+        let mut m = h.manifest(&Win { disposable, ..Win::default() });
+        m.exchange_dir = at(dir);
+        h.events.events.lock().unwrap().clear();
+        let r = sees(shown).up(&Ctx::background(), &mut m);
+        let calls = h.calls();
+        let started: Vec<&String> = calls.iter().filter(|c| c.starts_with("virsh start") || c.starts_with("virsh resume")).collect();
+        assert_eq!(started, starts, "{dir}");
+        if why.is_empty() {
+            r.unwrap();
+            h.down(&m).unwrap();
+            h.calls();
+        } else {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains(why) && e.contains(&at(dir)), "{e}");
+            let said = h.events.events.lock().unwrap();
+            assert!(said.iter().any(|s| s.0 == "gate.blocked" && s.2["reason"] == e), "{e}");
+            assert!(h.libvirt().domains.is_empty() && h.libvirt().running.is_empty() && h.libvirt().networks.is_empty());
+        }
+    }
+}
+
+/// LIM-61: a guest that libvirt may not have stopped can still run. Its firewall table stays then, and so do its disk and its network;
+/// and a hold on it is applied, for the firewall needs no libvirt.
+#[test]
+fn a_guest_that_libvirt_does_not_speak_of_keeps_its_firewall() {
+    let h = Host::new(On::Uefi);
+    let m = h.manifest(&Win { machine: "uefi-tpm", disposable: true, ..Win::default() });
+    h.up(&m).unwrap();
+    h.calls();
+    h.libvirt().silent = true;
+    let e = h.down(&m).unwrap_err();
+    assert!(e.contains("the guest may still run, so its network, its firewall and its disk stay"), "{e}");
+    assert_eq!(h.calls(), ["virsh destroy limbo-win"]);
+    assert!(machine::exists(&h.state("win.overlay.qcow2")) && h.eng.subnets.as_ref().unwrap().lookup("win").is_some());
+
+    let hold = EngineActions(h.eng.clone());
+    use limbo::api::Actions;
+    let held = hold.guest_to_hold("win").unwrap();
+    assert!(hold.defined(&held));
+    hold.hold(&held, "restrict").unwrap();
+    assert!(hold.hold(&held, "isolate").unwrap_err().contains("taking link down for win"));
+    assert_eq!(h.calls().iter().filter(|c| *c == "nft -f -").count(), 2);
+    h.libvirt().silent = false;
+    h.down(&m).unwrap();
+    assert!(!hold.defined(&held) && h.left().iter().all(|f| !f.contains("overlay")));
+}
+
+/// LIM-61: whoever is killed while a guest is set up or taken down leaves its network, and libvirt makes no second one of that name.
+/// The next start takes it away, and does not fail first.
+#[test]
+fn a_network_that_was_left_behind_does_not_fail_the_next_start() {
+    let steps = ["virsh net-define", "virsh net-start", "nft -f", "virsh define", "virsh undefine", "virsh net-destroy"];
+    for (step, new) in steps.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let h = Host::new(if new { On::Uefi } else { On::Bios });
+        let m = h.manifest(&Win { machine: if new { "uefi-tpm" } else { "" }, ..Win::default() });
+        if ["virsh undefine", "virsh net-destroy"].contains(&step) {
+            h.up(&m).unwrap();
+            h.cut(step, || drop(h.down(&m)));
+        } else {
+            h.cut(step, || drop(h.up(&m)));
+        }
+        assert!(h.libvirt().networks.contains_key("limbo-win") && h.libvirt().running.is_empty(), "{step}");
+        if new && step == "virsh define" {
+            // (what its machine remembers is at stake: it is taken down by whoever knows that)
+            let e = h.up(&m).unwrap_err();
+            assert!(e.contains("a guest named win is there already: it stopped and was not taken down"), "{e}");
+            h.down(&m).unwrap();
+        }
+        h.up(&m).unwrap_or_else(|e| panic!("{step}: {e}"));
+        assert!(h.libvirt().running.contains_key("limbo-win"));
+        h.down(&m).unwrap();
+        assert!(h.libvirt().networks.is_empty() && h.libvirt().domains.is_empty(), "{step}");
+        // and nothing is taken away where there was nothing
+        h.calls();
+        h.up(&m).unwrap();
+        assert!(!h.calls().iter().any(|c| c.contains("undefine") || c.contains("destroy")), "{step}");
+    }
+
+    // what was left goes by its own manifest: the disk that was to be thrown away does not stay because the next one is kept
+    let h = Host::new(On::Bios);
+    let m = h.manifest(&Win { disposable: true, ..Win::default() });
+    h.cut("nft -f", || drop(h.up(&m)));
+    let overlay = h.state("win.overlay.qcow2");
+    assert!(machine::exists(&overlay));
+    let kept = h.manifest(&Win::default());
+    h.up(&kept).unwrap();
+    assert!(!machine::exists(&overlay));
+    h.down(&kept).unwrap();
+
+    // and a network that cannot be taken away is said to be what is in the way
+    h.cut("virsh net-define", || drop(h.up(&kept)));
+    h.libvirt().fails = Some("virsh net-undefine".into());
+    h.calls();
+    let e = h.up(&kept).unwrap_err();
+    assert!(
+        e.contains("an earlier start of win left its network limbo-win, which could not be removed: ") && e.contains("made to fail"),
+        "{e}"
+    );
+    assert!(!h.calls().iter().any(|c| c.starts_with("virsh net-define") || c.starts_with("virsh define")));
+}
+
+/// LIM-61: libvirt saves a guest with its memory by itself (virt-manager's Save, libvirt-guests when the computer shuts down). It cannot
+/// start it again without the open files, and after a restart of the computer the guest has no network and no firewall. Limbo's start
+/// lets it go on, and its stop gives up what was in the memory.
+#[test]
+fn a_guest_that_libvirt_saved_goes_on() {
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    for (on, machine, disposable) in [(On::Bios, "", true), (On::Bios, "", false), (On::Uefi, "uefi-tpm", false)] {
+        let h = Host::new(on);
+        let mut m = h.manifest(&Win { machine, disposable, ..Win::default() });
+        let theirs = format!("{}/theirs", h.dir);
+        std::fs::create_dir(&theirs).unwrap();
+        sys::chmod(&theirs, 0o777).unwrap();
+        for (cd, of) in [("a", &mut m.media_iso), ("b", &mut m.provision.seed_iso)] {
+            std::fs::copy(format!("{}/win.iso", h.dir), format!("{theirs}/{cd}")).unwrap();
+            *of = format!("{theirs}/{cd}");
+        }
+        let save = |after_a_restart: bool| {
+            let mut l = h.libvirt();
+            l.running.remove("limbo-win").unwrap();
+            l.saved.insert("limbo-win".into());
+            l.given.clear();
+            if after_a_restart {
+                l.networks.insert("limbo-win".into(), false);
+            }
+        };
+        h.up(&m).unwrap();
+        for after_a_restart in [false, true] {
+            save(after_a_restart);
+            h.calls();
+            h.up(&m).unwrap();
+            let calls = h.calls();
+            let at = |c: &str| calls.iter().position(|x| x == c).unwrap_or_else(|| panic!("{c}: {calls:?}"));
+            assert!(at("virsh net-start limbo-win") < at("nft -f -") && at("nft -f -") < at("virsh start limbo-win"));
+            let l = h.libvirt();
+            assert_eq!((calls.len(), l.given.len(), l.networks["limbo-win"]), (3, 2, true), "{calls:?}");
+        }
+
+        // what cannot go on stays as it is, whatever is in the way
+        save(false);
+        let mut other = m.clone();
+        other.memory_mb += 1024;
+        let e = h.up(&other).unwrap_err();
+        assert!(e.contains("its manifest or its settings are others now") && e.contains("(limbo down)") && h.calls().is_empty(), "{e}");
+        for step in ["virsh net-start", "nft -f -", "virsh start"] {
+            h.libvirt().fails = Some(step.into());
+            let e = h.up(&m).unwrap_err();
+            assert!(e.contains("made to fail\nengine: win is still as libvirt saved it, with its memory; limbo down gives that up"), "{e}");
+            let l = h.libvirt();
+            assert!(l.saved.contains("limbo-win") && l.networks.contains_key("limbo-win") && l.running.is_empty(), "{step}");
+        }
+        h.libvirt().fails = None;
+        // (a hold before the start, and one while the guest gets its network and its firewall)
+        for during in [false, true] {
+            let store = h.store.clone();
+            let hold = move || drop(store.quarantine("win", "x", "test", "restrict", None).unwrap());
+            if during {
+                h.meanwhile("nft -f -", 0, hold);
+            } else {
+                hold();
+            }
+            let e = h.up(&m).unwrap_err();
+            assert!(e.contains("guest is quarantined") && h.libvirt().saved.contains("limbo-win") && h.libvirt().running.is_empty(), "{e}");
+            let id = h.store.holding("win").unwrap().id;
+            h.store.decide(&id, "safe", "test", "").unwrap();
+        }
+
+        // whoever stops it gives its memory up
+        h.down(&m).unwrap();
+        assert!(h.libvirt().saved.is_empty() && h.libvirt().domains.is_empty() && h.libvirt().networks.is_empty());
+        h.up(&m).unwrap();
+        h.down(&m).unwrap();
+        if disposable {
+            continue;
+        }
+        // the daemon's start and stop do the same
+        h.svc.add(&m, "", &root).unwrap();
+        h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+        save(true);
+        h.calls();
+        h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+        assert!(h.calls().iter().all(|c| !c.contains("destroy") && !c.contains("define")) && h.libvirt().running.contains_key("limbo-win"));
+        save(false);
+        h.svc.stop("win", &root).unwrap();
+        assert!(h.libvirt().saved.is_empty() && h.libvirt().domains.is_empty());
+    }
+}
+
+/// LIM-61: QEMU's account writes a guest's own disk, header and all, and root's qemu-img opens what that names. A disk that does not
+/// lie on the manifest's image, or has its content elsewhere, gets no snapshot, goes back to none, forgets none, and does not start.
+#[test]
+fn a_disk_that_names_another_file_is_not_opened_for_a_snapshot() {
+    let (h, m, root) = installed();
+    let id = h.svc.snapshot("win", &root).unwrap().id;
+    h.calls();
+    let disk = h.state("win.disk.qcow2");
+    let good = std::fs::read(&disk).unwrap();
+    let below = format!("{}/images/other.qcow2", h.dir);
+    std::fs::write(&below, "somebody else's").unwrap();
+    let mut elsewhere = good.clone();
+    elsewhere[8..16].copy_from_slice(&0x8000u64.to_be_bytes());
+    elsewhere[16..20].copy_from_slice(&(below.len() as u32).to_be_bytes());
+    elsewhere[0x8000..0x8000 + below.len()].copy_from_slice(below.as_bytes());
+    let mut data = good.clone();
+    data[79] |= 1 << 2;
+    for (bad, why) in [(elsewhere, "but its manifest names"), (data, "its content is in another file")] {
+        std::fs::write(&disk, &bad).unwrap();
+        let said = [
+            h.svc.snapshot("win", &root).map(drop).unwrap_err().message,
+            h.svc.restore("win", &id, &root).unwrap_err().message,
+            h.svc.forget_snapshot("win", &id, &root).unwrap_err().message,
+            h.up(&m).unwrap_err(),
+        ];
+        assert!(said[..3].iter().all(|s| s.contains(why)), "{said:?}");
+        assert!(h.calls().iter().all(|c| !c.starts_with("qemu-img")));
+        assert!(std::fs::read(&disk).unwrap() == bad);
+    }
+    std::fs::write(&disk, &good).unwrap();
+    h.svc.restore("win", &id, &root).unwrap();
+    h.svc.forget_snapshot("win", &id, &root).unwrap();
+}
+
+/// LIM-61: a request for an instance that another one starts, stops or changes waits a moment and is told so then: each that waits
+/// holds one of the daemon's connections, and the start before it may take minutes.
+#[test]
+fn nobody_waits_long_for_another_request() {
+    let (mut h, _, root) = installed();
+    let mut svc =
+        instances::Service::new(&format!("{}/instances", h.dir), &h.state(""), &h.dir, &format!("{}/exchange", h.dir), h.eng.clone());
+    svc.patience = Duration::from_millis(200);
+    h.svc = Arc::new(svc);
+    let (go, gone) = mpsc::channel::<()>();
+    let (tx, rx) = mpsc::channel();
+    h.meanwhile("virsh start", 0, move || {
+        tx.send(()).unwrap();
+        let _ = gone.recv_timeout(Duration::from_secs(20));
+    });
+    let (svc, by) = (h.svc.clone(), root.clone());
+    let first = std::thread::spawn(move || svc.start("win", &by, instances::Start::AsSet).map(|_| ()));
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let t = Instant::now();
+    type Asks = fn(&instances::Service, &Caller) -> Result<(), limbo::Refusal>;
+    let asked: [Asks; 5] = [
+        |s, c| s.start("win", c, instances::Start::AsSet).map(drop),
+        |s, c| s.stop("win", c).map(drop),
+        |s, c| s.snapshot("win", c).map(drop),
+        |s, c| s.free_space("win", c).map(drop),
+        |s, c| s.remove("win", false, c).map(drop),
+    ];
+    for ask in asked {
+        let e = ask(&h.svc, &root).unwrap_err();
+        assert_eq!((e.code.as_str(), e.status), (instances::CODE_RUNNING, Some(409)), "{}", e.message);
+        assert!(e.message.contains("instance \"win\" is being started, stopped or changed already"), "{}", e.message);
+    }
+    assert!(t.elapsed() >= Duration::from_secs(1) && t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    go.send(()).unwrap();
+    first.join().unwrap().unwrap();
+    h.svc.stop("win", &root).unwrap();
 }
 
 /// Up, down, and up again while the first start still waits for the CD: the first ends, and only then the second begins, with
@@ -2100,5 +2756,29 @@ fn a_cut_off_installation_is_told_once_how_it_begins_again() {
         assert!(said.starts_with("note: Windows' installation was begun before") && said.ends_with(&frees), "{first} {said}");
         h.down(&m).unwrap();
         std::fs::remove_file(h.state("win.disk.qcow2")).unwrap();
+    }
+}
+
+/// The found sum of a file would tell somebody what a file is that they may not read: it is for the administrator. The other one
+/// learns which file it is, the sum that it should have, and what to do.
+#[test]
+fn the_sum_of_a_wrong_image_is_told_to_the_administrator_only() {
+    let h = Host::new(On::Bios);
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    let ann = Caller { admin: false, uid: 1000, user: "ann".into() };
+    let m = h.manifest(&Win::default());
+    h.svc.add(&m, "ann", &root).unwrap();
+    h.image("win", On::Bios, "", 65);
+    let path = format!("{}/images/win.qcow2", h.dir);
+    let found = limbo::image::hash_open(&std::fs::File::open(&path).unwrap()).unwrap();
+    assert_ne!(found, m.image.sha256);
+    for (who, told) in [(&ann, false), (&root, true)] {
+        let e = h.svc.start("win", who, instances::Start::AsSet).unwrap_err();
+        let said = format!("{} {}", e.message, e.remedy);
+        assert_eq!(said.contains(&found), told, "{said}");
+        assert!(
+            said.contains(&path) && said.contains(&m.image.sha256) && said.contains("sha256sum") && said.contains("downloaded again"),
+            "{said}"
+        );
     }
 }

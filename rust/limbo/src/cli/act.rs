@@ -14,7 +14,8 @@ use crate::image::{self, Proofs};
 use crate::manifest::Manifest;
 use crate::quarantine::{OnDisk, Store};
 use crate::virt::{self, Subnets};
-use crate::{detail, gojson, launch, license, machine, sys};
+use crate::{detail, disk, gojson, launch, license, machine, sys};
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 /// deps.Preflight: every runtime command on PATH, or what is missing and the one command that fixes it.
@@ -267,6 +268,28 @@ fn strs(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
+/// The guest's own disk in STATE for `qemu-img`, which opens the files that a disk names as root (LIM-61). QEMU's account has written
+/// this one, so it is one that names the manifest's image and nothing else; and whoever may write to the image's folder can put another
+/// there at any time, so it is given the file that was proven, which stays open as long as the second result is there.
+fn own_disk(m: &Manifest, state: &str) -> Result<(String, std::fs::File), Fail> {
+    let disk = sys::join(&[state, &virt::disk_name(m)]);
+    if std::fs::metadata(&disk).is_err() {
+        return Err(Fail::Msg(format!("export: {} has no disk in {state} (a disposable guest's disk is gone after down)", m.name)));
+    }
+    engine::kept_overlay_on(&disk, &m.image.path).map_err(Fail::Msg)?;
+    let proofs = Proofs::new(&sys::join(&[state, image::PROOFS_FILE]), 0);
+    let path = &m.image.path;
+    let image = proofs.check_open(path, &m.image.sha256).1.map_err(|e| Fail::Msg(format!("export: {e}")))?;
+    let below = disk::backing_of(&image).map_err(|e| Fail::Msg(format!("export: the image {path}: {e}")))?;
+    if !below.is_empty() {
+        let theirs = sys::way("", path).map_err(|e| sys::go_path_error("open", path, &e))?.open;
+        engine::below_fits("", m, theirs, below).map_err(|e| Fail::Msg(format!("export: {e}")))?;
+        return Ok((disk::source(&[&disk, path], false), image));
+    }
+    sys::keep_open(image.as_raw_fd()).map_err(|e| sys::go_err(&e))?;
+    Ok((disk::source(&[&disk, &format!("/dev/fd/{}", image.as_raw_fd())], true), image))
+}
+
 /// export: a stopped guest's disk as one standalone image at `out`, with its SHA-256 for a manifest.
 pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), Fail> {
     if !out.starts_with('/') {
@@ -283,10 +306,7 @@ pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), F
             gotext::lossy(commands::trim_space(&st))
         )));
     }
-    let disk = sys::join(&[state, &virt::disk_name(m)]);
-    if std::fs::metadata(&disk).is_err() {
-        return Err(Fail::Msg(format!("export: {} has no disk in {state} (a disposable guest's disk is gone after down)", m.name)));
-    }
+    let (disk, _open) = own_disk(m, state)?;
     let (b, r) = goexec::combined_output("qemu-img", &strs(&["convert", "-O", "qcow2", &disk, out]));
     if let Err(e) = r {
         return Err(Fail::Msg(format!("qemu-img convert: {e}: {}", gotext::lossy(&b))));
@@ -312,4 +332,44 @@ pub fn screenshot(m: &Manifest, out: &str, io: &mut Io) -> Result<(), Fail> {
     give_to_sudo_user(io, out);
     let _ = writeln!(io.out, "wrote {out}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIM-61: root's qemu-img reads the files that a guest's own disk names, and what it reads goes into the exported image: a disk
+    /// that names another file than the manifest's image is not given to it.
+    #[test]
+    fn a_disk_that_names_another_file_is_not_exported() {
+        let d = std::env::temp_dir().join(format!("limbo-export-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let state = d.to_string_lossy().into_owned();
+        let of = |base: &str| {
+            let text = format!(
+                r#"{{"name":"lab","os":"linux","image":{{"path":"{base}","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"A","exec":"a"}}}}"#,
+                "a".repeat(64)
+            );
+            crate::manifest::parse(text.as_bytes()).unwrap()
+        };
+        let m = of("/images/base.qcow2");
+        let why = |m: &Manifest| match own_disk(m, &state) {
+            Err(Fail::Msg(why)) => why,
+            Err(_) => "another error".into(),
+            Ok((disk, _)) => disk,
+        };
+        assert!(why(&m).contains("lab has no disk in"));
+        let disk = format!("{state}/{}", virt::disk_name(&m));
+        let mut f = vec![0u8; 512];
+        f[..8].copy_from_slice(b"QFI\xfb\0\0\0\x03");
+        (f[15], f[19]) = (200, m.image.path.len() as u8);
+        f[200..200 + m.image.path.len()].copy_from_slice(m.image.path.as_bytes());
+        std::fs::write(&disk, &f).unwrap();
+        assert!(why(&m).starts_with("export: "), "{}", why(&m));
+        assert!(why(&of("/images/other.qcow2")).contains("is based on \"/images/base.qcow2\", but its manifest names"));
+        f[79] = 1 << 2;
+        std::fs::write(&disk, &f).unwrap();
+        assert!(why(&m).contains("its content is in another file"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

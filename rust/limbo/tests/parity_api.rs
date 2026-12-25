@@ -255,6 +255,7 @@ fn api_matches_go() {
                 err: s(&sc["settings_err"]),
             })),
             exchange: Some(Arc::new(limbo::exchange::Service {
+                turns: Default::default(),
                 root: format!("{dir}/exchange"),
                 scratch: String::new(),
                 held: String::new(),

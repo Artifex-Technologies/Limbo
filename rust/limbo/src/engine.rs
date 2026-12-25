@@ -10,8 +10,11 @@ use crate::quarantine::{self, Holder};
 use crate::virt::{self, Subnets};
 use crate::{detail, disk, exchange, gotext, hostfw, license, machine, policy, sinkhole, sys, Detail};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +47,11 @@ fn not_running(e: &EngineErr) -> bool {
     let EngineErr::Cmd(c) = e else { return false };
     let last = c.text.rsplit('\n').next().unwrap_or_default();
     !c.not_found && (last == DESTROY_NOT_RUNNING || last.ends_with(&format!(": {DESTROY_NOT_RUNNING}")))
+}
+
+/// Libvirt did not say: `virsh` had no answer in its time, or nobody to ask. What was asked about may be there, and may run.
+fn unanswered(e: &EngineErr) -> bool {
+    matches!(e, EngineErr::Cmd(c) if c.no_answer || c.text.contains("error: failed to connect to the hypervisor"))
 }
 
 /// `virsh net-destroy` failed only because the guest's network was not active, as after a restart of the host (LIM-39):
@@ -98,19 +106,62 @@ impl Ctx {
 }
 
 /// Why a command failed, as Go's exec reports it, with what runs classify on.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CmdErr {
     pub text: String,
     pub not_found: bool,
+    /// it was ended, or never begun, because its time was over or this computer could not run it: what it was asked is not known (LIM-61)
+    pub no_answer: bool,
+}
+
+impl CmdErr {
+    pub fn new(text: String) -> CmdErr {
+        CmdErr { text, ..CmdErr::default() }
+    }
 }
 
 /// Executes host commands. `Exec` is the real one; the tests record instead.
 pub trait Runner: Send + Sync {
     fn run(&self, ctx: &Ctx, stdin: &str, name: &str, args: &[String]) -> Result<(), CmdErr>;
     fn output(&self, ctx: &Ctx, name: &str, args: &[String]) -> Result<String, CmdErr>;
+    /// As `run`, for a command that is given open files; `args` names them by their numbers.
+    fn run_with(&self, ctx: &Ctx, name: &str, args: &[String], _files: &[&File]) -> Result<(), CmdErr> {
+        self.run(ctx, "", name, args)
+    }
 }
 
 pub struct Exec;
+
+/// How long libvirt may take for any other answer than [`ASK_LIBVIRT`]'s. A guest is ended the hard way within it, also one with passed-through devices.
+const LIBVIRT_ANSWERS: Duration = Duration::from_secs(60);
+/// How long a guest may take to be started, or its own disk to be made: QEMU and qemu-img open files that the manifest names, and
+/// who may write to their folder can put a pipe in the place of one after Limbo has looked ([`Engine::plain_files`]). QEMU would
+/// wait for that pipe for ever, and the request with it (LIM-61). Ending `virsh` ends that wait, and the clean-up ends the guest.
+const FILES_OPEN: Duration = Duration::from_secs(120);
+
+/// The command by which `virsh` gives libvirt an open file for a guest that it starts next.
+const GIVE: &str = "dom-fd-associate";
+
+/// The longest a command may take, where one is waited for that need not end by itself. None: it ends when its work is done, and
+/// cut short it would leave that half done.
+fn limit(name: &str, args: &[String]) -> Option<Duration> {
+    match (name, args.first().map(String::as_str), args.get(2).and_then(|a| a.split(' ').next())) {
+        ("virsh", _, Some("start" | GIVE)) | ("qemu-img", Some("create" | "resize"), _) => Some(FILES_OPEN),
+        ("virsh", ..) => Some(LIBVIRT_ANSWERS),
+        _ => None,
+    }
+}
+
+/// Waits for a command as [`wait_ctx`] does, for `limit` at most. When it did not end well: how, in words, and whether it was ended
+/// before it had answered.
+pub fn wait_limited(ctx: &Ctx, limit: Option<Duration>, child: &mut std::process::Child) -> std::io::Result<Result<(), (String, bool)>> {
+    let (st, killed) = wait_ctx(&limit.map_or_else(|| ctx.clone(), |l| ctx.with_timeout(l)), child)?;
+    Ok(match limit {
+        _ if st.success() => Ok(()),
+        Some(l) if killed && !ctx.done() => Err((format!("no answer within {} s", l.as_secs()), true)),
+        _ => Err((status_text(&st), killed)),
+    })
+}
 
 /// Waits for a child until it exits or the context ends (then it is killed): (status, killed). The wait sleeps in
 /// poll(2) on a pidfd, so a command's end is seen at once; a cancel is noticed within 100 ms.
@@ -167,7 +218,7 @@ fn signal_name(sig: i32) -> &'static str {
 
 /// exec.LookPath's error, as Go words it.
 pub fn not_found(name: &str) -> CmdErr {
-    CmdErr { text: format!("exec: {}: executable file not found in $PATH", gotext::quote(name)), not_found: true }
+    CmdErr { not_found: true, ..CmdErr::new(format!("exec: {}: executable file not found in $PATH", gotext::quote(name))) }
 }
 
 fn cmd_err(name: &str, args: &[String], what: &str, stderr: &[u8]) -> String {
@@ -180,92 +231,74 @@ fn not_over(ctx: &Ctx, name: &str, args: &[String]) -> Result<(), CmdErr> {
         return Ok(());
     }
     let why = if ctx.cancelled() { "context canceled" } else { "context deadline exceeded" };
-    Err(CmdErr { text: cmd_err(name, args, why, b""), not_found: false })
+    Err(CmdErr { no_answer: true, ..CmdErr::new(cmd_err(name, args, why, b"")) })
+}
+
+/// Reads what a program writes, on a thread of its own: at most 1 MiB is kept, the rest is read and dropped (Go's limitWriter).
+pub fn reads(from: Option<impl Read + Send + 'static>) -> std::io::Result<std::thread::JoinHandle<Vec<u8>>> {
+    std::thread::Builder::new().spawn(move || {
+        let (mut b, mut chunk) = (vec![], [0u8; 8192]);
+        let Some(mut from) = from else { return b };
+        while let Ok(n) = from.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let room = (1usize << 20).saturating_sub(b.len());
+            b.extend_from_slice(&chunk[..n.min(room)]);
+        }
+        b
+    })
+}
+
+impl Exec {
+    /// Runs a command to its end; what it wrote to its output is told where that is `asked` for. The numbers of `files` are in `args`.
+    fn ask(&self, ctx: &Ctx, stdin: &str, name: &str, args: &[String], files: &[&File], asked: bool) -> Result<Vec<u8>, CmdErr> {
+        not_over(ctx, name, args)?;
+        let Some(path) = exchange::look_path(name) else {
+            let nf = not_found(name);
+            return Err(CmdErr { text: cmd_err(name, args, &nf.text, b""), ..nf });
+        };
+        // (this computer has no room for it, or no more open files: nobody was asked)
+        let could_not = |e: std::io::Error| CmdErr { no_answer: true, ..CmdErr::new(cmd_err(name, args, &sys::go_err(&e), b"")) };
+        let mut c = sys::command(path);
+        // (what they say is told apart by its words: not in the language of the computer, which systemd hands to a service)
+        c.env("LC_ALL", "C");
+        c.args(args).stdout(if asked { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
+        c.stdin(if stdin.is_empty() { Stdio::null() } else { Stdio::piped() });
+        let kept: Vec<i32> = files.iter().map(|f| f.as_raw_fd()).collect();
+        if !kept.is_empty() {
+            // SAFETY: one system call for each file is made between fork and exec, and the files are open until this function ends
+            unsafe {
+                c.pre_exec(move || kept.iter().try_for_each(|fd| sys::keep_open(*fd)));
+            }
+        }
+        let mut child = c.spawn().map_err(could_not)?;
+        let feed = child.stdin.take().map(|mut w| {
+            let s = stdin.to_string();
+            std::thread::Builder::new().spawn(move || {
+                let _ = w.write_all(s.as_bytes());
+            })
+        });
+        let threads = feed.transpose().and_then(|_| Ok((reads(child.stdout.take())?, reads(child.stderr.take())?)));
+        let (out, err) = threads.map_err(|e| {
+            let _ = child.kill().and_then(|()| child.wait());
+            could_not(e)
+        })?;
+        let end = wait_limited(ctx, limit(name, args), &mut child).map_err(could_not)?;
+        let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+        end.map(|()| out).map_err(|(why, no_answer)| CmdErr { no_answer, ..CmdErr::new(cmd_err(name, args, &why, &err)) })
+    }
 }
 
 impl Runner for Exec {
     fn run(&self, ctx: &Ctx, stdin: &str, name: &str, args: &[String]) -> Result<(), CmdErr> {
-        not_over(ctx, name, args)?;
-        let Some(path) = exchange::look_path(name) else {
-            let nf = not_found(name);
-            return Err(CmdErr { text: cmd_err(name, args, &nf.text, b""), not_found: true });
-        };
-        let mut c = Command::new(path);
-        c.args(args).stdout(Stdio::null()).stderr(Stdio::piped());
-        c.stdin(if stdin.is_empty() { Stdio::null() } else { Stdio::piped() });
-        let mut child = c.spawn().map_err(|e| CmdErr { text: cmd_err(name, args, &sys::go_err(&e), b""), not_found: false })?;
-        if !stdin.is_empty() {
-            if let Some(mut w) = child.stdin.take() {
-                let s = stdin.to_string();
-                std::thread::spawn(move || {
-                    let _ = w.write_all(s.as_bytes());
-                });
-            }
-        }
-        let mut errb = Vec::new();
-        let mut se = child.stderr.take();
-        let reader = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            if let Some(s) = se.as_mut() {
-                let _ = s.read_to_end(&mut b);
-            }
-            b
-        });
-        let (st, _) =
-            wait_ctx(ctx, &mut child).map_err(|e| CmdErr { text: cmd_err(name, args, &sys::go_err(&e), b""), not_found: false })?;
-        if let Ok(b) = reader.join() {
-            errb = b;
-        }
-        if st.success() {
-            return Ok(());
-        }
-        Err(CmdErr { text: cmd_err(name, args, &status_text(&st), &errb), not_found: false })
+        self.ask(ctx, stdin, name, args, &[], false).map(|_| ())
     }
-
+    fn run_with(&self, ctx: &Ctx, name: &str, args: &[String], files: &[&File]) -> Result<(), CmdErr> {
+        self.ask(ctx, "", name, args, files, false).map(|_| ())
+    }
     fn output(&self, ctx: &Ctx, name: &str, args: &[String]) -> Result<String, CmdErr> {
-        not_over(ctx, name, args)?;
-        let Some(path) = exchange::look_path(name) else {
-            let nf = not_found(name);
-            return Err(CmdErr { text: cmd_err(name, args, &nf.text, b""), not_found: true });
-        };
-        let mut child = Command::new(path)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| CmdErr { text: cmd_err(name, args, &sys::go_err(&e), b""), not_found: false })?;
-        let mut so = child.stdout.take();
-        let mut se = child.stderr.take();
-        let out_t = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let mut chunk = [0u8; 8192];
-            if let Some(s) = so.as_mut() {
-                while let Ok(n) = s.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    // at most 1 MiB is kept; the rest is read and dropped (Go's limitWriter)
-                    let room = (1usize << 20).saturating_sub(b.len());
-                    b.extend_from_slice(&chunk[..n.min(room)]);
-                }
-            }
-            b
-        });
-        let err_t = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            if let Some(s) = se.as_mut() {
-                let _ = s.read_to_end(&mut b);
-            }
-            b
-        });
-        let (st, _) = wait_ctx(ctx, &mut child).map_err(|e| CmdErr { text: sys::go_err(&e), not_found: false })?;
-        let out = out_t.join().unwrap_or_default();
-        let errb = err_t.join().unwrap_or_default();
-        if st.success() {
-            return Ok(gotext::lossy_owned(out));
-        }
-        Err(CmdErr { text: cmd_err(name, args, &status_text(&st), &errb), not_found: false })
+        self.ask(ctx, "", name, args, &[], true).map(gotext::lossy_owned)
     }
 }
 
@@ -312,6 +345,12 @@ impl std::fmt::Display for EngineErr {
     }
 }
 
+impl From<machine::Misfit> for EngineErr {
+    fn from(e: machine::Misfit) -> EngineErr {
+        EngineErr::Machine(e)
+    }
+}
+
 impl From<String> for EngineErr {
     fn from(s: String) -> EngineErr {
         EngineErr::Other(s)
@@ -320,6 +359,11 @@ impl From<String> for EngineErr {
 
 fn other(e: impl std::fmt::Display) -> EngineErr {
     EngineErr::Other(e.to_string())
+}
+
+/// What was done, for a hold, although its event could not be written.
+fn no_event(done: &str, e: &std::io::Error) -> EngineErr {
+    other(format!("engine: {done}, but the event could not be recorded: {}", sys::go_err(e)))
 }
 
 fn io_other(e: std::io::Error) -> EngineErr {
@@ -363,6 +407,77 @@ pub fn load_guest(state_dir: &str, guest: &str) -> Result<Manifest, String> {
         return Err(format!("engine: manifest record for {} names a different guest", gotext::quote(guest)));
     }
     Ok(m)
+}
+
+/// What a start found of the files that the manifest names, and holds on to until the guest runs.
+#[derive(Default)]
+struct Files {
+    /// the image: its size as the guest sees it, and whether nothing lies below it
+    size: i64,
+    alone: bool,
+    /// those that others than root can put something else in the place of: QEMU is given these ([`virt::GIVEN`])
+    given: Vec<(&'static str, File)>,
+    /// the read-only shared folder, by device and inode, where others can put another one in its place
+    shown: Option<(u64, u64)>,
+}
+
+/// Whether a file that others than root may have put in its place can be given to a guest: everybody may read it, or it says that it
+/// is a CD (ISO 9660), as the private ones of `limbo seed` do. Any other may be one that whoever put it there cannot read.
+fn for_a_guest(f: &File) -> bool {
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    let mut b = [0u8; 5];
+    f.metadata().is_ok_and(|m| m.mode() & 0o004 != 0) || f.read_exact_at(&mut b, 0x8001).is_ok() && &b == b"CD001"
+}
+
+fn open_found(at: Option<OwnedFd>) -> std::io::Result<File> {
+    at.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENOENT)).and_then(|at| sys::open_found(&at))
+}
+
+/// Root follows no link that others than root can change: they would choose what it leads to.
+fn by_their_link(key: &str, path: &str, link: &str, guest: &str) -> EngineErr {
+    let why = format!("engine: {key} {path} is found by the link {link}, which others than root can change, so nothing was started");
+    machine::Misfit::manifest(why, "name what it leads to", guest).into()
+}
+
+/// The way to a file of the manifest, as libvirt and QEMU see it: the daemon has no /home, and a /tmp of its own. There is a plain
+/// file at its end, or nothing, which is theirs to say.
+fn way_to(root: &str, key: &str, path: &str) -> Result<(sys::Way, Option<OwnedFd>), EngineErr> {
+    let q = gotext::quote(path);
+    let (way, at) = sys::find(root, path)
+        .map_err(|e| other(format!("engine: {key} {q} could not be looked at, so nothing was started: {}", sys::go_err(&e))))?;
+    if way.end.is_some_and(|kind| kind != rustix::fs::FileType::RegularFile) {
+        return Err(other(format!("engine: {key} {q} is not a plain file, so nothing was started")));
+    }
+    Ok((way, at))
+}
+
+/// Nobody proves what lies below an image, and libvirt and qemu-img open it by its name: all of that, and then the image too, is where
+/// only root can change what is there. `theirs`: a folder on the way to the image where others can; `below`: what its header names.
+pub(crate) fn below_fits(root: &str, m: &Manifest, theirs: Option<String>, below: String) -> Result<(), EngineErr> {
+    let path = &m.image.path;
+    let (mut at, mut open, mut below) = (path.clone(), theirs, below);
+    for _ in 0..disk::MAX_BACKING {
+        if let Some(folder) = open {
+            let why =
+                format!("engine: the image {path} lies on another one, and others than root can change {folder}, so nothing was done");
+            let change = "make one file of them (qemu-img convert -O qcow2), or keep them all where only root can change what is there";
+            return Err(machine::Misfit::manifest(why, change, &m.name).into());
+        }
+        if below.is_empty() {
+            return Ok(());
+        }
+        at = if below.starts_with('/') { std::mem::take(&mut below) } else { sys::join(&[&sys::dir(&at), &below]) };
+        let (way, found) = way_to(root, "image.path", &at)?;
+        open = way.open;
+        if open.is_some() {
+            continue;
+        }
+        let f = open_found(found)
+            .map_err(|e| other(format!("engine: what lies below the image {path} could not be opened: {at}: {}", sys::go_err(&e))))?;
+        // (the last one may be of another kind, which names nothing)
+        below = disk::backing_of(&f).unwrap_or_default();
+    }
+    Err(other(format!("engine: more than {} files lie below the image {path}", disk::MAX_BACKING)))
 }
 
 impl Engine {
@@ -456,19 +571,34 @@ impl Engine {
             let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e)]));
             return Err(EngineErr::Other(e));
         }
-        if let Err(e) = license::check(m) {
-            let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e)]));
-            return Err(EngineErr::Other(e));
-        }
-        let (how, r) = match &self.images {
-            Some(p) => p.check(&m.image.path, &m.image.sha256),
-            None => Proofs::new("", 0).check(&m.image.path, &m.image.sha256),
+        let blocked = |e: EngineErr| {
+            let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e.to_string())]));
+            e
         };
-        if let Err(e) = r {
-            let _ = self.events.emit(events::IMAGE_REJECTED, &g, detail([("reason", &e.to_string())]));
-            return Err(EngineErr::Image(e));
-        }
+        let mut files = license::check(m).map_err(EngineErr::Other).and_then(|()| self.files_fit(m)).map_err(blocked)?;
+        let path = &m.image.path;
+        let (theirs, found) = match sys::find(&self.uefi.root, path) {
+            Ok((way, at)) => {
+                if let Some(link) = way.link {
+                    return Err(blocked(by_their_link("image.path", path, &link, &m.name)));
+                }
+                (way.open, open_found(at))
+            }
+            Err(e) => (None, Err(e)),
+        };
+        let (how, r) = match &self.images {
+            Some(p) => p.check_found(path, found, &m.image.sha256),
+            None => Proofs::new("", 0).check_found(path, found, &m.image.sha256),
+        };
+        let image = match r {
+            Ok(image) => image,
+            Err(e) => {
+                let _ = self.events.emit(events::IMAGE_REJECTED, &g, detail([("reason", &e.to_string())]));
+                return Err(EngineErr::Image(e));
+            }
+        };
         self.emit(events::IMAGE_VERIFIED, &g, detail([("sha256", &m.image.sha256), ("check", how)]))?;
+        self.image_fits(m, image, theirs, &mut files).map_err(blocked)?;
         // before the subnet: the daemon's pass gives a stopped guest's back, and a start must not go on with one it read earlier
         let _starting = self.starting(&g, true).map_err(EngineErr::Other)?;
         let Some(setting_up) = self.changing(ctx, &g).map_err(EngineErr::Other)? else {
@@ -487,7 +617,11 @@ impl Engine {
                 return Err(e);
             }
         }
-        self.note_driver(m, true);
+        let net = virt::network_name(m);
+        let left = self.networks(ctx)?.contains(&net);
+        if left && self.saved(ctx, m)? {
+            return self.go_on(ctx, m, &files).map(|()| false);
+        }
         let installs = match self.machine_fits(ctx, m) {
             Ok(installs) => installs,
             Err(e) => {
@@ -495,6 +629,19 @@ impl Engine {
                 return Err(EngineErr::Machine(e));
             }
         };
+        // A start or a stop that was cut short has left its network, and libvirt makes no second one of that name. What else that
+        // guest had goes with it, by its own manifest: its network may have been another kind, and its disk one to throw away.
+        if left {
+            let left = load_guest(&self.state_dir, &g).unwrap_or_else(|_| m.clone());
+            let r = self.teardown(ctx, &left);
+            if self.networks(ctx)?.contains(&net) {
+                let why = r.err().map(|e| format!(": {e}")).unwrap_or_default();
+                return Err(EngineErr::Other(format!(
+                    "engine: an earlier start of {g} left its network {net}, which could not be removed{why}"
+                )));
+            }
+        }
+        self.note_driver(m, true);
         if let Some(sn) = &self.subnets {
             match sn.allocate(&g) {
                 Ok(x) => m.subnet = x,
@@ -504,7 +651,7 @@ impl Engine {
                 }
             }
         }
-        let r = self.up_defined(ctx, m, installs, setting_up);
+        let r = self.up_defined(ctx, m, installs, setting_up, &files);
         if r.as_ref().is_err_and(|e| !matches!(e, EngineErr::TakenDown | EngineErr::MayRun(_))) {
             if let Some(sn) = &self.subnets {
                 let _ = sn.release(&g);
@@ -513,13 +660,65 @@ impl Engine {
         r.map(|()| m.uefi() && !installs && machine::was_begun(&sys::join(&[&self.state_dir, &virt::disk_name(m)])))
     }
 
+    /// A guest that libvirt saved with its memory (virt-manager's Save, libvirt-guests when the computer shuts down) goes on where it
+    /// was, by the manifest that it was started from. Only a start by Limbo can do that: libvirt needs the open files again, and after a
+    /// restart of the computer the guest's network is off and its firewall table gone. One that cannot go on stays saved.
+    fn go_on(&self, ctx: &Ctx, m: &mut Manifest, files: &Files) -> Result<(), EngineErr> {
+        let g = m.name.clone();
+        let was = load_guest(&self.state_dir, &g).map_err(EngineErr::Other)?;
+        m.subnet = was.subnet;
+        if was.json() != m.json() {
+            let e = machine::Misfit {
+                why: format!("libvirt saved {g} with its memory, and its manifest or its settings are others now than when it was started"),
+                by_hand: "start it with those it had, or give up what it had in memory (limbo down)".into(),
+                instance: format!("set them back, or give up what it had in memory: limbo instance stop {g}"),
+            };
+            let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e.to_string())]));
+            return Err(EngineErr::Machine(e));
+        }
+        let begun = (|| {
+            match self.virsh(ctx, &["net-start", &virt::network_name(m)]) {
+                Err(EngineErr::Cmd(e)) if e.text.ends_with("error: Requested operation is not valid: network is already active") => {}
+                r => r?,
+            }
+            if let Some(sh) = self.sinkhole.as_ref().filter(|_| m.network.mode == manifest::NET_SINKHOLE) {
+                sh.start(m).map_err(EngineErr::Other)?;
+            }
+            self.emit(events::POLICY_APPLY, &g, detail([("table", &policy::table_name(m))]))?;
+            let rules = policy::nft_release(m).map_err(other)?;
+            self.runner.run(ctx, &rules, "nft", &s(&["-f", "-"])).map_err(EngineErr::Cmd)?;
+            self.open_host_firewall(ctx, m)?;
+            if m.uefi() {
+                self.let_in(ctx, &sys::join(&[&self.state_dir, &virt::disk_name(m)]))?;
+            }
+            self.not_held(&g)?;
+            self.emit(events::GUEST_START, &g, Detail::new())?;
+            self.begin(ctx, m, files)
+        })();
+        let Err(e) = begun else { return Ok(()) };
+        match (self.saved(&Ctx::background(), m), e) {
+            (Ok(true), EngineErr::Cmd(e)) => {
+                let text = format!("{}\nengine: {g} is still as libvirt saved it, with its memory; limbo down gives that up", e.text);
+                Err(EngineErr::Cmd(CmdErr { text, ..e }))
+            }
+            (Ok(true), e) => Err(e),
+            // (libvirt has read its memory, and the guest that has it now must not run)
+            (Ok(false), e) => match self.teardown(&Ctx::background(), m) {
+                Err(EngineErr::MayRun(why)) => Err(EngineErr::MayRun(format!("{e}\n{why}"))),
+                _ => Err(e),
+            },
+            (Err(_), e) => Err(EngineErr::MayRun(e.to_string())),
+        }
+    }
+
     /// `installs`: this start is the one that installs Windows on a machine with UEFI. `setting_up`: [`Engine::changing`].
-    fn up_defined(&self, ctx: &Ctx, m: &Manifest, installs: bool, setting_up: sys::FileLock) -> Result<(), EngineErr> {
+    fn up_defined(&self, ctx: &Ctx, m: &Manifest, installs: bool, setting_up: sys::FileLock, files: &Files) -> Result<(), EngineErr> {
         let g = &m.name;
         let root_disk = sys::join(&[&self.state_dir, &virt::disk_name(m)]);
         let net_xml = virt::network_xml(m);
         let defined = machine::with_port(m, &root_disk, installs);
-        let dom_xml = virt::domain_xml(&defined, &root_disk).map_err(other)?;
+        let given: Vec<&str> = files.given.iter().map(|(name, _)| *name).collect();
+        let dom_xml = virt::domain_xml_on(&defined, &root_disk, files.alone, &given).map_err(other)?;
         let rules = policy::nft(m).map_err(other)?;
         let net_path = sys::join(&[&self.state_dir, &format!("{g}.network.xml")]);
         let dom_path = sys::join(&[&self.state_dir, &format!("{g}.domain.xml")]);
@@ -538,7 +737,7 @@ impl Engine {
         self.emit(events::GUEST_DEFINE, g, define)?;
         let mut setting_up = Some(setting_up);
         let r = (|| {
-            self.prepare_disk(ctx, m, &root_disk)?;
+            self.prepare_disk(ctx, m, &root_disk, files.size)?;
             self.virsh(ctx, &["net-define", &net_path])?;
             self.virsh(ctx, &["net-start", &virt::network_name(m)])?;
             if m.network.mode == manifest::NET_SINKHOLE {
@@ -558,7 +757,7 @@ impl Engine {
             // (libvirt knows the guest now, so a hold that comes after this look reaches it; one before found nothing to hold)
             self.not_held(g)?;
             self.emit(events::GUEST_START, g, Detail::new())?;
-            self.virsh(ctx, &["start", &virt::domain_name(m)])?;
+            self.begin(ctx, m, files)?;
             // (the guest is whole: whoever wants to stop it need not wait for its installation CD)
             setting_up = None;
             if installs {
@@ -663,7 +862,38 @@ impl Engine {
         machine::fits(&self.state_dir, m, &self.uefi, true)
     }
 
-    fn prepare_disk(&self, ctx: &Ctx, m: &Manifest, overlay: &str) -> Result<(), EngineErr> {
+    /// Starts the guest in libvirt with the files it is given, and what it must show was looked at before it runs its first instruction:
+    /// a folder cannot be given as an open one.
+    fn begin(&self, ctx: &Ctx, m: &Manifest, files: &Files) -> Result<(), EngineErr> {
+        let dom = virt::domain_name(m);
+        let mut start = vec!["start", &dom];
+        if files.shown.is_some() {
+            start.push("--paused");
+        }
+        if files.given.is_empty() {
+            self.virsh(ctx, &start)?;
+        } else {
+            // (libvirt forgets what it was given when this `virsh` ends, so it is one that does both)
+            let give = files.given.iter().map(|(name, f)| format!("{GIVE} {dom} --name {name} --pass-fds {}; ", f.as_raw_fd()));
+            let all = give.collect::<String>() + &start.join(" ");
+            let open: Vec<&File> = files.given.iter().map(|(_, f)| f).collect();
+            let old = |e: CmdErr| CmdErr { text: e.text.replace("unknown command:", "libvirt 9.0 or newer is needed for"), ..e };
+            self.runner.run_with(ctx, "virsh", &s(&["-c", CONNECT, &all]), &open).map_err(|e| EngineErr::Cmd(old(e)))?;
+        }
+        let Some(folder) = files.shown else { return Ok(()) };
+        let why = match (self.uefi.shows)(&dom) {
+            Ok(shown) if shown == folder => return self.virsh(ctx, &["resume", &dom]),
+            Ok(_) => "another folder was put in its place".into(),
+            Err(e) => format!("what the guest would see could not be looked at: {}", sys::go_err(&e)),
+        };
+        let e = other(format!("engine: exchange_dir {}: {why}, so the guest did not run", m.exchange_dir));
+        let _ = self.events.emit(events::GATE_BLOCKED, &m.name, detail([("reason", &e.to_string())]));
+        Err(e)
+    }
+
+    /// `size`: the image's, as the guest sees it. No `qemu-img` opens the image: it would go by the name, and others may have put
+    /// another file there since it was hashed.
+    fn prepare_disk(&self, ctx: &Ctx, m: &Manifest, overlay: &str, size: i64) -> Result<(), EngineErr> {
         let mut fresh = m.disposable;
         if !fresh {
             if std::fs::symlink_metadata(overlay).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
@@ -682,11 +912,17 @@ impl Engine {
         }
         if fresh {
             self.runner
-                .run(ctx, "", "qemu-img", &s(&["create", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", overlay]))
+                .run(
+                    ctx,
+                    "",
+                    "qemu-img",
+                    &s(&["create", "-u", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", overlay, &size.to_string()]),
+                )
                 .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: creating the guest's overlay: {}", e.text), ..e }))?;
         }
         if m.disk_gb > 0 {
-            self.runner.run(ctx, "", "qemu-img", &s(&["resize", "-f", "qcow2", overlay, &format!("{}G", m.disk_gb)])).map_err(|e| {
+            let alone = disk::source(&[overlay], true);
+            self.runner.run(ctx, "", "qemu-img", &s(&["resize", &alone, &format!("{}G", m.disk_gb)])).map_err(|e| {
                 EngineErr::Cmd(CmdErr {
                     text: format!("engine: growing the guest's disk to {} GiB (a disk can only grow): {}", m.disk_gb, e.text),
                     ..e
@@ -732,6 +968,10 @@ impl Engine {
             match self.virsh(ctx, step) {
                 Err(e) if step[0] == "destroy" && not_running(&e) => {}
                 Err(e) if step[0] == "net-destroy" && network_not_active(&e, &nn) => {}
+                // (whoever stops a guest that libvirt saved gives up its memory, as that of one that runs)
+                Err(EngineErr::Cmd(e)) if step[0] == "undefine" && e.text.contains("while domain managed save image exists") => {
+                    errs.extend(self.virsh(ctx, &[step, &["--managed-save"]].concat()).err().map(|e| e.to_string()));
+                }
                 Err(e) => {
                     errs.push(e.to_string());
                     if step[0] == "destroy" && !matches!(self.active(ctx, m), Ok(false)) {
@@ -845,6 +1085,93 @@ impl Engine {
         }
     }
 
+    /// The CDs, which QEMU opens for the guest, are plain files, where they are there: a pipe would hold it up, and a device is not for
+    /// it. Whoever may write to a file's folder can put a link there, and only root's own links are followed; they can also put another
+    /// file there at any time, and libvirt would make QEMU's account the owner of it, whosever it is. So QEMU gets what was looked at
+    /// here as an open file. That needs no right of its own to it, and what is private stays so unless it is meant for a guest.
+    fn files_fit(&self, m: &Manifest) -> Result<Files, EngineErr> {
+        let mut files = Files::default();
+        let [_, seed, windows, media] = virt::GIVEN;
+        for (name, key, path) in [
+            (seed, "provision.seed_iso", &m.provision.seed_iso),
+            (media, "media_iso", &m.media_iso),
+            (windows, "windows.iso", &m.windows.iso),
+        ] {
+            if path.is_empty() {
+                continue;
+            }
+            let (way, at) = way_to(&self.uefi.root, key, path)?;
+            if let Some(link) = way.link {
+                return Err(by_their_link(key, path, &link, &m.name));
+            }
+            let Some(folder) = way.open else { continue };
+            let f = open_found(at).map_err(|e| {
+                other(format!("engine: {key} {} could not be opened, so nothing was started: {}", gotext::quote(path), sys::go_err(&e)))
+            })?;
+            if !for_a_guest(&f) {
+                let why = format!(
+                    "engine: {key} {path} is not for everybody to read and does not look like a CD, and others than root can change \
+                     {folder}, so nothing was started"
+                );
+                let what =
+                    "if the guest may have it, let everybody read it (chmod a+r), or keep it where only root can change what is there";
+                return Err(machine::Misfit::either(why, what).into());
+            }
+            files.given.push((name, f));
+        }
+        // (the daemon's own outbox, which a guest may write to, is looked at in `exchange_safe`)
+        if !m.exchange_dir.is_empty() && !m.exchange_writable {
+            files.shown = self.share_fits(m)?;
+        }
+        self.console_log_fits(m)?;
+        Ok(files)
+    }
+
+    /// Root's virtiofsd shows the guest all that is in its read-only shared folder, whosever that is: so the folder is found by no link
+    /// that others can change, and where they can put another one in its place it is told by its device and inode ([`Engine::begin`]).
+    fn share_fits(&self, m: &Manifest) -> Result<Option<(u64, u64)>, EngineErr> {
+        let dir = &m.exchange_dir;
+        let failed = |why: &str| other(format!("engine: exchange_dir {} {why}, so nothing was started", gotext::quote(dir)));
+        let (way, at) = sys::find(&self.uefi.root, dir).map_err(|e| failed(&format!("could not be looked at ({})", sys::go_err(&e))))?;
+        if let Some(link) = way.link {
+            return Err(by_their_link("exchange_dir", dir, &link, &m.name));
+        }
+        if way.open.is_none() {
+            return Ok(None);
+        }
+        let at = at.filter(|_| way.end == Some(rustix::fs::FileType::Directory)).ok_or_else(|| failed("is not a folder"))?;
+        let st = rustix::fs::fstat(&at).map_err(|e| failed(&format!("could not be looked at ({})", sys::go_err(&e.into()))))?;
+        Ok(Some((st.st_dev, st.st_ino)))
+    }
+
+    /// What a start needs of the image that was just proven, and that is still open here. Where others can put another file in its place
+    /// (`theirs`: in which folder) QEMU gets this one.
+    fn image_fits(&self, m: &Manifest, image: File, theirs: Option<String>, files: &mut Files) -> Result<(), EngineErr> {
+        let not = |why: String| other(format!("engine: the image {} cannot be used, so nothing was started: {why}", m.image.path));
+        files.size = disk::size_of(&image).map_err(not)?;
+        let below = disk::backing_of(&image).map_err(not)?;
+        files.alone = below.is_empty();
+        if files.alone {
+            files.given.extend(theirs.map(|_| (virt::GIVEN[0], image)));
+            return Ok(());
+        }
+        below_fits(&self.uefi.root, m, theirs, below)
+    }
+
+    /// Libvirt's log keeper makes the console log, as root and through every link, and what the guest writes goes into it. A pipe in
+    /// its place would hold up that one program, and with it every guest of the computer. So the log is where root alone decides what
+    /// is there.
+    pub fn console_log_fits(&self, m: &Manifest) -> Result<(), EngineErr> {
+        if m.console_log.is_empty() {
+            return Ok(());
+        }
+        if let Some(folder) = way_to(&self.uefi.root, "console_log", &m.console_log)?.0.open {
+            let why = format!("engine: root writes console_log {}, and others than root can change {folder}", m.console_log);
+            return Err(machine::Misfit::manifest(why, machine::A_PLACE, &m.name).into());
+        }
+        Ok(())
+    }
+
     fn exchange_safe(&self, m: &Manifest) -> Result<(), String> {
         if m.exchange_dir.is_empty() || !m.exchange_writable {
             return Ok(());
@@ -873,15 +1200,25 @@ impl Engine {
         self.runner
             .run(ctx, &rules, "nft", &s(&["-f", "-"]))
             .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: restricting {}: {}", m.name, e.text), ..e }))?;
-        log_err.map_err(io_other)
+        log_err.map_err(|e| no_event(&format!("the firewall of {} is closed", m.name), &e))
     }
 
+    /// Closes the firewall around the guest and takes its network down: the one is done although the other, or its event, failed.
     pub fn isolate(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
-        self.restrict(ctx, m)?;
-        let log_err = self.events.emit(events::LINK_DOWN, &m.name, detail([("interface", &virt::tap_name(m))]));
-        self.virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "down"])
-            .map_err(|e| EngineErr::Other(format!("engine: taking link down for {}: {e}", m.name)))?;
-        log_err.map_err(io_other)
+        let closed = self.restrict(ctx, m);
+        let logged = self.events.emit(events::LINK_DOWN, &m.name, detail([("interface", &virt::tap_name(m))]));
+        let down = self
+            .virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "down"])
+            .map_err(|e| EngineErr::Other(format!("engine: taking link down for {}: {e}", m.name)));
+        let mut errs: Vec<EngineErr> =
+            [closed, down, logged.map_err(|e| no_event(&format!("the network link of {} was told to go down", m.name), &e))]
+                .into_iter()
+                .filter_map(Result::err)
+                .collect();
+        match errs.len() {
+            0 | 1 => errs.pop().map_or(Ok(()), Err),
+            _ => Err(other(errs.iter().map(EngineErr::to_string).collect::<Vec<_>>().join("; "))),
+        }
     }
 
     pub fn hold(&self, ctx: &Ctx, m: &Manifest, level: &str) -> Result<(), EngineErr> {
@@ -942,9 +1279,9 @@ impl Engine {
         Ok(Some(sys::join(&[&dir, &format!("{}.overlay.qcow2", rec.id)])))
     }
 
-    /// The guest exists in libvirt.
+    /// The guest exists in libvirt, or libvirt does not say: a hold is applied to it then, and nothing of it is closed or deleted.
     pub fn defined(&self, ctx: &Ctx, m: &Manifest) -> bool {
-        self.virsh(ctx, &["dominfo", &virt::domain_name(m)]).is_ok()
+        self.virsh(ctx, &["dominfo", &virt::domain_name(m)]).map_or_else(|e| unanswered(&e), |()| true)
     }
 
     /// Removes a torn-down guest's definitions and manifest copy, unless it is held.
@@ -964,6 +1301,13 @@ impl Engine {
     pub fn stopped_domains(&self, ctx: &Ctx) -> Result<std::collections::HashSet<String>, CmdErr> {
         let out = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "list", "--name", "--inactive", "--without-managed-save"]))?;
         Ok(out.split('\n').map(gotext::trim_space).filter(|n| !n.is_empty()).map(String::from).collect())
+    }
+
+    /// Libvirt saved the guest with its memory, to go on later.
+    pub fn saved(&self, ctx: &Ctx, m: &Manifest) -> Result<bool, EngineErr> {
+        let how = s(&["-c", CONNECT, "list", "--name", "--inactive", "--with-managed-save"]);
+        let out = self.runner.output(ctx, "virsh", &how).map_err(EngineErr::Cmd)?;
+        Ok(out.lines().any(|l| l.trim() == virt::domain_name(m)))
     }
 
     /// Held by a start until it is over, its clean-up included: the lock file shared, for the proof below, and in it the guest's
@@ -1007,6 +1351,12 @@ impl Engine {
         Ok(self.running_domains(ctx).map_err(EngineErr::Cmd)?.contains(&virt::domain_name(m)))
     }
 
+    /// The networks that libvirt has, active or not.
+    fn networks(&self, ctx: &Ctx) -> Result<std::collections::HashSet<String>, EngineErr> {
+        let out = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "net-list", "--all", "--name"])).map_err(EngineErr::Cmd)?;
+        Ok(out.lines().map(|l| l.trim().to_string()).collect())
+    }
+
     /// The libvirt domains that run now, in one virsh call. A paused one is among them: it is there as much, with all that is in its
     /// memory. (QEMU itself pauses a guest whose disk finds no room.)
     pub fn running_domains(&self, ctx: &Ctx) -> Result<std::collections::HashSet<String>, CmdErr> {
@@ -1025,27 +1375,34 @@ fn place(guest: &str) -> u32 {
     guest.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) & !1
 }
 
-/// A persistent guest's kept overlay must be based on the manifest's image.
+/// A persistent guest's kept overlay must be based on the manifest's image, and hold its content itself. QEMU's account writes the
+/// overlay, its header included, and root's qemu-img opens the files which that names.
 pub(crate) fn kept_overlay_on(overlay: &str, base: &str) -> Result<(), String> {
-    let mut b = disk::backing_file(overlay).map_err(|e| format!("engine: reading the guest's own disk {overlay}: {e}"))?;
+    let failed = |e: String| format!("engine: reading the guest's own disk {overlay}: {e}");
+    if disk::data_elsewhere(overlay).map_err(failed)? {
+        return Err(format!(
+            "engine: the guest's own disk {overlay} says that its content is in another file, which Limbo's disks never do, and that file is not opened"
+        ));
+    }
+    let b = disk::backing_file(overlay).map_err(failed)?;
     if b == base {
         return Ok(());
     }
-    if !b.is_empty() && !b.starts_with('/') {
-        b = sys::join(&[&sys::dir(overlay), &b]);
-    }
-    if !b.is_empty() {
-        if let (Ok(fb), Ok(fm)) = (std::fs::metadata(&b), std::fs::metadata(base)) {
-            use std::os::unix::fs::MetadataExt;
-            if fb.dev() == fm.dev() && fb.ino() == fm.ino() {
-                return Ok(());
-            }
-        }
+    // (Limbo writes whole paths. Anything else can be a server for QEMU, or lead elsewhere than it looks by a link on its way.)
+    if b.starts_with('/') && same_file("/proc/1/root", &b, base) {
+        return Ok(());
     }
     Err(format!(
         "engine: the guest's own disk {overlay} is based on {}, but its manifest names {base}; put that image back in the manifest, or free the guest's space (its own disk) to start again from the manifest's image",
         gotext::quote(&b)
     ))
+}
+
+/// Two names of one file, as this process sees them or else as the computer does from its `root` on: `limbo serve` sees no /home.
+fn same_file(root: &str, a: &str, b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let at = |p: &str| std::fs::metadata(p).or_else(|_| std::fs::metadata(format!("{root}{p}")));
+    matches!((at(a), at(b)), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 /// A runner that records each command and answers from a script (tests and the Go fixtures).
@@ -1065,7 +1422,7 @@ impl Runner for FakeRunner {
         if let Some(stderr) =
             self.fail.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| line.starts_with(k.as_str())).map(|x| x.1.clone())
         {
-            return Err(CmdErr { text: cmd_err(name, args, "exit status 1", stderr.as_bytes()), not_found: false });
+            return Err(CmdErr::new(cmd_err(name, args, "exit status 1", stderr.as_bytes())));
         }
         Ok(())
     }
@@ -1079,6 +1436,48 @@ impl Runner for FakeRunner {
 mod tests {
     use super::*;
 
+    /// The name of the image below is one by its whole path: another one is found from the folder that QEMU stands in, not from Limbo's.
+    #[test]
+    fn a_disk_on_an_image_without_a_whole_path_is_not_taken() {
+        let d = std::env::temp_dir().join(format!("limbo-below-{}-{}", std::process::id(), sys::rand_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        let d = d.canonicalize().unwrap().to_string_lossy().into_owned();
+        let (base, link, disk) = (format!("{d}/base.qcow2"), format!("{d}/link.qcow2"), format!("{d}/own.qcow2"));
+        std::fs::write(&base, "an image").unwrap();
+        std::os::unix::fs::symlink("base.qcow2", &link).unwrap();
+        // (the same file, from where this test runs)
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+        let near = format!("{up}{}", &base[1..]);
+        assert!(std::fs::metadata(&near).is_ok());
+        let own = |below: &str| {
+            let mut f = vec![0u8; 0x200];
+            f[..4].copy_from_slice(b"QFI\xfb");
+            f[4..8].copy_from_slice(&3u32.to_be_bytes());
+            f[8..16].copy_from_slice(&0x200u64.to_be_bytes());
+            f[16..20].copy_from_slice(&(below.len() as u32).to_be_bytes());
+            f.extend(below.as_bytes());
+            std::fs::write(&disk, f).unwrap();
+            disk.clone()
+        };
+        for (below, fits) in [(&base, true), (&link, true), (&near, false)] {
+            assert_eq!(kept_overlay_on(&own(below), &base).is_ok(), fits, "{below}");
+        }
+        // (a file is one by its number and by the file system that has given it: these two have the same number)
+        let number = |p: &str| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+        assert_eq!(number("/proc"), number("/sys"));
+        assert!(kept_overlay_on(&own("/proc"), "/proc").is_ok() && kept_overlay_on(&own("/proc"), "/sys").is_err());
+
+        // LIM-61: an image in somebody's home folder, which only the computer sees and not this process, by a link there and by its own name
+        let there = |p: &str| format!("{d}/computer/{p}");
+        std::fs::create_dir_all(there("home/ann/isos")).unwrap();
+        std::fs::write(there("home/ann/isos/win.qcow2"), "an image").unwrap();
+        std::fs::write(there("home/ann/isos/other.qcow2"), "an image").unwrap();
+        std::os::unix::fs::symlink("isos", there("home/ann/VMs")).unwrap();
+        let same = |b: &str| same_file(&there(""), "home/ann/VMs/win.qcow2", b);
+        assert!(same("home/ann/isos/win.qcow2") && !same("home/ann/isos/other.qcow2") && !same("home/ann/isos/none"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// LIM-62: a libvirt that takes the question and never answers it holds up nobody for longer than that. A start that was stopped
     /// meanwhile is told so in the words it had before.
     #[test]
@@ -1091,7 +1490,7 @@ mod tests {
             fn output(&self, ctx: &Ctx, _: &str, _: &[String]) -> Result<String, CmdErr> {
                 for _ in 0..1000 {
                     if ctx.done() {
-                        return Err(CmdErr { text: "ended".into(), not_found: false });
+                        return Err(CmdErr::new("ended".into()));
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -1106,13 +1505,55 @@ mod tests {
         assert_eq!(eng.running_domains(&ctx).unwrap_err().text, "ended");
     }
 
+    /// LIM-61: `virsh` waits for libvirt, which waits for QEMU, which waits for a pipe: it is ended, and the words say so. What does its
+    /// work and ends is not.
+    #[test]
+    fn a_command_that_waits_for_ever_is_ended() {
+        let args = |v: &[&str]| s(v);
+        let virsh = |v: &[&str]| limit("virsh", &[&args(&["-c", CONNECT])[..], &args(v)[..]].concat());
+        assert_eq!(virsh(&["start", "limbo-lab"]), Some(FILES_OPEN));
+        assert_eq!(virsh(&["dom-fd-associate limbo-lab --name seed --pass-fds 7; start limbo-lab"]), Some(FILES_OPEN));
+        for other in [&["list", "--name"][..], &["destroy", "limbo-lab"], &["dominfo", "limbo-start"], &["send-key", "3", "KEY_ENTER"]] {
+            assert_eq!(virsh(other), Some(LIBVIRT_ANSWERS), "{other:?}");
+        }
+        assert_eq!(limit("qemu-img", &args(&["create", "-f", "qcow2"])), Some(FILES_OPEN));
+        assert_eq!(limit("qemu-img", &args(&["resize", "-f", "qcow2"])), Some(FILES_OPEN));
+        // (cut short, these leave a disk half changed)
+        for whole in [&["snapshot", "-a", "x"][..], &["convert", "-O", "qcow2"]] {
+            assert_eq!(limit("qemu-img", &args(whole)), None);
+        }
+        assert_eq!((limit("nft", &args(&["-f", "-"])), limit("xorriso", &[])), (None, None));
+
+        let t = Instant::now();
+        let ended = |ctx: &Ctx, limit: Option<Duration>, sh: &str| {
+            wait_limited(ctx, limit, &mut std::process::Command::new("sh").args(["-c", sh]).spawn().unwrap()).unwrap()
+        };
+        let (none, soon) = (Ctx::background(), Some(Duration::from_millis(1100)));
+        assert_eq!(ended(&none, soon, "exec sleep 30"), Err(("no answer within 1 s".into(), true)));
+        // the caller's own end is told as before
+        assert_eq!(ended(&none.with_timeout(Duration::from_millis(50)), soon, "exec sleep 30"), Err(("signal: killed".into(), true)));
+        assert!(t.elapsed() < Duration::from_secs(15));
+        assert_eq!((ended(&none, soon, "exit 0"), ended(&none, soon, "exit 3")), (Ok(()), Err(("exit status 3".into(), false))));
+        assert_eq!(ended(&none, None, "sleep 0.1; kill -9 $$"), Err(("signal: killed".into(), false)));
+        // and the runner says so of a command, however its time ended
+        let short = none.with_timeout(Duration::from_millis(50));
+        let unknown = |ctx: &Ctx, a: &[&str]| {
+            let (r, o) = (Exec.run(ctx, "", "sh", &args(a)).unwrap_err(), Exec.output(ctx, "sh", &args(a)).unwrap_err());
+            (r.no_answer, o.no_answer)
+        };
+        assert_eq!((unknown(&short, &["-c", "exec sleep 30"]), unknown(&short, &["-c", "exit 0"])), ((true, true), (true, true)));
+        assert_eq!(unknown(&none, &["-c", "exit 1"]), (false, false));
+        // in the words that this program knows, whatever the computer's language
+        assert_eq!(Exec.output(&none, "sh", &args(&["-c", "echo $LC_ALL"])).unwrap(), "C\n");
+    }
+
     /// LIM-36: only libvirt's own answer for an inactive domain, as virsh's last line, counts as "already stopped".
     #[test]
     fn destroy_of_a_domain_that_is_not_running_is_told_apart() {
         let cmd = |stderr: &str, not_found: bool| {
             EngineErr::Cmd(CmdErr {
-                text: cmd_err("virsh", &s(&["-c", CONNECT, "destroy", "limbo-lab"]), "exit status 1", stderr.as_bytes()),
                 not_found,
+                ..CmdErr::new(cmd_err("virsh", &s(&["-c", CONNECT, "destroy", "limbo-lab"]), "exit status 1", stderr.as_bytes()))
             })
         };
         let virsh = format!("error: Failed to destroy domain 'limbo-lab'\n{DESTROY_NOT_RUNNING}\n");
@@ -1137,10 +1578,12 @@ mod tests {
     fn a_network_and_a_table_that_are_gone_are_told_apart() {
         let net = |stderr: &str| {
             network_not_active(
-                &EngineErr::Cmd(CmdErr {
-                    text: cmd_err("virsh", &s(&["-c", CONNECT, "net-destroy", "limbo-lab"]), "exit status 1", stderr.as_bytes()),
-                    not_found: false,
-                }),
+                &EngineErr::Cmd(CmdErr::new(cmd_err(
+                    "virsh",
+                    &s(&["-c", CONNECT, "net-destroy", "limbo-lab"]),
+                    "exit status 1",
+                    stderr.as_bytes(),
+                ))),
                 "limbo-lab",
             )
         };
@@ -1155,10 +1598,7 @@ mod tests {
             assert!(!net(other), "{other}");
         }
         let table = |stderr: &str| {
-            no_such_table(&CmdErr {
-                text: cmd_err("nft", &s(&["delete", "table", "inet", "limbo_lab"]), "exit status 1", stderr.as_bytes()),
-                not_found: false,
-            })
+            no_such_table(&CmdErr::new(cmd_err("nft", &s(&["delete", "table", "inet", "limbo_lab"]), "exit status 1", stderr.as_bytes())))
         };
         let at = "\ndelete table inet limbo_lab\n                  ^^^^^^^^^\n";
         assert!(table(&format!("Error: Could not process rule: No such file or directory{at}")));

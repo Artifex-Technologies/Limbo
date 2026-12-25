@@ -17,6 +17,7 @@ use crate::quarantine::{self, QErr, Store};
 use crate::{detail, go_struct, gotext, sys, Detail, Refusal};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Limbo's version: the VERSION file at the top of the repository, read when this is built (Labyrinth_OS's
 /// docs/VERSIONING.md), as the Go limbo embeds it. Reported by GET /v1/status and printed by `limbo version` and `limbo rs-version`.
@@ -234,6 +235,7 @@ pub trait Actions: Send + Sync {
     fn guest_to_hold(&self, name: &str) -> Result<Manifest, String> {
         self.guest(name)
     }
+    /// Whether libvirt has the guest, true also when it does not say.
     fn defined(&self, m: &Manifest) -> bool;
     /// Whether the guest of this name runs, or why that is not known (LIM-62).
     fn runs(&self, _name: &str) -> Result<bool, String> {
@@ -279,7 +281,9 @@ impl Actions for EngineActions {
         }
     }
     fn defined(&self, m: &Manifest) -> bool {
-        self.0.defined(&crate::engine::Ctx::background(), m)
+        // Heimdall waits 10 s for a hold, whose firewall table needs no libvirt: it is not kept waiting for one that hangs
+        const ASKS: Duration = Duration::from_secs(3);
+        self.0.defined(&crate::engine::Ctx::background().with_timeout(ASKS), m)
     }
     fn runs(&self, name: &str) -> Result<bool, String> {
         let running = self.0.running_domains(&crate::engine::Ctx::background()).map_err(|e| e.text)?;
@@ -855,6 +859,25 @@ impl Server {
         }
     }
 
+    /// A hold whose record could not be written, for want of room on the disk, which a guest can fill: it is applied all the same, and
+    /// the answer is an error that says so. This process knows of it; another one would not.
+    fn not_recorded(&self, e: quarantine::Error, rec: Option<quarantine::Record>) -> Fail {
+        let (quarantine::Error::Io(io), Some(rec)) = (&e, rec) else { return state_err(e) };
+        self.store.write_later();
+        let held = match self.actions.guest_to_hold(&rec.guest) {
+            Ok(m) if self.actions.defined(&m) => self.actions.hold(&m, &rec.level),
+            Ok(_) => Err("it is not currently running, and is not started while Limbo runs".into()),
+            Err(e) => Err(e),
+        };
+        let applied = held
+            .map_or_else(|e| format!("guest {} is not wholly held now: {e}", rec.guest), |()| format!("guest {} is held now", rec.guest));
+        let e = sys::go_err(io);
+        plain(
+            500,
+            format!("the hold could not be recorded ({e}), so it ends when Limbo is started again, unless there is room for it before: make room; {applied}"),
+        )
+    }
+
     fn open(&self, cx: &Ctx) -> Out {
         let mut r = decode(cx.req, OpenReq::default(), "api.openReq")?;
         if r.level.is_empty() {
@@ -866,7 +889,10 @@ impl Server {
         if r.source.is_empty() {
             r.source = cx.p.as_str().into();
         }
-        let (rec, created) = self.store.quarantine(&r.guest, &r.reason, &r.source, &r.level, r.evidence.as_ref()).map_err(state_err)?;
+        let (rec, created) = self
+            .store
+            .quarantine(&r.guest, &r.reason, &r.source, &r.level, r.evidence.as_ref())
+            .map_err(|e| self.not_recorded(e, self.store.holding(&r.guest)))?;
         let kind = if created { events::QUARANTINE_OPEN } else { events::QUARANTINE_RAISE };
         let _ = self.audit(
             cx,
@@ -879,7 +905,8 @@ impl Server {
 
     fn raise(&self, cx: &Ctx) -> Out {
         let r = decode(cx.req, LevelReq::default(), "struct { Level quarantine.Level \"json:\\\"level\\\"\" }")?;
-        let rec = self.store.raise(&cx.val("id"), &r.level).map_err(state_err)?;
+        let id = cx.val("id");
+        let rec = self.store.raise(&id, &r.level).map_err(|e| self.not_recorded(e, self.store.get(&id).ok()))?;
         let _ = self.audit(cx, events::QUARANTINE_RAISE, &rec.guest, detail([("id", &rec.id), ("level", &rec.level)]));
         match self.actions.guest_to_hold(&rec.guest) {
             Err(e) => Ok((200, result_json(&rec, false, false, &e))),
@@ -1354,6 +1381,13 @@ impl Server {
             Ok(r) => r,
             Err(f) => return err(f),
         };
+        let turn = match cx.p {
+            Principal::Admin => None,
+            _ => match self.exch().turn(cx.peer.uid) {
+                Ok(turn) => Some(turn),
+                Err(r) => return err(fail_with(r)),
+            },
+        };
         let d = detail([("principal", cx.p.as_str()), ("peer", &cx.peer.text())]);
         match self.exch().take(&guest, &r.path, d) {
             Err(r) => err(fail_with(r)),
@@ -1371,7 +1405,7 @@ impl Server {
                         ("X-Limbo-Sha256".into(), t.sha256.clone()),
                         ("X-Limbo-Scan".into(), crate::exchange::CLEAN.into()),
                     ],
-                    body: Body::File(file, len),
+                    body: Body::File(file, len, Box::new(turn)),
                 };
                 // the private copy's name goes once the stream is open (the open file keeps the bytes)
                 drop(t);

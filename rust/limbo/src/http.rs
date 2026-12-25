@@ -3,11 +3,69 @@
 //! "404 page not found" otherwise, a path that is not clean redirected). Requests are small JSON documents; anything
 //! larger than the header limit or slower than the header timeout is refused, as Go's server does.
 
+use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::time::Duration;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 pub const MAX_HEADER_BYTES: usize = 1 << 20;
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the body of a request may take to come, and the answer to be taken; a file has the time of a slow disk besides.
+pub const BODY_TIMEOUT: Duration = Duration::from_secs(60);
+const SLOWEST: u64 = 256 << 10;
+
+/// The two of them.
+#[derive(Clone, Copy)]
+pub struct Times {
+    pub head: Duration,
+    pub body: Duration,
+}
+
+impl Times {
+    pub const USUAL: Times = Times { head: HEADER_TIMEOUT, body: BODY_TIMEOUT };
+}
+
+/// A connection that ends at a time, however slowly the other side goes on: a byte now and then does not keep it (LIM-61).
+pub struct Until<'a> {
+    s: &'a UnixStream,
+    by: Cell<Instant>,
+}
+
+impl<'a> Until<'a> {
+    pub fn new(s: &'a UnixStream, within: Duration) -> Until<'a> {
+        Until { s, by: Cell::new(Instant::now() + within) }
+    }
+    /// The next part has this long from now on.
+    pub fn next(&self, within: Duration) {
+        self.by.set(Instant::now() + within);
+    }
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.by.get().saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(Some(left))
+        }
+    }
+}
+
+impl Read for &Until<'_> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.s.set_read_timeout(self.left()?)?;
+        (&*self.s).read(b)
+    }
+}
+
+impl Write for &Until<'_> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        // (in pieces: the kernel counts the time anew for each buffer that one write fills)
+        self.s.set_write_timeout(self.left()?)?;
+        (&*self.s).write(&b[..b.len().min(8 << 10)])
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.s).flush()
+    }
+}
 /// The cap on a request body the handlers read (Go: http.MaxBytesReader(64 KiB) in wrap); one byte more is kept to see
 /// that it was larger.
 pub const MAX_BODY: usize = 64 << 10;
@@ -33,10 +91,20 @@ pub struct Response {
     pub body: Body,
 }
 
+impl Response {
+    /// How long whoever asked may take to read it, when a short one has the time `short`.
+    pub fn time(&self, short: Duration) -> Duration {
+        match self.body {
+            Body::Bytes(_) => short,
+            Body::File(_, n, _) => short + Duration::from_secs(n / SLOWEST),
+        }
+    }
+}
+
 pub enum Body {
     Bytes(Vec<u8>),
-    /// a file streamed after the headers (exchange take), with its length
-    File(std::fs::File, u64),
+    /// a file streamed after the headers (exchange take), with its length and what is let go of once it is sent
+    File(std::fs::File, u64, Box<dyn std::any::Any + Send>),
 }
 
 impl Response {
@@ -208,7 +276,7 @@ pub fn write_response<W: Write>(mut w: W, req_method: &str, resp: Response) -> i
     }
     let len = match &resp.body {
         Body::Bytes(b) => b.len() as u64,
-        Body::File(_, n) => *n,
+        Body::File(_, n, _) => *n,
     };
     if resp.header("Content-Length").is_none() {
         head.push_str(&format!("Content-Length: {len}\r\n"));
@@ -220,7 +288,7 @@ pub fn write_response<W: Write>(mut w: W, req_method: &str, resp: Response) -> i
     }
     match resp.body {
         Body::Bytes(b) => w.write_all(&b)?,
-        Body::File(mut f, n) => {
+        Body::File(mut f, n, _until_sent) => {
             io::copy(&mut (&mut f).take(n), &mut w)?;
         }
     }
@@ -357,6 +425,79 @@ fn html_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_has_the_time_of_a_slow_disk() {
+        let short = Duration::from_secs(60);
+        let of = |n: u64| {
+            Response { status: 200, headers: vec![], body: Body::File(std::fs::File::open("/dev/null").unwrap(), n, Box::new(())) }
+                .time(short)
+        };
+        assert_eq!([of(0), of(SLOWEST - 1), of(100 * SLOWEST)].map(|d| d.as_secs()), [60, 60, 160]);
+        assert_eq!(Response::json(200, String::new()).time(short), short);
+        // a time that is over is told as one
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert_eq!((&mut &Until::new(&a, Duration::ZERO)).read(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// LIM-61: a time for the whole of it: whoever sends a byte now and then, or takes the answer so, does not keep the connection.
+    #[test]
+    fn a_connection_ends_at_its_time_however_slowly_it_goes_on() {
+        let took = |t: Instant| assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let (a, b) = UnixStream::pair().unwrap();
+        // (a byte each 20 ms until nobody takes it any more)
+        let slow = std::thread::spawn(move || {
+            let mut b = &b;
+            b.write_all(b"GET / HTTP/1.1\r\nX: ").unwrap();
+            while b.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let t = Instant::now();
+        assert!(read_request(&Until::new(&a, Duration::from_millis(400))).is_err());
+        assert!(t.elapsed() >= Duration::from_millis(400));
+        took(t);
+        drop(a);
+        slow.join().unwrap();
+
+        // the body has a time of its own, which begins when the head is read
+        let (a, b) = UnixStream::pair().unwrap();
+        (&b).write_all(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab").unwrap();
+        let until = Until::new(&a, Duration::from_secs(2));
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            (&b).write_all(b"cd").unwrap();
+            b
+        });
+        let cap = |_: &str, _: &str| {
+            until.next(Duration::from_secs(20));
+            MAX_BODY
+        };
+        assert_eq!(read_request_capped(&until, &cap).ok().unwrap().body, b"abcd");
+        let _b = later.join().unwrap();
+
+        // and so does the answer, which nobody reads here
+        until.next(Duration::from_millis(300));
+        let t = Instant::now();
+        let much = Response::text(200, &"x".repeat(8 << 20));
+        assert!(write_response(&until, "GET", much).is_err());
+        took(t);
+
+        // nor does one who takes a little of it now and then
+        let (a, b) = UnixStream::pair().unwrap();
+        let slow = std::thread::spawn(move || {
+            let mut some = vec![0; 60 << 10];
+            while (&b).read(&mut some).is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let until = Until::new(&a, Duration::from_millis(500));
+        let t = Instant::now();
+        assert!(write_response(&until, "GET", Response::text(200, &"x".repeat(8 << 20))).is_err());
+        took(t);
+        drop(a);
+        slow.join().unwrap();
+    }
 
     fn post(path: &str, body: &[u8], chunked: bool) -> Vec<u8> {
         let mut r = if chunked {

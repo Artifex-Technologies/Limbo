@@ -46,8 +46,9 @@ impl Error {
     }
 }
 
-/// Go's nesting limit (encoding/json's scanner refuses deeper documents).
-const MAX_DEPTH: usize = 10_000;
+/// How deep a document may go. Go's scanner allows 10,000, on a stack that grows; a connection's thread has 256 KiB, and a request of
+/// 1,000 brackets ended the daemon there (LIM-61). What Limbo itself writes and reads stays below 10.
+pub const MAX_DEPTH: usize = 64;
 
 /// Go 1.27's quoteChar for the input at a byte: the whole character when the bytes there are UTF-8 ('é', '\ufeff'),
 /// else the one byte ('\xef').
@@ -1005,6 +1006,48 @@ mod tests {
         let mut s = String::new();
         write_str(&mut s, &gotext::lossy(b"\x08\x0c\n\r\t\x01<>&\xe2\x80\xa8\x7f\xff \xc3\xa9"));
         assert_eq!(s, "\"\\b\\f\\n\\r\\t\\u0001\\u003c\\u003e\\u0026\\u2028\x7f\u{FFFD} é\"");
+    }
+
+    /// LIM-61: no document that Limbo has read or written so far comes near the limit: those of the examples, and all that the fixtures
+    /// hold (manifests, requests and answers, records, the state's files, events).
+    #[test]
+    fn what_limbo_reads_is_far_from_the_deepest() {
+        fn depth(v: &Value) -> usize {
+            match v {
+                Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+                Value::Object(o) => 1 + o.iter().map(|(_, v)| depth(v)).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        fn texts(v: &Value, all: &mut Vec<String>) {
+            match v {
+                Value::Array(a) => a.iter().for_each(|v| texts(v, all)),
+                Value::Object(o) => o.iter().for_each(|(_, v)| texts(v, all)),
+                Value::String(s) if s.contains(['{', '[']) => all.push(s.clone()),
+                _ => {}
+            }
+        }
+        let (mut n, mut most) = (0, 0);
+        let top = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        for f in ["examples", "testdata/parity"].iter().flat_map(|d| std::fs::read_dir(format!("{top}/{d}")).unwrap()) {
+            let doc = parse(&std::fs::read(f.unwrap().path()).unwrap()).unwrap();
+            let mut all = vec![];
+            texts(&doc, &mut all);
+            for part in all.iter().flat_map(|t| [t.as_str()].into_iter().chain(t.split_inclusive('\n'))) {
+                // (from its first bracket on: some of these texts begin with a file's name)
+                let at = part.find(['{', '[']).unwrap_or(0);
+                if let Ok(v) = parse_first(&part.as_bytes()[at..]) {
+                    (n, most) = (n + 1, most.max(depth(&v)));
+                }
+            }
+        }
+        assert!(n > 1000 && (3..=MAX_DEPTH / 4).contains(&most), "{n} documents, {most} deep");
+        // the deepest that is taken is written again and dropped on the smallest stack that reads any
+        let deepest = "[".repeat(MAX_DEPTH) + &"]".repeat(MAX_DEPTH);
+        assert!(parse(format!("[{deepest}]").as_bytes()).is_err());
+        let small = std::thread::Builder::new().stack_size(128 << 10);
+        let same = small.spawn(move || parse(indent(&deepest, " ").as_bytes()).is_ok()).unwrap();
+        assert!(same.join().unwrap());
     }
 
     #[test]

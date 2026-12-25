@@ -3,9 +3,11 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+
+use rustix::fs::{FileType, Mode, OFlags};
 
 /// os.MkdirAll(path, perm): every missing folder made with `perm` (less the umask); an existing one is left as it is.
 pub fn mkdir_all(path: impl AsRef<Path>, perm: u32) -> io::Result<()> {
@@ -30,11 +32,148 @@ pub fn write_file(path: impl AsRef<Path>, data: &[u8], perm: u32) -> io::Result<
 /// Opens a plain file to read and nothing else: what is there is looked at before it is opened, so a pipe cannot hold this up
 /// and a device is not touched. A link is followed only with `links`.
 pub fn open_plain(path: &str, links: bool) -> io::Result<File> {
-    let at = OpenOptions::new().read(true).custom_flags(libc::O_PATH | if links { 0 } else { libc::O_NOFOLLOW }).open(path)?;
-    if !at.metadata()?.is_file() {
+    open_found(&OpenOptions::new().read(true).custom_flags(libc::O_PATH | if links { 0 } else { libc::O_NOFOLLOW }).open(path)?.into())
+}
+
+/// As [`open_plain`], for what is there already found (an O_PATH descriptor): no name is looked up again.
+pub fn open_found(at: &OwnedFd) -> io::Result<File> {
+    let at = File::from(at.try_clone()?);
+    let kind = at.metadata()?.file_type();
+    if kind.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !kind.is_file() {
         return Err(io::Error::other("not a plain file"));
     }
-    File::open(format!("/proc/self/fd/{}", at.as_raw_fd()))
+    // (its owner can hold a lease on it, for which an open that waits would wait 45 seconds: fcntl(2))
+    OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/proc/self/fd/{}", at.as_raw_fd()))
+}
+
+/// What a path leads to, and who else than root has a say in that (LIM-61).
+#[derive(Debug, Default, PartialEq)]
+pub struct Way {
+    /// what is there, links followed; None: nothing
+    pub end: Option<FileType>,
+    /// the first folder on the way in which others than root can put something else in the place of what comes next
+    pub open: Option<String>,
+    /// a link in such a folder, where the way ends: what it leads to is not looked at
+    pub link: Option<String>,
+}
+
+/// Whether others than root can put something else in a folder in the place of what is there now, which belongs to `there` (None:
+/// there is nothing yet). In a folder like /tmp nobody else can take away what is root's.
+fn others_choose(folder: &rustix::fs::Stat, there: Option<u32>, roots: impl Fn(u32) -> bool) -> bool {
+    let stays = folder.st_mode & 0o1000 != 0 && there.is_some_and(&roots);
+    !roots(folder.st_uid) || folder.st_mode & 0o022 != 0 && !stays
+}
+
+/// The way to an absolute path as the computer sees it, from its `root` on ("" for `/`): a service that does not see all of the
+/// computer looks through [`crate::machine::Host::root`]. Nothing on the way is opened. Whoever is not root counts as root here, for
+/// their own files, and looks from `/` where the computer's root is not for them. The way ends at a link that others than root can
+/// change: root would walk where they want, through as many folders as they like, and tell them what is there.
+pub fn way(root: &str, path: &str) -> io::Result<Way> {
+    Ok(find(root, path)?.0)
+}
+
+/// [`way`], with what is at its end (an O_PATH descriptor), whatever is put in its place from now on.
+pub fn find(root: &str, path: &str) -> io::Result<(Way, Option<OwnedFd>)> {
+    let me = rustix::process::geteuid().as_raw();
+    let roots = |uid: u32| uid == 0 || uid == me;
+    let from = |r: &str| rustix::fs::open(r, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty());
+    let top = match from(if root.is_empty() { "/" } else { root }) {
+        Err(_) if me != 0 => from("/")?,
+        top => top?,
+    };
+    let (mut way, mut links) = (Way::default(), 0);
+    let mut at: Vec<(String, OwnedFd)> = vec![];
+    let mut todo: Vec<String> = path.split('/').rev().map(String::from).collect();
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            at.pop();
+        }
+        if ["", ".", ".."].contains(&part.as_str()) {
+            continue;
+        }
+        let here = at.iter().fold(String::new(), |p, (name, _)| p + "/" + name);
+        let dir = at.last().map_or(&top, |(_, fd)| fd);
+        let folder = rustix::fs::fstat(dir)?;
+        // (first as a folder: only then does the kernel mount a drive that is mounted when somebody goes there, open(2) and autofs(5))
+        let as_a = |kind| rustix::fs::openat(dir, part.as_str(), kind | OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty());
+        let next = match as_a(OFlags::DIRECTORY).or_else(|e| if e == rustix::io::Errno::NOTDIR { as_a(OFlags::empty()) } else { Err(e) }) {
+            Ok(fd) => Some((rustix::fs::fstat(&fd)?, fd)),
+            Err(rustix::io::Errno::NOENT) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let open = others_choose(&folder, next.as_ref().map(|(st, _)| st.st_uid), roots);
+        if open && way.open.is_none() {
+            way.open = Some(if here.is_empty() { "/".into() } else { here.clone() });
+        }
+        let Some((st, fd)) = next else { return Ok((way, None)) };
+        let kind = FileType::from_raw_mode(st.st_mode);
+        if kind == FileType::Symlink {
+            links += 1;
+            if links > 40 {
+                return Err(rustix::io::Errno::LOOP.into());
+            }
+            if open {
+                way.link = Some(format!("{here}/{part}"));
+                return Ok((way, None));
+            }
+            let to = rustix::fs::readlinkat(&fd, "", Vec::new())?;
+            let to = to.to_str().map_err(|_| io::Error::other("a link on the way is no text"))?;
+            if to.starts_with('/') {
+                at.clear();
+            }
+            todo.extend(to.split('/').rev().map(String::from));
+        } else if todo.iter().all(String::is_empty) {
+            way.end = Some(kind);
+            return Ok((way, Some(fd)));
+        } else if kind != FileType::Directory {
+            return Err(rustix::io::Errno::NOTDIR.into());
+        } else {
+            at.push((part, fd));
+        }
+    }
+    way.end = Some(FileType::Directory);
+    Ok((way, Some(at.pop().map_or(top, |(_, fd)| fd))))
+}
+
+/// The most files that may be open here at first: the soft limit that [`many_files`] found, which every program started from here gets back.
+static FEW_FILES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// Lets this process have as many open files as the kernel allows it: a service is given 1,024, which many requests at a time would
+/// use up, and then no hold can run a command (LIM-61). To be called before the first thread is made.
+pub fn many_files() {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let had = getrlimit(Resource::Nofile);
+    if let (Some(few), Ok(())) = (had.current, setrlimit(Resource::Nofile, Rlimit { current: had.maximum, ..had })) {
+        let _ = FEW_FILES.set(few);
+    }
+}
+
+/// A program to be started, with the limit of open files that this process was given: some close every number up to it, one by one.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    use std::os::unix::process::CommandExt;
+    let mut c = std::process::Command::new(program);
+    if let Some(few) = FEW_FILES.get().copied() {
+        // SAFETY: only two system calls are made between fork and exec
+        unsafe {
+            c.pre_exec(move || {
+                setrlimit(Resource::Nofile, Rlimit { current: Some(few), ..getrlimit(Resource::Nofile) }).map_err(Into::into)
+            });
+        }
+    }
+    c
+}
+
+/// A program that is being started has this file too, by the same number. For a child between fork and exec.
+pub fn keep_open(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: a system call that touches no memory
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// chmod.
@@ -376,6 +515,18 @@ mod tests {
             assert!(opened() && !opened(), "{name}");
         }
         assert!(open_plain("/dev/null", true).is_err());
+        // a file whose owner holds a lease on it, and does not let go: said at once, not after 45 seconds
+        let held = OpenOptions::new().read(true).write(true).open(p("plain")).unwrap();
+        // SAFETY: the file is open; its owner is told by a signal that does nothing by itself (F_SETSIG is 10)
+        let lease = |how: libc::c_int| unsafe {
+            libc::fcntl(held.as_raw_fd(), 10, libc::SIGURG) | libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, how)
+        };
+        assert_eq!(lease(libc::F_WRLCK), 0);
+        let t = std::time::Instant::now();
+        assert!(open_plain(&p("plain"), true).is_err());
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+        lease(libc::F_UNLCK);
+        assert!(open_plain(&p("plain"), true).is_ok());
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -414,5 +565,109 @@ mod tests {
             assert!(two.byte(7, true).unwrap() && let_go.load(std::sync::atomic::Ordering::SeqCst));
         });
         fs::remove_file(path).unwrap();
+    }
+
+    /// LIM-61: whose what is there is, where only root could make files of two accounts.
+    #[test]
+    fn only_what_is_roots_stays_in_a_folder_like_tmp() {
+        let mut folder = rustix::fs::stat("/").unwrap();
+        for (uid, mode, there, open) in [
+            (0, 0o755, None, false),
+            (0, 0o755, Some(1000), false),
+            (0, 0o775, Some(0), true),
+            (0, 0o1777, Some(0), false),
+            (0, 0o1777, Some(1000), true),
+            (0, 0o1777, None, true),
+            (1000, 0o755, Some(0), true),
+            (1000, 0o1777, Some(0), true),
+        ] {
+            (folder.st_uid, folder.st_mode) = (uid, libc::S_IFDIR | mode);
+            assert_eq!(others_choose(&folder, there, |uid| uid == 0), open, "{uid} {mode:o} {there:?}");
+        }
+    }
+
+    /// LIM-61: where a path leads is told without opening it, and so is who else has a say in that: whoever may write to a folder on
+    /// the way, unless it is one like /tmp and what comes next is root's (here: ours).
+    #[test]
+    fn the_way_to_a_file_tells_who_can_change_it() {
+        use std::os::unix::fs::symlink;
+        let d = std::env::temp_dir().join(format!("limbo-way-{}-{}", std::process::id(), rand_hex(6))).to_str().unwrap().to_string();
+        for f in ["root/mine", "root/theirs/too", "root/sticky/sub"] {
+            fs::create_dir_all(format!("{d}/{f}")).unwrap();
+        }
+        for f in ["root/mine/file", "root/theirs/file", "root/sticky/file", "outside"] {
+            fs::write(format!("{d}/{f}"), "x").unwrap();
+        }
+        rustix::fs::mknodat(rustix::fs::CWD, format!("{d}/root/mine/pipe"), FileType::Fifo, 0o600.into(), 0).unwrap();
+        for (to, link) in [
+            ("/theirs/file", "mine/abs"),
+            ("../mine/../mine/pipe", "mine/rel"),
+            ("../../../../../outside", "mine/out"),
+            ("nothing", "mine/dangling"),
+            ("round", "mine/round"),
+            ("/mine/file", "theirs/link"),
+            ("/mine/file", "sticky/link"),
+            ("/theirs", "mine/folder"),
+        ] {
+            symlink(to, format!("{d}/root/{link}")).unwrap();
+        }
+        chmod(format!("{d}/root/theirs"), 0o775).unwrap();
+        chmod(format!("{d}/root/theirs/too"), 0o775).unwrap();
+        chmod(format!("{d}/root/sticky"), 0o1777).unwrap();
+        let root = format!("{d}/root");
+        let some = |p: &str| Some(p.to_string());
+        let (file, pipe, folder) = (Some(FileType::RegularFile), Some(FileType::Fifo), Some(FileType::Directory));
+        for (path, end, open, link) in [
+            ("/mine/file", file, None, None),
+            ("/mine/pipe", pipe, None, None),
+            ("/mine", folder, None, None),
+            ("/", folder, None, None),
+            ("/mine/none", None, None, None),
+            ("/none/file", None, None, None),
+            ("/theirs/file", file, some("/theirs"), None),
+            ("/theirs/none", None, some("/theirs"), None),
+            ("/theirs/too/none", None, some("/theirs"), None),
+            // (links begin at the given root and do not leave it; one of root's own is root's word)
+            ("/mine/abs", file, some("/theirs"), None),
+            ("/mine/folder/file", file, some("/theirs"), None),
+            ("/mine/rel", pipe, None, None),
+            ("/mine/out", None, None, None),
+            ("/mine/dangling", None, None, None),
+            ("/theirs/link", None, some("/theirs"), some("/theirs/link")),
+            // what is there in a folder like /tmp stays there, and what is not there can come from anybody
+            ("/sticky/file", file, None, None),
+            ("/sticky/link", file, None, None),
+            ("/sticky/sub/none", None, None, None),
+            ("/sticky/none", None, some("/sticky"), None),
+        ] {
+            assert_eq!(way(&root, path).unwrap(), Way { end, open, link }, "{path}");
+        }
+        // another account's own folder (only root can give one away)
+        if rustix::process::geteuid().is_root() {
+            std::os::unix::fs::chown(format!("{d}/root/mine"), Some(1000), None).unwrap();
+            let theirs = Way { end: file, open: some("/mine"), link: None };
+            assert_eq!(way(&root, "/mine/file").unwrap(), theirs);
+            std::os::unix::fs::chown(format!("{d}/root/mine"), Some(0), None).unwrap();
+        }
+        assert_eq!(way(&root, "/mine/round").unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        // as many links as the kernel follows, and no more
+        for i in 0..41 {
+            symlink(if i == 0 { "file".into() } else { format!("l{i}") }, format!("{root}/mine/l{}", i + 1)).unwrap();
+        }
+        assert_eq!(way(&root, "/mine/l40").unwrap().end, file);
+        assert_eq!(way(&root, "/mine/l41").unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        // a link of theirs through many folders to a file that is there: nobody goes to look
+        let far = "a/".repeat(300);
+        fs::create_dir_all(format!("{root}/theirs/{far}")).unwrap();
+        fs::write(format!("{root}/theirs/{far}file"), "x").unwrap();
+        symlink(far + "file", format!("{root}/theirs/far")).unwrap();
+        assert_eq!(way(&root, "/theirs/far").unwrap(), Way { end: None, open: some("/theirs"), link: some("/theirs/far") });
+        assert_eq!(way(&root, "/mine/file/more").unwrap_err().raw_os_error(), Some(libc::ENOTDIR));
+        // from the computer's own root, and where that is not for us from here
+        assert_eq!(way("", &format!("{d}/outside")).unwrap().end, file);
+        if rustix::process::geteuid().as_raw() != 0 {
+            assert_eq!(way("/proc/1/root", &format!("{d}/outside")).unwrap().end, file);
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 }

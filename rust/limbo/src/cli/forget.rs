@@ -395,7 +395,7 @@ mod tests {
             }
             let mut l = self.libvirt.lock().unwrap();
             let a = if l.len() > 1 { l.remove(0) } else { l[0] };
-            a.map(String::from).ok_or(CmdErr { text: "virsh: failed to connect".into(), not_found: false })
+            a.map(String::from).ok_or(CmdErr::new("virsh: failed to connect".into()))
         }
     }
 

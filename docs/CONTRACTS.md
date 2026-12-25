@@ -21,6 +21,13 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   (`user.sock`, `pkexec limbo` for root routes). Specs: [QUARANTINE.md](QUARANTINE.md), [SETTINGS_PAGE.md](SETTINGS_PAGE.md),
   [INTEGRATION-FAILURES.md](INTEGRATION-FAILURES.md) (Sarina's error codes), [SAMPLES.md](SAMPLES.md).
 - **Where:** `rust/limbo/src/api.rs` (`routes`; tests pin every table), `serve.rs`.
+- **A hold that could not be written down** (`POST /v1/quarantine` and `POST /v1/quarantine/{id}/raise` on `control.sock`
+  and `admin.sock`, since 2026-12-24, LIM-61): the answer is a 500 as before, but the guest is held. Limbo writes the record as soon as
+  there is room, so nobody has to ask again; the message says that the hold ends if Limbo is started again before that
+  ([QUARANTINE.md](QUARANTINE.md)). Before, nothing was held.
+- **`busy`** (503, since 2026-12-24, LIM-61) on `user.sock`: more than 32 requests of one account at once, a second `take`
+  of one guest, or a fifth of one account ([SETTINGS_PAGE.md](SETTINGS_PAGE.md)). JSON deeper than 64 brackets is refused
+  (400) on every socket.
 - **An Instance** (`GET /v1/instances`, `limbo settings show --json`; shape in [SETTINGS_PAGE.md](SETTINGS_PAGE.md)) carries
   `network` and, since 2026-11-25, `allow`: the effective allow list (`[{"addr","port","proto"}]`, the manifest's or root's
   override, never null; empty unless `network` is `allowlist`), so Settings edits the list without losing the manifest's
