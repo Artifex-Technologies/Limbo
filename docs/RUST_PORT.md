@@ -486,6 +486,10 @@ an answer) needs no entry when no fixture or case reaches it.
   - the found checksum of a wrong image is told to root only (`admin.sock`, the command line, the event log);
   - a second `take` of one guest, and a fifth of one account, is told `busy`; Go scanned them all at once;
   - JSON is read 64 brackets deep, in Go 10,000: its words for that ("exceeded max depth") are the same.
+- 2026-12-25, which driver a passed-on device had is written to the state folder (`<guest>.drivers`) and compared once for each
+  guest (LIM-63, docs/ARCHITECTURE.md section 4.1): Go kept it in memory, so a run whose start failed was compared a second time
+  without it, and a card that is kept on `vfio-pci` blocked every later start with a device. The file is gone when the guest is,
+  so the comparisons see none. `tests/passed_on_card.rs` has a stand-in for libvirt that gives a card to a guest and back.
 
 ## The switch: why not a week of shadow mode
 

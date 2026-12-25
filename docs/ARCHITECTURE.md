@@ -158,6 +158,19 @@ real GPU.
   and not `RuntimeDirectoryPreserve=`: docs/RUST_PORT.md "The reboot-needed marker and
   restarts". This only catches a failed rebind; a card that rebinds but is wedged
   internally is not detected.
+- **One comparison for each guest that had the device (LIM-63, 2026-12-25).** The drivers are
+  written down before anything is set up, in `<state>/<guest>.drivers` with the boot they are from,
+  and the clean-up that compares them uses the note up. So the comparison is the same whoever takes
+  the guest down: the start that failed, `limbo down` after a `limbo up`, a daemon that was killed and
+  started again. A guest that is taken down once more, or that never came as far as its device, has no
+  note, and nothing is compared. Until then the note was in the memory of the process that started
+  the guest. A run whose start failed was cleaned up twice, the second time without the note, and a
+  card that is kept on `vfio-pci` for guests counted as one that did not come back. Rules for the rest:
+  a note that cannot be written stops the start; one of an earlier boot is void; when it is damaged, or
+  a guest has none because an older Limbo started it, a device on `vfio-pci` counts as not come back,
+  as before. A start that finds the note of an earlier guest of its name settles that one first, and is
+  refused with `reboot_required` when the device did not come back from it. `limbo forget` refuses a
+  guest whose note is still there.
 - **Audit.** `guest.define` gains `pci`; refusals are `gate.blocked` with the reason;
   new events `passthrough.approve`, `passthrough.revoke`, `hardware.stuck`.
 - **Not done / unverified.** No real device has been passed through, and none of the

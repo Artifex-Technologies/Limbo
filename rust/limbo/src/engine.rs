@@ -54,6 +54,11 @@ fn unanswered(e: &EngineErr) -> bool {
     matches!(e, EngineErr::Cmd(c) if c.no_answer || c.text.contains("error: failed to connect to the hypervisor"))
 }
 
+/// `virsh` found no guest of that name: libvirt was asked, and has none.
+fn no_such_domain(e: &EngineErr) -> bool {
+    matches!(e, EngineErr::Cmd(c) if !c.not_found && c.text.contains("error: failed to get domain"))
+}
+
 /// `virsh net-destroy` failed only because the guest's network was not active, as after a restart of the host (LIM-39):
 /// libvirt's answer as the last line, as above. Any other failure is one.
 fn network_not_active(e: &EngineErr, network: &str) -> bool {
@@ -385,7 +390,6 @@ pub struct Engine {
     pub sinkhole: Option<Arc<sinkhole::Service>>,
     /// What a Windows guest with UEFI and a TPM needs to know of this computer (LIM-54).
     pub uefi: machine::Host,
-    before: Mutex<BTreeMap<String, Option<BTreeMap<String, String>>>>,
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -494,7 +498,6 @@ impl Engine {
             images: None,
             sinkhole: None,
             uefi: machine::Host::default(),
-            before: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -561,8 +564,6 @@ impl Engine {
                 return Err(e);
             }
         }
-        // (a run is taken down after a start that is refused below, too, and its device's driver is compared then)
-        self.note_driver(m, false);
         if let Err(e) = self.sinkhole_ready(m) {
             let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e)]));
             return Err(EngineErr::Other(e));
@@ -641,7 +642,7 @@ impl Engine {
                 )));
             }
         }
-        self.note_driver(m, true);
+        self.note_drivers(m).map_err(blocked)?;
         if let Some(sn) = &self.subnets {
             match sn.allocate(&g) {
                 Ok(x) => m.subnet = x,
@@ -677,6 +678,8 @@ impl Engine {
             return Err(EngineErr::Machine(e));
         }
         let begun = (|| {
+            // (what was written down when it was started still counts, unless the computer was started anew since)
+            self.note_driver(m, false)?;
             match self.virsh(ctx, &["net-start", &virt::network_name(m)]) {
                 Err(EngineErr::Cmd(e)) if e.text.ends_with("error: Requested operation is not valid: network is already active") => {}
                 r => r?,
@@ -961,11 +964,19 @@ impl Engine {
         // record is gone or was changed since: whichever disk it started from, only the throwaway one's folder ever goes.
         let disks = self.disks(&m.name);
         let mut undefine = vec!["undefine", dn.as_str()];
+        // libvirt had the guest, which can have had its devices then
+        let mut had = false;
         if m.uefi() || disks.iter().any(|d| machine::exists(&machine::dir(d))) {
             undefine.extend(["--keep-nvram", "--keep-tpm"]);
         }
         for step in [&["destroy", dn.as_str()][..], &undefine, &["net-destroy", &nn], &["net-undefine", &nn]] {
-            match self.virsh(ctx, step) {
+            let r = self.virsh(ctx, step);
+            had |= match step[0] {
+                "destroy" => r.is_ok(),
+                "undefine" => !matches!(&r, Err(e) if no_such_domain(e)),
+                _ => false,
+            };
+            match r {
                 Err(e) if step[0] == "destroy" && not_running(&e) => {}
                 Err(e) if step[0] == "net-destroy" && network_not_active(&e, &nn) => {}
                 // (whoever stops a guest that libvirt saved gives up its memory, as that of one that runs)
@@ -1002,7 +1013,7 @@ impl Engine {
                 errs.push(e.text);
             }
         }
-        self.settle_hardware(m);
+        self.settle_hardware(m, had);
         if let Err(e) = self.events.emit(events::POLICY_REMOVE, &m.name, Detail::new()) {
             errs.push(sys::go_err(&e));
         }
@@ -1018,27 +1029,27 @@ impl Engine {
         }
     }
 
-    /// Writes down which driver a passed-on device has before the guest gets it, for [`Engine::settle_hardware`]. `alone`: nobody else
-    /// has the guest; before that is known, what the start of one that is there wrote down stays.
-    fn note_driver(&self, m: &Manifest, alone: bool) {
-        if m.devices.pci().is_empty() {
-            return;
+    /// The devices' drivers are written down for this start, whose guest nobody else has. An earlier guest of this name whose stop was
+    /// cut off may have left a note: that is settled first, and a device that did not come back from it goes to no other.
+    fn note_drivers(&self, m: &Manifest) -> Result<(), EngineErr> {
+        self.settle_hardware(m, false);
+        if m.devices.any() && self.hardware.as_ref().is_some_and(|h| h.blocked()) {
+            return Err(EngineErr::Hardware(Refused::RebootNeeded));
         }
-        let now = self.hardware.as_ref().map(|h| h.before(m));
-        let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
-        if alone || !before.contains_key(&m.name) {
-            before.insert(m.name.clone(), now);
-        }
+        self.note_driver(m, true)
     }
 
-    fn settle_hardware(&self, m: &Manifest) {
-        if m.devices.pci().is_empty() {
-            return;
-        }
-        let Some(h) = &self.hardware else { return };
-        let before = self.before.lock().unwrap_or_else(|e| e.into_inner()).remove(&m.name).flatten();
-        if let Err(e) = h.after(m, before.as_ref()) {
-            let _ = self.events.emit(events::HARDWARE_STUCK, &m.name, detail([("reason", &e), ("pci", &m.devices.pci().join(","))]));
+    fn note_driver(&self, m: &Manifest, anew: bool) -> Result<(), EngineErr> {
+        let Some(h) = self.hardware.as_ref().filter(|_| !m.devices.pci().is_empty()) else { return Ok(()) };
+        h.note(m, anew).map_err(|e| {
+            other(format!("engine: which driver the guest's device has could not be written down, so nothing was started: {e}"))
+        })
+    }
+
+    /// `had`: libvirt had this guest until now ([`Policy::settle`]).
+    fn settle_hardware(&self, m: &Manifest, had: bool) {
+        if let Some(Err((why, devices))) = self.hardware.as_ref().map(|h| h.settle(m, had)) {
+            let _ = self.events.emit(events::HARDWARE_STUCK, &m.name, detail([("reason", &why), ("pci", &devices)]));
         }
     }
 

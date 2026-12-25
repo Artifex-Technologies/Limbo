@@ -321,6 +321,10 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
     };
     not_held(p, name)?;
     gone_from_libvirt(runner, &m, &record)?;
+    // (LIM-63: whether its card came back is looked at last)
+    if machine::exists(&crate::hostpolicy::Policy::note_path(p.state, name)) {
+        return Err(format!("forget: {name} was not taken down to the end; nothing is deleted. First: sudo limbo down {record}").into());
+    }
     let plan = plan(p, &m, delete_disk)?;
     // (without a record there may be nothing but a disk that stays)
     if !plan.delete.is_empty() {
@@ -671,6 +675,10 @@ mod tests {
         for answer in ["", "y\n", "no\n"] {
             h.refused("lab", Some(answer), "not confirmed");
         }
+        // LIM-63: whether its card is back was not looked at yet
+        h.write("state/lab.drivers", "x");
+        h.refused("lab", None, "was not taken down to the end");
+        std::fs::remove_file(format!("{}/state/lab.drivers", h.root)).unwrap();
         // held while the question waited, and before it
         h.held_meanwhile.store(true, Ordering::Relaxed);
         h.refused("lab", Some("yes\n"), "is held");

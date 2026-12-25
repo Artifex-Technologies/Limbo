@@ -1601,7 +1601,7 @@ fn a_second_start_leaves_the_record_of_the_guest_s_device() {
     assert!(!stuck(), "the card never left its driver");
 
     // LIM-61: a guest whose stop had no answer ends by itself, and the next start takes down what it left: its card is compared with
-    // what was written down for that guest, and only then is it written down anew
+    // what was written down for that guest, and one that did not come back goes to no other guest (LIM-63)
     *own.lock().unwrap() = "nvidia";
     eng.up(&Ctx::background(), &mut m).unwrap();
     h.libvirt().silent = true;
@@ -1610,9 +1610,11 @@ fn a_second_start_leaves_the_record_of_the_guest_s_device() {
     h.libvirt().running.clear();
     *own.lock().unwrap() = "vfio-pci";
     assert!(!stuck());
-    eng.up(&Ctx::background(), &mut m).unwrap();
-    assert!(stuck(), "the card did not come back from the guest before");
+    let e = eng.up(&Ctx::background(), &mut m);
+    assert!(stuck() && e == Err(EngineErr::Hardware(limbo::hostpolicy::Refused::RebootNeeded)), "the card did not come back: {e:?}");
     h.events.events.lock().unwrap().clear();
+    eng.hardware.as_ref().unwrap().clear().unwrap();
+    eng.up(&Ctx::background(), &mut m).unwrap();
     eng.down(&Ctx::background(), &m).unwrap();
     assert!(!stuck(), "the card has the driver it had when this guest started");
 }

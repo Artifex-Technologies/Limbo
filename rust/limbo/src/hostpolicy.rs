@@ -18,8 +18,10 @@ const BLOCKED_FILE: &str = "passthrough.blocked";
 const MAX_WHO: usize = 10;
 /// The kernel's random id of this boot (a new one at every boot), read under `root`.
 const BOOT_ID_REL: &str = "proc/sys/kernel/random/boot_id";
-/// The state marker's first line: this, then the boot id it was written in.
+/// The first line of the state marker and of a note: this, then the boot id it was written in.
 const BOOT_PREFIX: &str = "boot_id ";
+/// `<guest>.drivers` in the state folder ([`Policy::note`]).
+const NOTE: &str = "drivers";
 
 /// Why hardware is refused: the kinds runs tell apart.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +41,16 @@ impl std::fmt::Display for Refused {
             Refused::RebootNeeded => f.write_str("a passthrough device did not return to the host cleanly; reboot the host"),
         }
     }
+}
+
+/// The note of a guest's devices, as it is found.
+enum Noted {
+    /// there is none
+    Nothing,
+    /// the computer was started anew since, and gave every device its driver
+    Over,
+    Drivers(Vec<(String, String)>),
+    Unreadable,
 }
 
 fn deny(s: String) -> Refused {
@@ -318,12 +330,21 @@ impl Policy {
             return false;
         }
         let Ok(b) = std::fs::read(self.state_blocked_path()) else { return true };
+        !self.earlier_boot(&b)
+    }
+
+    /// What was written with [`Self::boot_line`] first is proven to be from an earlier boot.
+    fn earlier_boot(&self, b: &[u8]) -> bool {
         let line = b.split(|&c| c == b'\n').next().unwrap_or_default();
         let now = self.boot_id();
-        match line.strip_prefix(BOOT_PREFIX.as_bytes()) {
-            Some(then) => !is_boot_id(then) || !is_boot_id(now.as_bytes()) || then == now.as_bytes(),
-            None => true,
-        }
+        let then = line.strip_prefix(BOOT_PREFIX.as_bytes());
+        then.is_some_and(|then| is_boot_id(then) && is_boot_id(now.as_bytes()) && then != now.as_bytes())
+    }
+
+    /// The line that names this boot ("unknown" when its id cannot be read: that is never proven to be an earlier one).
+    fn boot_line(&self) -> String {
+        let id = self.boot_id();
+        format!("{BOOT_PREFIX}{}\n", if is_boot_id(id.as_bytes()) { id.as_str() } else { "unknown" })
     }
 
     /// This boot's id as the kernel gives it ("" if unreadable).
@@ -335,9 +356,7 @@ impl Policy {
     /// cannot be read: such a marker counts until cleared by hand), then the run folder's.
     pub fn block(&self, why: &str) {
         if !self.state_dir.is_empty() && sys::mkdir_all(&self.state_dir, 0o700).is_ok() {
-            let id = self.boot_id();
-            let id = if is_boot_id(id.as_bytes()) { id.as_str() } else { "unknown" };
-            let _ = sys::write_file(self.state_blocked_path(), format!("{BOOT_PREFIX}{id}\n{why}\n").as_bytes(), 0o600);
+            let _ = sys::write_file(self.state_blocked_path(), format!("{}{why}\n", self.boot_line()).as_bytes(), 0o600);
         }
         let p = self.blocked_path();
         if sys::mkdir_all(sys::dir(&p), 0o755).is_ok() {
@@ -441,7 +460,11 @@ impl Policy {
     /// After teardown, every device must be back under its driver; if not, a reboot is needed (the markers block every
     /// later passthrough start until the host reboots).
     pub fn after(&self, m: &Manifest, before: Option<&BTreeMap<String, String>>) -> Result<(), String> {
-        for a in m.devices.pci() {
+        self.back(m.devices.pci(), before)
+    }
+
+    fn back(&self, devices: &[String], before: Option<&BTreeMap<String, String>>) -> Result<(), String> {
+        for a in devices {
             let now = self.driver(a);
             let want = before.and_then(|b| b.get(a));
             if want.is_some_and(|w| *w != now) || (want.is_none() && now == "vfio-pci") {
@@ -451,6 +474,65 @@ impl Policy {
             }
         }
         Ok(())
+    }
+
+    /// Where the note of a guest's devices is while they may be the guest's.
+    pub fn note_path(state_dir: &str, guest: &str) -> String {
+        sys::join(&[state_dir, &format!("{guest}.{NOTE}")])
+    }
+
+    /// Writes down which driver each PCI device of a guest has before the guest gets it, for [`Self::settle`] (LIM-63). It is in the
+    /// state folder, because the guest may be taken down by another `limbo` than the one that started it. `anew`: also over the note
+    /// that is there.
+    pub fn note(&self, m: &Manifest, anew: bool) -> Result<(), String> {
+        if !anew && !matches!(self.noted(&m.name), Noted::Nothing | Noted::Over) {
+            return Ok(());
+        }
+        if self.state_dir.is_empty() {
+            return Err("hostpolicy: no state directory".into());
+        }
+        let lines: String = m.devices.pci().iter().map(|a| format!("{a} {}\n", self.driver(a))).collect();
+        let path = Self::note_path(&self.state_dir, &m.name);
+        let tmp = format!("{path}.tmp");
+        sys::write_file(&tmp, (self.boot_line() + &lines).as_bytes(), 0o600).map_err(|e| sys::go_path_error("open", &tmp, &e))?;
+        std::fs::rename(&tmp, &path).map_err(|e| sys::go_path_error("rename", &tmp, &e))
+    }
+
+    fn noted(&self, guest: &str) -> Noted {
+        if self.state_dir.is_empty() {
+            return Noted::Nothing;
+        }
+        let b = match std::fs::read(Self::note_path(&self.state_dir, guest)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Noted::Nothing,
+            Err(_) => return Noted::Unreadable,
+        };
+        if self.earlier_boot(&b) {
+            return Noted::Over;
+        }
+        let text = gotext::lossy(&b);
+        let devices: Option<Vec<_>> = text.lines().skip(1).map(|l| l.split_once(' ').map(|(a, d)| (a.into(), d.into()))).collect();
+        devices.filter(|d| !d.is_empty()).map_or(Noted::Unreadable, Noted::Drivers)
+    }
+
+    /// Once a guest is gone: its devices must be back under the drivers that were written down for it, and else a reboot is needed
+    /// ([`Self::block`]). The note is used up by that, and what never got a device has none, so however often a guest is taken down, it
+    /// is asked once. `had`: there was a guest. One without a note is from before there were notes, and a device of it that is on
+    /// vfio-pci counts as one that did not come back. The error is why, and the devices.
+    pub fn settle(&self, m: &Manifest, had: bool) -> Result<(), (String, String)> {
+        let (devices, before) = match self.noted(&m.name) {
+            Noted::Drivers(d) => (d.iter().map(|(a, _)| a.clone()).collect(), Some(d.into_iter().collect())),
+            Noted::Unreadable => (m.devices.pci().to_vec(), None),
+            Noted::Nothing if had => (m.devices.pci().to_vec(), None),
+            Noted::Nothing => return Ok(()),
+            Noted::Over => (vec![], None),
+        };
+        let r = self.back(&devices, before.as_ref());
+        // (where the block found no room, the next one to take the guest down has to find this)
+        if r.is_ok() || self.blocked() {
+            let _ = std::fs::remove_file(Self::note_path(&self.state_dir, &m.name));
+        }
+        r.map_err(|why| (why, devices.join(",")))
     }
 }
 
