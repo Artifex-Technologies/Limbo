@@ -100,12 +100,33 @@ Not part of the current scope. Kept so the work is not redone later. Honest stat
 - **SR-IOV / GVT-g style GPU slicing** (Intel integrated GPUs, some Arc/Xe
   generations). Shares one GPU between host and guest. Support depends on the
   exact GPU and kernel; must be verified on target hardware.
+- **Software slicing on GeForce cards (mdev).** The GeForce cards looked at have
+  no SR-IOV (a 2080 Ti shows none; the 50 series is not checked), so a card like
+  that can only be shared in software: a host module offers slices of it as
+  mediated devices (mdev), as Open-IOV and open-iov-rs do. Both are experimental.
+  Limbo does not use either; what has to be true first is listed below.
 - **Paravirtual GPU (virtio-gpu).** The 3D-accelerated path (Venus/virgl) is
   mature for *Linux* guests. A usable accelerated Windows guest driver is the
   open question; I am not confident of its current state and it must be tested,
   not assumed.
 - **No acceleration (software rendering).** Fine for Office, painful for 3D
   models.
+
+Software slicing is tried at all, on a test computer and as an experiment, only
+when every one of these holds (reviewed 2026-12-18):
+
+1. The computer has a second card for the host, so that its desktop never runs on
+   the sliced one.
+2. The IOMMU is on in the firmware and in the kernel, and IOMMU groups exist.
+3. People have audited the project's security, or others have reproduced its
+   results independently.
+4. It has been tested with that exact chip family and our kernel series.
+5. The guest's driver is no longer pinned to one version.
+6. Out-of-tree modules can be signed with our own Secure Boot keys.
+7. Only trusted guests get a slice, never one that runs untrusted software: the
+   slices are kept apart by that module alone.
+8. It is built from source with a pinned toolchain, not taken as a prebuilt
+   object.
 
 When this is picked up, GPU mode becomes a per-VM setting
 (`none | passthrough | sriov | virtio`). Until then every guest runs with `none`.
