@@ -568,7 +568,7 @@ libvirt daemon that starts QEMU (`limbo-qemu-io-uring.conf`, a drop-in for `virt
 that, 20 of 20 starts through libvirt went through:
 
 - It counts for every libvirt guest of the computer, Limbo's or not, from the daemon's next start on. `virtqemud` ends by itself
-  two minutes after its last guest; after an update with guests running, pacman's message says how to restart it (guests go on).
+  two minutes after its last guest; after an update with guests running, `limbo after-update` says how to restart it (guests go on).
 - A guest's definition does not change, so Windows sees no other hardware, and a guest that libvirt saved goes on as it is.
 - A guest has one way less into the computer's kernel, should it ever break out into QEMU.
 - With the I/O APIC in QEMU (`<ioapic driver='qemu'/>`) the starts went through as well (20 of 20), but only because timers then

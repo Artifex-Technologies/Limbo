@@ -95,7 +95,8 @@ name starts afresh.
 `net.anomaly` reasons, each reported at most once per guest per 10 minutes:
 
 - `host_probe`: TCP or UDP to the host itself, except DNS to the guest's own gateway (a guest
-  in `none` or `allowlist` mode asks for DNS it does not get; that is a refusal, not a probe).
+  in `none` or `allowlist` mode asks for DNS it does not get; that is a refusal, not a probe). The gateway is
+  known from the record of the guest's start; without one that this version can read it counts as a probe.
 - `lan_probe`: anything to private, link-local, CGNAT or loopback addresses (the LAN, the router,
   other guests).
 - `scan`: 20 distinct refused destinations (address and port) within a minute.

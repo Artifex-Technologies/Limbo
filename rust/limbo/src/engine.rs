@@ -425,6 +425,11 @@ pub fn load_guest(state_dir: &str, guest: &str) -> Result<Manifest, String> {
     Ok(m)
 }
 
+/// A guest's own gateway, by the record of its start: where it may ask for names without that being a probe (`flows`).
+pub fn gateway_of(state_dir: &str, guest: &str) -> Option<crate::flows::Ip> {
+    load_guest(state_dir, guest).ok().map(|m| crate::flows::Ip::V4(crate::virt::addr(&m).gateway))
+}
+
 /// What a start found of the files that the manifest names, and holds on to until the guest runs.
 #[derive(Default)]
 struct Files {

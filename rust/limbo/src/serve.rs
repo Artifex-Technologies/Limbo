@@ -440,8 +440,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     crate::flowmem::load(&f.state_dir, &mut agg.lock().unwrap_or_else(|e| e.into_inner()));
     {
         let state = f.state_dir.clone();
-        agg.lock().unwrap_or_else(|e| e.into_inner()).gateway =
-            Some(Box::new(move |g: &str| engine::load_guest(&state, g).ok().map(|m| flows::Ip::V4(virt::addr(&m).gateway))));
+        agg.lock().unwrap_or_else(|e| e.into_inner()).gateway = Some(Box::new(move |g: &str| engine::gateway_of(&state, g)));
     }
     let emitter: Arc<dyn Emitter> = Arc::new(Forgetting { log: log.clone(), agg: agg.clone() });
     let mut eng = Engine::new(Arc::new(engine::Exec), emitter, &f.state_dir);

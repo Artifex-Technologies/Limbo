@@ -658,6 +658,46 @@ fn the_start_that_installs_presses_one_key_and_no_other_start_does() {
     }
 }
 
+/// LIM-44: a Windows guest without a network asks its own gateway for names at every start. That is refused and noted, and is no
+/// probe, for which Heimdall would hold the guest; any other port of the host's is one. It hangs on the record of the start: a
+/// daemon that cannot read it knows no gateway (an older one, after an update).
+#[test]
+fn a_guest_without_a_network_may_ask_its_gateway_for_names() {
+    let h = Host::new(On::Uefi);
+    let m = h.manifest(&Win { more: r#","network":{"mode":"none"}"#, ..NEW });
+    h.up(&m).unwrap();
+    // (the start chose its network)
+    let started = limbo::engine::load_guest(&h.state(""), "win").unwrap();
+    let gateway = limbo::virt::addr(&started).gateway;
+    let rules = limbo::policy::nft(&started).unwrap();
+    assert!(!rules.contains("dport 53 accept") && rules.contains("log prefix \"limbo:win:h\""), "{rules}");
+    // as the kernel hands over what that rule logs: the start of the IPv4 packet
+    let sent = |proto: u8, port: u8| {
+        let mut p = vec![0x45, 0, 0, 40, 0, 0, 0, 0, 64, proto, 0, 0, 10, 213, gateway[2], 2];
+        p.extend(gateway);
+        p.extend([0xc0, 0, 0, port, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        limbo::flows::decode("limbo:win:h", &p).expect("a packet")
+    };
+    let seen = |packets: &[(u8, u8)]| {
+        let rec = Arc::new(Recorder::default());
+        let mut a = limbo::flows::Aggregator::new(Some(rec.clone()), limbo::gotime::Time::now);
+        let state = h.state("");
+        a.gateway = Some(Box::new(move |g: &str| limbo::engine::gateway_of(&state, g)));
+        packets.iter().for_each(|(proto, port)| a.handle(&sent(*proto, *port)));
+        let events = rec.events.lock().unwrap();
+        events.iter().map(|(kind, guest, d)| format!("{kind} {guest} {}", d.get("reason").unwrap_or(&d["dport"]))).collect::<Vec<_>>()
+    };
+    let (udp, tcp) = (17, 6);
+    assert_eq!(seen(&[(udp, 53), (udp, 53), (tcp, 53)]), ["net.blocked win 53"; 2]);
+    assert_eq!(seen(&[(tcp, 22)]), ["net.blocked win 22", "net.anomaly win host_probe"]);
+    let record = h.state("win.manifest.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replacen('{', r#"{"of_a_later_version": true,"#, 1)).unwrap();
+    assert_eq!(seen(&[(udp, 53)]), ["net.blocked win 53", "net.anomaly win host_probe"]);
+    std::fs::write(&record, text).unwrap();
+    h.down(&m).unwrap();
+}
+
 /// The key comes as long after the firmware's message as the loader takes to ask, and never before the message; the wait for
 /// that ends when it is over. (What the program waits, 2 s and 30 s, is in machine.rs's own test.)
 #[test]

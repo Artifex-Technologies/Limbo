@@ -516,6 +516,12 @@ an answer) needs no entry when no fixture or case reaches it.
   folder in `runs/`, since a guest that is gone already is what its end is for (`limbo down` by hand still says that there was none);
   a guest that keeps its disk keeps the version of its machine (`NAME.disk.qcow2.q35`, one `dumpxml` at its first stop); a guest that is to
   get a device looks at the notes that others left of it; `limbo forget` deletes a `NAME.disk.qcow2.uuid.tmp` that a kill left.
+- 2026-12-29, `limbo after-update` (LIM-44), which Go's did not have: pacman runs it once an update that replaced `/usr/bin/limbo` is in
+  place (`packaging/arch/limbo-after-update.hook`, with the package's one list of files). It restarts a running `limbo.service`, and
+  leaves it with a message while a run is under way, since a restart ends the run's guest. Guests that a person started go on. Until
+  then the service went on as the version before, which could not read a newer guest's record, took its DNS question to its own
+  gateway for a probe, and had Heimdall hold it (seen on 2026-12-13). It also has the note on libvirt's daemon and io_uring that
+  `limbo.install` had, which one of the three copies of that script lacked.
 
 ## The switch: why not a week of shadow mode
 
@@ -577,7 +583,7 @@ From 2026-11-10 my PC ran the Rust daemon through the drop-in of step 4 above. S
   (the binary links libc and libgcc_s); `prepare()` runs `cargo fetch --locked`, `build()` `cargo build --frozen
   --release -p limbo --bin limbo-rs`, and `check()` runs the Rust tests too. `LIMBO_RS_NO_GO` is set by the CLI
   differential run only, never by a unit, a package or a script. `limbo.install` says, on upgrade, that a hand-made
-  drop-in can go and that the service runs the new daemon only after a restart (it restarts nothing itself).
+  drop-in can go. The service starts anew as the new version by itself since 2026-12-29 (LIM-44: `limbo after-update`, below).
   `rust/limbo/tests/dispatch.rs` pins the hand-over to Go: before it, a command line that was not UTF-8 made limbo-rs
   panic in `std::env::args()` instead of reaching Go (as `/usr/bin/limbo`, every such command would have failed).
 - **Labyrinth's `packages/pkgbuilds/limbo-git`** (built from the local Limbo checkout) and the store's copy
