@@ -942,7 +942,7 @@ after) and its path still names that file. A record file that is damaged, not ro
 or in a folder that is not root's alone is ignored (the image is hashed in full) and replaced by the next proof. Every
 other refusal is as before: a missing image, a different digest, a held guest, the license gate.
 
-**Listing profiles** (`agent.sock` `/v1/profiles`, `limbo doctor`) uses `CheckCached`: the record, or what this process
+**Listing profiles** (`agent.sock` `/v1/profiles`, `limbo doctor --images`) uses `CheckCached`: the record, or what this process
 hashed itself while the file's device, inode, size and both times are unchanged (before: size and modification time
 only, so an image changed in place with its modification time put back stayed listed). A start never uses that memory.
 
@@ -1351,7 +1351,9 @@ rest are `optdepends`. So the ISO carries Limbo "packaged and ready" and adds
 about 3 MB instead of 34 MiB, and a system that never runs a guest never carries a
 hypervisor stack.
 
-- `limbo doctor` reports what is installed and what is missing; it changes nothing. Its optional Wine section
+- `limbo doctor` reports what is installed and what is missing; it changes nothing. It answers at once: a validation
+  profile's base image that has no recorded check is named, not read (reading one takes minutes; `--images` does it). The
+  record is root's, so without sudo every profile's image is named. Its optional Wine section
   names bubblewrap, pasta and nft (`limbo wine --internet` and `--allow`), Wine, and whether `wine` on PATH is Limbo's.
 - `sudo limbo setup` shows its plan, asks (unless `--yes`), installs only what is
   missing with `pacman -S --needed`, enables libvirt's socket-activated daemons

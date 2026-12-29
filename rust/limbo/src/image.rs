@@ -253,29 +253,38 @@ impl Proofs {
     /// Check for listing profiles, never for a start: also takes what this process hashed itself, unchanged since.
     pub fn check_cached(&self, path: &str, want: &str) -> (&'static str, Result<(), CheckErr>) {
         let path = sys::clean(path);
+        match self.known(&path, want) {
+            Some(how) => (how, Ok(())),
+            None => self.check_by_hash(&path, want),
+        }
+    }
+
+    /// Whether `path` (clean) is known to have SHA-256 `want` without reading it: from its record, or because this process hashed it
+    /// itself, unchanged since.
+    pub fn known(&self, path: &str, want: &str) -> Option<&'static str> {
         let recs = self.load().0;
-        let rec = recs.get(&path);
+        let rec = recs.get(path);
         if rec.is_some_and(|r| r.refused()) {
-            return self.check_by_hash(&path, want);
+            return None;
         }
         if let Some(rec) = rec.filter(|r| r.sha256 == want) {
-            if let Ok(s) = self.eligible(&path) {
+            if let Ok(s) = self.eligible(path) {
                 if s == rec.sig {
-                    return (BY_RECORD, Ok(()));
+                    return Some(BY_RECORD);
                 }
             }
         }
-        let mem = self.memory.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned();
+        let mem = self.memory.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned();
         if let Some((sig, sum)) = mem {
             if sum == want {
-                if let Ok(m) = std::fs::metadata(&path) {
+                if let Ok(m) = std::fs::metadata(path) {
                     if Sig::of(&sys::Stat::of(&m)) == sig {
-                        return (BY_MEMORY, Ok(()));
+                        return Some(BY_MEMORY);
                     }
                 }
             }
         }
-        self.check_by_hash(&path, want)
+        None
     }
 
     fn check_by_hash(&self, path: &str, want: &str) -> (&'static str, Result<(), CheckErr>) {

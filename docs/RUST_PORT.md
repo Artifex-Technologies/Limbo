@@ -506,6 +506,9 @@ an answer) needs no entry when no fixture or case reaches it.
   `packaging/arch/limbo-qemu-io-uring.conf`. Nothing in the program changes, so the comparisons see nothing of it.
 - 2026-12-25, a Windows guest's processors are the cores of one socket (LIM-69, docs/ARCHITECTURE.md section 6): Go's had a socket each.
   The comparisons leave that line of the definition out.
+- 2026-12-29, `limbo doctor` does not read base images (LIM-59): one without a recorded check is named, with how to have it
+  checked; Go's read each image whole, minutes without a word. `--images` does what Go's does, and the CLI differential
+  gives it to the Rust limbo in the two cases with profiles.
 
 ## The switch: why not a week of shadow mode
 
