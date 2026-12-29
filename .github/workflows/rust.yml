@@ -58,6 +58,24 @@ jobs:
         run: SUDO=sudo sh scripts/share-rights.sh
       - name: both CLIs on the same scripted socket
         run: python3 -I rust/parity/cli-differential.py --go /tmp/limbo-go --rs rust/target/release/limbo-rs --out /tmp/lcd --require-all
+  # the proofs (#[kani::proof]): rules that hold for every input, not for the ones a test tries. Kani brings a compiler of its
+  # own; its version is pinned, as another one can need longer for a proof or read the code differently
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KANI_VERSION: "0.69.0"
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo install --locked kani-verifier --version "$KANI_VERSION" && cargo kani setup
+      # each proof has ten minutes: one that has grown too large says so, and the others still have their answer
+      - run: cargo kani -p limbo --output-format terse --jobs 2 -Z unstable-options --harness-timeout 10m
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 60

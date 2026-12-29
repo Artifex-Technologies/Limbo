@@ -413,11 +413,15 @@ impl Holder for OnDisk {
 /// What a level request does to a held level: the new level, or the refusal. The rule that matters for safety: the
 /// result is never weaker than what was held.
 pub fn raise_rule(held: &str, requested: &str) -> Result<&'static str, QErr> {
-    match (rank(held), rank(requested)) {
-        (_, 0) => Err(QErr::BadLevel),
-        (h, r) if r < h => Err(QErr::LowerLevel),
-        (_, 2) => Ok(LEVEL_ISOLATE),
-        _ => Ok(LEVEL_RESTRICT),
+    raised(rank(held), rank(requested)).map(|r| if r == 2 { LEVEL_ISOLATE } else { LEVEL_RESTRICT })
+}
+
+/// [`raise_rule`] in ranks.
+fn raised(held: u8, requested: u8) -> Result<u8, QErr> {
+    match requested {
+        0 => Err(QErr::BadLevel),
+        r if r < held => Err(QErr::LowerLevel),
+        r => Ok(r),
     }
 }
 
@@ -425,21 +429,12 @@ pub fn raise_rule(held: &str, requested: &str) -> Result<&'static str, QErr> {
 mod proofs {
     use super::*;
 
-    fn level(n: u8) -> &'static str {
-        match n % 3 {
-            0 => "",
-            1 => LEVEL_RESTRICT,
-            _ => LEVEL_ISOLATE,
-        }
-    }
-
+    /// In ranks, for any two (each pair of the levels' names is in the test below).
     #[kani::proof]
     fn a_raise_never_lowers() {
-        let held = level(kani::any());
-        let req = level(kani::any());
-        kani::assume(rank(held) > 0);
-        if let Ok(new) = raise_rule(held, req) {
-            assert!(rank(new) >= rank(held));
+        let (held, requested) = (kani::any(), kani::any());
+        if let Ok(new) = raised(held, requested) {
+            assert!(new >= held && new == requested && new > 0);
         }
     }
 }

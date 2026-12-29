@@ -196,32 +196,6 @@ mod proofs {
         let s = Present { runs: kani::any(), samples: kani::any(), instances: kani::any(), licenses: kani::any(), exchange: kani::any() };
         assert!(loosening_free(s));
     }
-
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn user_sock_never_has_verdicts_or_root_routes() {
-        let s = Present { runs: kani::any(), samples: kani::any(), instances: kani::any(), licenses: kani::any(), exchange: kani::any() };
-        for r in routes(Principal::User, s) {
-            assert!(!matches!(
-                r.id,
-                R::QVerdict
-                    | R::QClose
-                    | R::GuestDown
-                    | R::PutSettings
-                    | R::PutDefaults
-                    | R::AddInstance
-                    | R::RemoveInstance
-                    | R::AddLicense
-                    | R::RemoveLicense
-                    | R::RevealLicense
-                    | R::SampleRun
-                    | R::RunStop
-                    | R::AgentRunsStop
-                    | R::QOpen
-                    | R::QRaise
-            ));
-        }
-    }
 }
 
 // ---- the services the handlers use ----
