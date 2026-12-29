@@ -246,7 +246,7 @@ shown (not plain files, names with control or invisible characters, or past 1000
 | --- | --- | --- | --- |
 | `POST /v1/instances/{name}/start` | none or `{}`; `{"network": "none"}` for this start without network (allowed with the switch on, see above) | Instance | `limbo instance start NAME [--no-network]` |
 | `POST /v1/instances/{name}/stop` | none | Instance | `limbo instance stop NAME` |
-| `POST /v1/instances/{name}/settings` | any of `{"cpus": N, "memory_mb": N, "disk_gb": N, "shared_folder": "on"\|"off", "clipboard": "off"\|"text", "devices": ["0000:03:00.0"]}` | Instance | `limbo instance set NAME --cpus N --memory-mb N --disk-gb N --shared-folder on\|off --clipboard off\|text --devices A,B` |
+| `POST /v1/instances/{name}/settings` | any of `{"cpus": N, "memory_mb": N, "disk_gb": N, "shared_folder": "on"\|"off", "clipboard": "off"\|"text", "devices": ["0000:03:00.0"], "start_snapshots": 0 to 5}` | Instance | `limbo instance set NAME --cpus N --memory-mb N --disk-gb N --shared-folder on\|off --clipboard off\|text --devices A,B --start-snapshots off\|1-5` |
 | `POST /v1/instances/{name}/free-space` | `{"confirm": true}` | `{"freed_bytes": N}` | `limbo instance free-space NAME --yes` |
 | `POST /v1/instances/{name}/snapshots` | none | `{"id": "limbo-20261201T120000Z", "taken": "RFC 3339 time"}` | `limbo instance snapshot NAME` |
 | `POST /v1/instances/{name}/snapshots/{id}/restore` | `{"confirm": true}` | `{"restored": "id"}` | `limbo instance restore NAME ID --yes` |
@@ -273,6 +273,14 @@ time); snapshots made by hand in the same file are neither listed nor touched. E
 `instance.change` with `changed` and `snapshot`. All three are refused (`no_disk`) for a disk that is based on another image
 than the manifest's or says that its content is in another file: QEMU's account writes the disk, and `qemu-img` runs as root
 (LIM-61).
+
+**A snapshot before each start** (LIM-56, 2026-12-28): `{"start_snapshots": N}` with N from 1 to 5 (0, as at first: none). Every start
+then keeps the disk as it was before, and of the snapshots taken this way the newest N stay; those taken by hand are never removed
+and count alone against their 8. They are in the same list, with `"before_start": true` and an id that begins with `limbo-start-`,
+and are restored and forgotten like the others. None is taken before the first start, for a guest that libvirt saved with its memory, for a
+held guest, or with less than 5 GB free. A snapshot that cannot be taken never keeps the guest from starting: the start's answer says so
+in `note`. The number is in `overrides` as `start_snapshots`, absent when none is taken, and always beside the list
+(`{"snapshots": [...], "start_snapshots": 0}`): a Limbo that leaves it out there does not know the setting.
 
 **A Windows guest with UEFI and a TPM** (LIM-54, 2026-12-23, ARCHITECTURE.md section 6): its firmware variables and TPM state are
 one with its disk. A snapshot holds them, a restore brings them back, free-space deletes them. When they are missing (a restore

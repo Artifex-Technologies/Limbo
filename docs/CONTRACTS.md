@@ -36,7 +36,8 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   (bool, after `disposable`): the manifest gives it a screen, which `limbo instance open` needs. The start route takes an
   optional body, `{}` or `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it. Since
   2026-12-23 (LIM-54) the answers to adding, starting and removing an instance may carry `note`, a sentence for the person who
-  asked (last key; absent when there is nothing to say).
+  asked (last key; absent when there is nothing to say). Since 2026-12-28 (LIM-56) a change may have `start_snapshots` (0 to 5),
+  `overrides` then carries it, and a snapshot in the list that was taken before a start has `"before_start": true`; the list's answer always carries `start_snapshots`, too.
 
 ## The event log: `events.jsonl`
 

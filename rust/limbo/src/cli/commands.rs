@@ -608,7 +608,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
 }
 
-const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
+const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] [--start-snapshots off|1-5] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
 pub(super) fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
@@ -664,6 +664,11 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     );
     fs.string("network", "", "set (root): none, internet-only, sinkhole, or allowlist (with --allow); from the guest's next start");
     fs.string("allow", "", "set --network allowlist: comma-separated ADDRESS[/BITS]:tcp|udp:PORT, e.g. 1.2.3.4:tcp:443");
+    fs.string(
+        "start-snapshots",
+        "",
+        "set: a snapshot before each start, and how many of these are kept (1 to 5), or off; those taken by hand always stay",
+    );
     fs.bool(
         "no-network",
         false,
@@ -754,6 +759,14 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
             }
             if !fs.str("shared-folder").is_empty() {
                 ch = ch.str("shared_folder", &fs.str("shared-folder"));
+            }
+            match fs.str("start-snapshots").as_str() {
+                "" => {}
+                "off" => ch = ch.int("start_snapshots", 0),
+                n => match gotext::atoi(n) {
+                    Some(n) => ch = ch.int("start_snapshots", n),
+                    None => return Err("set: --start-snapshots takes off or a number from 1 to 5".into()),
+                },
             }
             c.do_("POST", &format!("/v1/instances/{}/settings", pos[1]), Some(ch.end()))
         }

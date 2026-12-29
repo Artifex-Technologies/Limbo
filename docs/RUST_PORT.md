@@ -323,6 +323,9 @@ an answer) needs no entry when no fixture or case reaches it.
   restore | forget-snapshot` and their routes on user.sock and admin.sock. The instance command's usage and its `--yes`
   help name them, so those texts are read with the new parts. The routes are new, so no fixture or differential case asks
   them.
+- 2026-12-28, `limbo instance set NAME --start-snapshots off|1-5` (LIM-56, docs/SETTINGS_PAGE.md): the instance command's usage and
+  flag list name it, so those texts are read with the new parts. The daemon's remedy for a change that
+  changes nothing names `start_snapshots`, too.
 - 2026-12-01, a profile's own bundle cap (LIM-29, `max_bundle_bytes`, docs/QUARANTINE.md): an oversized bundle's remedy
   adds "(or a profile with a larger max_bundle_bytes)". `runs.json` reaches it; the pair is in `tests/common/mod.rs`
   only: Go's text is the start of the new one, so the differentials, which read both outputs with the pairs, would

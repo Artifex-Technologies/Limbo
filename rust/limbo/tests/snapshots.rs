@@ -89,7 +89,7 @@ fn a_restore_needs_its_confirmation() {
 
     // nothing yet: an empty list, as Settings reads it
     let (code, body) = ask(Principal::Admin, "GET", "/v1/instances/lab/snapshots", "");
-    assert_eq!((code, body.trim()), (200, r#"{"snapshots":[]}"#));
+    assert_eq!((code, body.trim()), (200, r#"{"snapshots":[],"start_snapshots":0}"#));
     // a restore or a forget without the confirmation changes nothing, and runs nothing
     for (method, path) in [
         ("POST", "/v1/instances/lab/snapshots/limbo-20261201T120000Z/restore"),

@@ -767,6 +767,8 @@ def stopped_failures(name, rep):
 # What Limbo changed on purpose after the Go build left (docs/RUST_PORT.md "Changed since the Go build left"; the same
 # list as rust/limbo/tests/common/mod.rs INTENDED): the Go limbo's text on the left is read as the right in both outputs.
 INTENDED = [
+    # limbo instance set --start-snapshots (LIM-56, 2026-12-28, docs/RUST_PORT.md): what a change may have names it
+    ('clipboard, devices, network"', 'clipboard, devices, network, start_snapshots"'),
     # network mode sinkhole (2026-11-18, docs/SINKHOLE.md)
     ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only or sinkhole"),
     ("none, internet-only, or allowlist with at least one", "none, internet-only, sinkhole, or allowlist with at least one"),

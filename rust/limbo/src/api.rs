@@ -790,7 +790,10 @@ impl Server {
             R::ListSnapshots => self
                 .inst()
                 .snapshots(&cx.val("name"), &self.caller(&cx).0)
-                .map(|l| (200, Obj::new().raw("snapshots", &gojson::list(&l.iter().map(|s| s.json()).collect::<Vec<_>>())).end()))
+                .map(|(l, before_start)| {
+                    let list = gojson::list(&l.iter().map(|s| s.json()).collect::<Vec<_>>());
+                    (200, Obj::new().raw("snapshots", &list).int("start_snapshots", before_start).end())
+                })
                 .map_err(fail_with),
             R::TakeSnapshot => {
                 self.gated(&cx).and_then(|c| self.inst().snapshot(&cx.val("name"), &c).map(|s| (200, s.json())).map_err(fail_with))

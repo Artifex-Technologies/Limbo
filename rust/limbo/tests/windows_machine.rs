@@ -2573,12 +2573,12 @@ fn a_cut_in_the_middle_never_leaves_a_mix_that_looks_whole() {
     // a copy without a snapshot on the disk (cut before qemu-img): not offered, and gone at the next one
     let lost = format!("{OWN}.limbo-20200101T000000Z");
     std::fs::create_dir_all(h.state(&format!("{lost}/tpm"))).unwrap();
-    assert_eq!(h.svc.snapshots("win", &root).unwrap().len(), 1);
+    assert_eq!(h.svc.snapshots("win", &root).unwrap().0.len(), 1);
     std::thread::sleep(Duration::from_millis(1100));
     h.cut("qemu-img snapshot -c", || drop(h.svc.snapshot("win", &root)));
     assert!(!machine::exists(&h.state(&lost)));
     // cut right after qemu-img: it is on the disk, and whole
-    let second = h.svc.snapshots("win", &root).unwrap().pop().unwrap().id;
+    let second = h.svc.snapshots("win", &root).unwrap().0.pop().unwrap().id;
     assert_eq!(h.remembers(&format!("{OWN}.{second}")), then);
 
     // a restore cut before the disk changed, and after: the guest does not start, nor is it snapshotted
@@ -2636,7 +2636,7 @@ fn a_cut_in_the_middle_never_leaves_a_mix_that_looks_whole() {
     // forgetting: off the disk first, so a cut leaves only a copy nobody offers
     h.cut("qemu-img snapshot -d", || drop(h.svc.forget_snapshot("win", &second, &root)));
     assert!(machine::exists(&h.state(&format!("{OWN}.{second}"))));
-    assert!(!h.svc.snapshots("win", &root).unwrap().iter().any(|s| s.id == second));
+    assert!(!h.svc.snapshots("win", &root).unwrap().0.iter().any(|s| s.id == second));
 }
 
 /// Free space and remove: what the machine remembers goes with the disk, snapshots' copies too, or stays with it and is named.
@@ -3208,4 +3208,85 @@ fn the_note_of_virtio_lives_as_long_as_the_disk() {
     assert!(h.hardware().0 == "virtio" && !h.left().iter().any(|f| f.ends_with(".virtio")), "{:?}", h.left());
     h.down(&thrown).unwrap();
     h.up(&old).unwrap();
+}
+
+/// LIM-56: with the setting on, each start keeps the disk as it was before, with the machine that belongs to it, and the oldest of
+/// these snapshots go, never one taken by hand. What goes wrong is said, and the guest starts all the same.
+#[test]
+fn a_snapshot_is_taken_before_each_start_and_the_newest_few_are_kept() {
+    let mut h = Host::new(On::Nothing);
+    let root = Caller { admin: true, uid: 0, user: "root".into() };
+    h.svc.add(&h.manifest(&NEW), "", &root).unwrap();
+    let set = |h: &Host, n: i64| h.svc.configure("win", &instances::Change { start_snapshots: Some(n), ..Default::default() }, &root);
+    let start = |h: &Host| {
+        h.calls();
+        let v = h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+        assert!(v.running, "it starts, whatever became of the snapshot");
+        let calls: Vec<String> =
+            h.calls().into_iter().filter(|c| c.starts_with("qemu-img snapshot") || c.starts_with("virsh start")).collect();
+        h.svc.stop("win", &root).unwrap();
+        (v.note, calls)
+    };
+    let names = |h: &Host| h.svc.snapshots("win", &root).unwrap().0.into_iter().map(|s| s.id).collect::<Vec<_>>();
+    // on before the first start: there is no disk yet to go back to
+    assert_eq!(set(&h, 2).unwrap().overrides.start_snapshots, 2);
+    assert_eq!((start(&h).1.len(), names(&h).len()), (1, 0));
+    h.write_disk(On::Uefi);
+    let _ = std::fs::remove_file(h.state(&format!("{OWN}/installation-begun")));
+
+    let old = ["limbo-start-20261202T120000Z", "limbo-20261203T120000Z", "limbo-start-20261201T120000Z", "by-hand"];
+    {
+        let mut l = h.libvirt();
+        let p = h.state("win.disk.qcow2");
+        l.disks.get_mut(&p).unwrap().snapshots = old.iter().map(|n| (n.to_string(), On::Uefi)).collect();
+        l.write_disk(&p);
+    }
+    h.changes("before the start");
+    let (note, calls) = start(&h);
+    let have = names(&h);
+    let new = have.last().unwrap().clone();
+    assert!(note.is_empty() && new.starts_with(instances::START_PREFIX) && instances::snapshot_id_ok(&new), "{note} {have:?}");
+    assert_eq!(have, [old[0], old[1], &new], "the oldest of its own is gone, the one taken by hand is not");
+    assert!(calls[0].starts_with(&format!("qemu-img snapshot -c {new} ")), "{calls:?}");
+    assert!(calls[1].starts_with(&format!("qemu-img snapshot -d {} ", old[2])) && calls[2].starts_with("virsh start"), "{calls:?}");
+    assert_eq!(h.remembers(&format!("{OWN}.{new}")).0, "before the start", "the machine's variables and TPM are kept with it");
+    let json: Vec<String> = h.svc.snapshots("win", &root).unwrap().0.iter().map(|s| s.json()).collect();
+    assert!(!json[1].contains("before_start") && json[2].ends_with(r#""before_start":true}"#), "{json:?}");
+
+    // no room, a qemu-img that fails, and the old one that cannot be removed: said, and nothing else is touched
+    Arc::get_mut(&mut h.svc).unwrap().free_bytes = |_| Ok((5 << 30) - 1);
+    let (note, calls) = start(&h);
+    assert_eq!(note, "No snapshot was taken before this start: only 4 GB are free, and it takes 5.");
+    assert_eq!(calls.len(), 1);
+    Arc::get_mut(&mut h.svc).unwrap().free_bytes = |_| Ok(5 << 30);
+    std::thread::sleep(Duration::from_millis(1100)); // (their names tell seconds)
+    h.libvirt().fails = Some("qemu-img snapshot -c".into());
+    let (note, _) = start(&h);
+    assert!(note.starts_with("No snapshot was taken before this start: ") && note.contains("made to fail"), "{note}");
+    assert_eq!(names(&h), have);
+    assert_eq!(h.machines().iter().filter(|m| m.contains("limbo-start-")).count(), 1, "no copy of a machine is left: {:?}", h.machines());
+    h.libvirt().fails = Some("qemu-img snapshot -d".into());
+    let (note, _) = start(&h);
+    assert!(note.starts_with(&format!("The old snapshot {} could not be removed: ", old[0])), "{note}");
+    h.libvirt().fails = None;
+
+    // one that libvirt saved with its memory goes on with the disk of that memory
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    h.libvirt().running.clear();
+    h.libvirt().saved.insert("limbo-win".into());
+    let now = names(&h);
+    std::thread::sleep(Duration::from_millis(1100));
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    h.svc.stop("win", &root).unwrap();
+    assert_eq!(names(&h), now);
+
+    // off again, and what may be chosen
+    for bad in [-1, 6] {
+        assert_eq!(set(&h, bad).unwrap_err().code, instances::CODE_OUT_OF_RANGE);
+    }
+    assert_eq!(h.svc.snapshots("win", &root).unwrap().1, 2);
+    assert!(!set(&h, 0).unwrap().json().contains("start_snapshots"));
+    assert_eq!(h.svc.snapshots("win", &root).unwrap().1, 0);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!((start(&h).1.len(), names(&h)), (1, now));
 }
