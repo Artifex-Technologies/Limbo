@@ -183,7 +183,8 @@ Every failure is a JSON object, with an HTTP status:
 
 `running` is always true when Limbo answers; if the socket is missing or refuses the connection, show "Limbo is not running" (check
 `systemctl is-active limbo` and whether `limbo` is installed). `total_bytes` is everything under `/var/lib/limbo` plus base images of
-registered instances kept elsewhere; the other figures are parts of it.
+registered instances kept elsewhere; the other figures are parts of it. `"libvirt_answers": false` (since 2026-12-29, LIM-65) is there only
+while libvirt does not say who runs: `instances.running` is 0 then, whatever runs.
 
 `GET /v1/settings` → `{"ask_password": true}`
 
@@ -204,7 +205,9 @@ registered instances kept elsewhere; the other figures are parts of it.
 - `kind`: `instance` (registered; may be changed), `run` (a validation or sample run, Sarina's or Heimdall's), `manual` (started by
   hand with `limbo up`). Only `instance` rows get buttons.
 - `address`: the guest's IPv4 address while it is up (given at start), else `""`.
-- `state`: `running`, `stopped` or `held`. `held` wins: a held guest may be running or stopped (see `running`).
+- `state`: `running`, `stopped`, `held` or `unknown`. `held` wins: a held guest may be running or stopped (see `running`).
+  `unknown` (since 2026-12-29, LIM-65): libvirt does not say who runs, and `running` is false then. Say that libvirt does not answer, and
+  offer neither Start nor Stop: both would be refused.
 - `running`: also of a paused guest (QEMU pauses one whose disk finds no room), so that Stop is offered.
 - `hold`: null, or `{"id": "q-...", "status": "open"|"dangerous", "level": "restrict"|"isolate", "by": "heimdall"|"person",
   "since": "RFC 3339 time"}`. Show "held by Heimdall" (`held_by_heimdall` is `by == "heimdall"`) and link to Heimdall's page.

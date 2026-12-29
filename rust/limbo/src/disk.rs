@@ -223,24 +223,37 @@ const MAX_WALK: usize = 100_000;
 /// The allocated space of every regular file under `dir`, links not followed; a missing folder is 0. A guest puts as many folders into
 /// each other in its outbox as it likes: none of them stays open here, takes room on the stack or has its whole path kept (LIM-61).
 pub fn usage(dir: &str) -> i64 {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags};
     use std::rc::Rc;
-    let Ok(top) = std::fs::symlink_metadata(dir) else { return 0 };
-    if !top.is_dir() {
+    let Ok(at) = std::fs::symlink_metadata(dir) else { return 0 };
+    if !at.is_dir() {
         return allocated(dir);
     }
+    let how = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Ok(top) = rustix::fs::open(dir, how, Mode::empty()) else { return 0 };
+    // each folder is opened from the top one, never through a link and never out of it, so one that is exchanged for a link meanwhile
+    // leads nowhere (LIM-65); what is in it is looked at from there
+    let within = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
     // (Go's WalkDir visits the root too: it counts toward the bound)
     let (mut total, mut n) = (0, 1);
-    let mut folders = vec![(Rc::new(std::path::PathBuf::from(dir)), std::ffi::OsString::new())];
+    let mut folders = vec![(Rc::new(std::path::PathBuf::new()), std::ffi::OsString::from("."))];
     while let Some((above, name)) = folders.pop() {
-        let folder = Rc::new(if name.is_empty() { above.to_path_buf() } else { above.join(name) });
-        for e in std::fs::read_dir(&*folder).into_iter().flatten().flatten() {
+        let folder = Rc::new(above.join(name));
+        let Ok(open) = rustix::fs::openat2(&top, &*folder, how, Mode::empty(), within) else { continue };
+        for e in Dir::read_from(&open).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            if [&b"."[..], b".."].contains(&name.to_bytes()) {
+                continue;
+            }
             n += 1;
             if n > MAX_WALK {
                 return total;
             }
-            match e.file_type() {
-                Ok(ft) if ft.is_file() => total += e.metadata().map_or(0, |m| m.blocks() as i64 * 512),
-                Ok(ft) if ft.is_dir() => folders.push((folder.clone(), e.file_name())),
+            let Ok(st) = rustix::fs::statat(&open, name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
+            match FileType::from_raw_mode(st.st_mode) {
+                FileType::RegularFile => total += st.st_blocks * 512,
+                FileType::Directory => folders
+                    .push((folder.clone(), <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name.to_bytes()).to_owned())),
                 _ => {}
             }
         }
@@ -251,6 +264,47 @@ pub fn usage(dir: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is counted is what lies in the folder: not what a link in it leads to, also when a guest or a program puts one in a
+    /// folder's place while it is counted (LIM-65).
+    #[test]
+    fn only_what_is_in_a_folder_is_counted() {
+        let d = std::env::temp_dir().join(format!("limbo-usage-{}-{}", std::process::id(), crate::sys::rand_hex(6)));
+        let p = |f: &str| d.join(f).to_string_lossy().into_owned();
+        std::fs::create_dir_all(p("top/a/b")).unwrap();
+        std::fs::create_dir_all(p("outside")).unwrap();
+        std::fs::write(p("outside/large"), vec![1u8; 4 << 20]).unwrap();
+        std::fs::write(p("top/one"), vec![1u8; 100_000]).unwrap();
+        std::fs::write(p("top/a/b/two"), vec![1u8; 200_000]).unwrap();
+        let all = allocated(&p("top/one")) + allocated(&p("top/a/b/two"));
+        assert!(all >= 300_000);
+        std::os::unix::fs::symlink(p("outside"), p("top/link")).unwrap();
+        std::os::unix::fs::symlink(p("outside/large"), p("top/a/link")).unwrap();
+        assert_eq!(usage(&p("top")), all);
+        assert_eq!((usage(&p("none")), usage(&p("top/one"))), (0, allocated(&p("top/one"))));
+        // names that are no text count as well
+        let odd = std::path::Path::new(&p("top")).join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff\xfe"));
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::write(odd.join("three"), vec![1u8; 50_000]).unwrap();
+        let (before, all) = (all, usage(&p("top")));
+        assert!(all >= before + 50_000);
+
+        // top/a and a link to the folder outside change places, over and over
+        std::os::unix::fs::symlink(p("outside"), p("swap")).unwrap();
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    let at = rustix::fs::CWD;
+                    rustix::fs::renameat_with(at, p("swap"), at, p("top/a"), rustix::fs::RenameFlags::EXCHANGE).unwrap();
+                }
+            });
+            let most = (0..20_000).map(|_| usage(&p("top"))).max().unwrap();
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(most <= all, "{most} of {all}");
+        });
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// A qcow2 header (version 3) and a snapshot table at `at`, as qemu-img writes them; entries are (id, name, date,
     /// extra data length).

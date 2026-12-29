@@ -26,6 +26,8 @@ pub const CODE_OUT_OF_RANGE: &str = "out_of_range";
 pub const CODE_NOT_OWNER: &str = "not_owner";
 pub const CODE_HELD: &str = "held_by_heimdall";
 pub const CODE_RUNNING: &str = "running";
+/// An instance's state while libvirt does not say who runs (LIM-65).
+pub const STATE_UNKNOWN: &str = "unknown";
 pub const CODE_NOT_RUNNING: &str = "not_running";
 pub const CODE_READ_ONLY: &str = "not_an_instance";
 pub const CODE_START_FAILED: &str = "start_failed";
@@ -535,13 +537,13 @@ impl Service {
         Ok(())
     }
 
-    fn view(&self, m: &Manifest, kind: &str, e: Option<&Entry>, o: &Overrides, running: &HashSet<String>, c: &Caller) -> View {
+    fn view(&self, m: &Manifest, kind: &str, e: Option<&Entry>, o: &Overrides, running: Option<&HashSet<String>>, c: &Caller) -> View {
         let mut v = View {
             name: m.name.clone(),
             kind: kind.into(),
             os: m.os.clone(),
             state: "stopped".into(),
-            running: running.contains(&virt::domain_name(m)),
+            running: running.is_some_and(|r| r.contains(&virt::domain_name(m))),
             address: String::new(),
             cpus: m.cpus,
             memory_mb: m.memory_mb,
@@ -565,9 +567,11 @@ impl Service {
         };
         if v.running {
             v.state = "running".into();
+        } else if running.is_none() {
+            v.state = STATE_UNKNOWN.into();
         }
         if let Ok(cur) = self.started_from(&m.name) {
-            if cur.subnet > 0 && (v.running || self.guests.defined(&Ctx::background(), &cur)) {
+            if cur.subnet > 0 && (v.running || running.is_some() && self.guests.defined(&Ctx::background(), &cur)) {
                 v.address = virt::ip4(virt::addr(&cur).guest);
             }
             if v.running && cur.network.mode != m.network.mode {
@@ -609,8 +613,14 @@ impl Service {
 
     /// Every instance, then every other guest Limbo has running, sorted by kind then name.
     pub fn list(&self, c: &Caller) -> Vec<View> {
-        // (a list is better than none while libvirt does not answer)
-        let running = self.running().unwrap_or_default();
+        self.list_and_answer(c).0
+    }
+
+    /// [`Service::list`], and whether libvirt said who runs. A list is better than none while it does not, and says of each guest that
+    /// nobody knows (LIM-65).
+    pub fn list_and_answer(&self, c: &Caller) -> (Vec<View>, bool) {
+        let running = self.running().ok();
+        let running = running.as_ref();
         let mut out = vec![];
         let mut seen = HashSet::new();
         for (file, _) in sys::read_dir_sorted(&self.dir).unwrap_or_default() {
@@ -621,7 +631,7 @@ impl Service {
             let Ok(e) = self.load(name) else { continue };
             let o = self.overrides(name);
             let m = self.effective(&e, &o).unwrap_or_else(|_| e.manifest.clone());
-            out.push(self.view(&m, "instance", Some(&e), &o, &running, c));
+            out.push(self.view(&m, "instance", Some(&e), &o, running, c));
             seen.insert(name.to_string());
         }
         let mut others = vec![];
@@ -635,11 +645,11 @@ impl Service {
                 continue;
             }
             let kind = if crate::runs::run_id_ok(name) { "run" } else { "manual" };
-            others.push(self.view(&m, kind, None, &Overrides::default(), &running, c));
+            others.push(self.view(&m, kind, None, &Overrides::default(), running, c));
         }
         others.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
         out.extend(others);
-        out
+        (out, running.is_some())
     }
 
     pub fn get(&self, name: &str, c: &Caller) -> Result<View, Refusal> {
@@ -1334,7 +1344,7 @@ impl Service {
         std::fs::rename(&tmp, self.entry_path(&pm.name)).map_err(internal)?;
         let _ = self.audit(EVENT_ADD, &pm.name, c, detail([("owner", owner)]));
         let e = Entry { manifest: pm.clone(), owner: owner.into() };
-        let mut v = self.view(&pm, "instance", Some(&e), &Overrides::default(), &HashSet::new(), c);
+        let mut v = self.view(&pm, "instance", Some(&e), &Overrides::default(), Some(&HashSet::new()), c);
         // LIM-54: said now, not only when the seed CD does not fit
         let own = sys::join(&[&self.state_dir, &virt::persistent_disk_name(&pm)]);
         let own = Some(own.as_str()).filter(|d| machine::exists(d));

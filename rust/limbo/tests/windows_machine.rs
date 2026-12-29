@@ -101,6 +101,8 @@ struct Libvirt {
     /// the domains it knows, with their XML, and those that run, with the number of their run
     domains: BTreeMap<String, String>,
     running: BTreeMap<String, u32>,
+    /// whose network link is down: that is saved with a guest's memory (LIM-65)
+    link_down: std::collections::BTreeSet<String>,
     /// those that libvirt saved with their memory
     saved: std::collections::BTreeSet<String>,
     /// one of those that run is paused; libvirt does not answer who runs
@@ -167,7 +169,9 @@ impl Libvirt {
     }
 
     fn start(&mut self, dom: &str) {
-        self.saved.remove(dom);
+        if !self.saved.remove(dom) {
+            self.link_down.remove(dom);
+        }
         self.runs += 1;
         self.running.insert(dom.into(), self.runs);
         let xml = &self.domains[dom];
@@ -245,6 +249,10 @@ impl Libvirt {
                 return Err("error: failed to get domain".into())
             }
             ("virsh", ["start", dom] | ["start", dom, "--paused"]) => self.start(dom),
+            // (of one that is off it changes the definition alone, and says that all is well)
+            ("virsh", ["domif-setlink", dom, _, _]) if self.domains.contains_key(*dom) && !self.running.contains_key(*dom) => {}
+            ("virsh", ["domif-setlink", dom, _, "down"]) => drop(self.link_down.insert(dom.to_string())),
+            ("virsh", ["domif-setlink", dom, _, "up"]) => drop(self.link_down.remove(*dom)),
             ("virsh", ["resume", dom]) => assert!(self.running.contains_key(*dom)),
             ("virsh", ["destroy", dom]) => {
                 if self.running.remove(*dom).is_none() {
@@ -382,6 +390,9 @@ impl Runner for Stand {
         if a[..] == ["net-list", "--all", "--name"] {
             return Ok(l.networks.keys().cloned().collect::<Vec<_>>().join("\n") + "\n\n");
         }
+        if let ["domif-getlink", dom, tap] = a[..] {
+            return Ok(format!("{tap} {}\n\n", if l.link_down.contains(dom) { "down" } else { "up" }));
+        }
         assert!(a[0] == "list" || a[0] == "dumpxml", "{line}");
         if l.silent {
             return Err(CmdErr::new(format!("{line}: exit status 1: error: failed to connect to the hypervisor")));
@@ -511,7 +522,7 @@ impl Host {
     /// The commands since the last question that change something, without the looks at who runs.
     fn calls(&self) -> Vec<String> {
         let all = std::mem::take(&mut self.libvirt().calls);
-        let looks = ["virsh list", "virsh net-list", "virsh dominfo", "virsh dumpxml"];
+        let looks = ["virsh list", "virsh domif-getlink", "virsh net-list", "virsh dominfo", "virsh dumpxml"];
         all.into_iter().filter(|c| !looks.iter().any(|l| c.starts_with(l))).collect()
     }
     fn libvirt(&self) -> std::sync::MutexGuard<'_, Libvirt> {
@@ -2143,6 +2154,61 @@ fn a_guest_that_libvirt_saved_goes_on() {
         h.svc.stop("win", &root).unwrap();
         assert!(h.libvirt().saved.is_empty() && h.libvirt().domains.is_empty());
     }
+}
+
+/// LIM-65: a guest that was saved while it was isolated comes back with its link down. When the hold is over and it goes on, the link
+/// goes up as at a release; a hold that comes at that moment wins.
+#[test]
+fn a_guest_saved_while_it_was_isolated_gets_its_link_back() {
+    for held_again in [false, true] {
+        let h = Host::new(On::Bios);
+        let m = h.manifest(&Win { machine: "", ..Win::default() });
+        h.up(&m).unwrap();
+        let rec = h.store.quarantine("win", "x", "test", "isolate", None).unwrap();
+        h.eng.isolate(&Ctx::background(), &m).unwrap();
+        assert!(h.libvirt().link_down.contains("limbo-win"));
+        {
+            let mut l = h.libvirt();
+            l.running.remove("limbo-win").unwrap();
+            l.saved.insert("limbo-win".into());
+        }
+        h.store.decide(&h.store.holding("win").unwrap().id, "safe", "test", "").unwrap();
+        // (libvirt says that the release worked, and what is saved stays as it is)
+        h.eng.release(&Ctx::background(), &m).unwrap();
+        assert!(h.libvirt().link_down.contains("limbo-win"));
+        drop(rec);
+        if held_again {
+            let store = h.store.clone();
+            h.meanwhile("virsh domif-setlink", 0, move || drop(store.quarantine("win", "x", "test", "isolate", None).unwrap()));
+        }
+        h.calls();
+        h.up(&m).unwrap();
+        let calls = h.calls();
+        assert!(h.libvirt().running.contains_key("limbo-win"));
+        assert_eq!(h.libvirt().link_down.contains("limbo-win"), held_again, "{calls:?}");
+        let up = h.events.events.lock().unwrap().iter().filter(|e| e.0 == limbo::events::LINK_UP).count();
+        assert_eq!((up, calls.iter().filter(|c| c.contains("domif-setlink")).count()), (2, 1 + held_again as usize), "{calls:?}");
+    }
+}
+
+/// LIM-65: while libvirt does not say who runs, the list says so of each guest, and the status too; nobody is told that a guest is off.
+#[test]
+fn a_guest_is_not_called_stopped_when_nobody_knows() {
+    let (h, m, root) = installed();
+    let states = || h.svc.list(&root).into_iter().map(|v| (v.state, v.running)).collect::<Vec<_>>();
+    assert_eq!(states(), [("stopped".to_string(), false)]);
+    h.svc.start("win", &root, instances::Start::AsSet).unwrap();
+    assert_eq!(states(), [("running".to_string(), true)]);
+    assert!(h.svc.list_and_answer(&root).1);
+    h.libvirt().silent = true;
+    h.calls();
+    assert_eq!(states(), [("unknown".to_string(), false)]);
+    assert!(!h.svc.list_and_answer(&root).1);
+    let asked: Vec<String> = std::mem::take(&mut h.libvirt().calls);
+    assert!(asked.iter().all(|c| c == "virsh list --name"), "nothing else is asked, which would only take as long again: {asked:?}");
+    h.libvirt().silent = false;
+    assert_eq!(states(), [("running".to_string(), true)]);
+    drop(m);
 }
 
 /// LIM-61: QEMU's account writes a guest's own disk, header and all, and root's qemu-img opens what that names. A disk that does not

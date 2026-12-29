@@ -505,7 +505,9 @@ above: the daemon takes it down itself, and by hand it is `limbo down`.
 memory into a file and end it. Limbo shows such a guest as stopped, and its next start (`limbo up`, `limbo instance start`, the
 Settings page) lets it go on where it was: libvirt gets the open files again, and the guest's network and firewall come first,
 which a restart of the computer has ended. It goes on only with the manifest and the settings that it was started with; with
-others the start is refused and says so. When it cannot go on, it stays as it was saved. Limbo does not define such
+others the start is refused and says so. When it cannot go on, it stays as it was saved. A guest that was isolated when
+it was saved comes back with its network link down, whatever became of the hold meanwhile (of a saved guest libvirt changes only the
+definition); once no hold is left, the start puts the link up (`link.up`, LIM-65). Limbo does not define such
 a guest again, so its UUID is the one it was saved with. A stop (`limbo down`, `limbo instance stop`) gives up what was in its
 memory, as it does with a guest that runs. (Before, a start failed and took the saved guest's network away, and a stop failed as
 well.)
