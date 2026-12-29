@@ -53,6 +53,11 @@ impl Libvirt {
                 let name = xml.split_once("<name>").unwrap().1.split_once("</name>").unwrap().0.to_string();
                 if *how == "define" { &mut self.domains } else { &mut self.networks }.insert(name);
             }
+            ["net-destroy" | "net-undefine", net] if !self.networks.contains(*net) => {
+                return Err(format!(
+                    "error: failed to get network '{net}'\nerror: Network not found: no network with matching name '{net}'"
+                ))
+            }
             ["net-undefine", net] => drop(self.networks.remove(*net)),
             ["start", dom, ..] => {
                 self.running.insert(dom.to_string());
@@ -269,6 +274,10 @@ fn a_run_whose_start_fails_does_not_block_the_card() {
             assert_eq!(r.status, "failed", "{r:?}");
             assert!(h.libvirt().fails.take().is_some() && h.libvirt().calls.iter().any(|c| c.starts_with(step)), "{step}");
             assert!(!h.blocked(), "{driver:?}, {step}: the card is where it was");
+            // nothing is left of it, and that is what its end says (LIM-66)
+            let end = h.events.events.lock().unwrap().iter().find(|e| e.0 == limbo::events::RUN_END).unwrap().2.clone();
+            assert_eq!((end.get("status").map(String::as_str), end.get("teardown")), (Some("failed"), None), "{step}: {end:?}");
+            assert!(sys::read_dir_sorted(&h.state("runs")).unwrap().is_empty(), "{step}");
             let r = run(&m);
             assert_eq!((r.status.as_str(), h.blocked()), ("done", false), "{driver:?}, {step}: {r:?}");
         }
@@ -404,6 +413,33 @@ fn a_card_that_did_not_come_back_is_noticed_every_time() {
         down(&h.limbo(), &m);
         refused(&h, now);
     }
+}
+
+/// A stop was killed when nothing of the guest was left but the question whether the card is back, and a guest of another name is to
+/// have the card next: the question is asked before that (LIM-66). A guest that runs, or is being taken down, keeps its note.
+#[test]
+fn another_guest_asks_about_the_card_first() {
+    for stays in [true, false] {
+        let h = Host::new("nvidia");
+        h.libvirt().stays = stays;
+        let (lab, other) = (h.manifest("lab"), h.manifest("other"));
+        up(&h.limbo(), &lab).unwrap();
+        h.libvirt().cut = Some("nft delete".into());
+        assert!(h.killed(|| drop(h.limbo().down(&Ctx::background(), &lab))));
+        assert!(h.notes() == ["lab.drivers"] && !h.blocked());
+        let r = up(&h.limbo(), &other);
+        assert_eq!(h.blocked(), stays);
+        if stays {
+            assert_eq!((r, h.notes()), (Err(EngineErr::Hardware(Refused::RebootNeeded)), vec![]));
+        } else {
+            assert_eq!((r, h.notes()), (Ok(false), vec!["other.drivers".to_string()]));
+        }
+    }
+    let h = Host::new("nvidia");
+    up(&h.limbo(), &h.manifest("lab")).unwrap();
+    h.libvirt().fails = Some("virsh start".into());
+    assert!(up(&h.limbo(), &h.manifest("other")).is_err());
+    assert!(h.notes().contains(&"lab.drivers".to_string()));
 }
 
 /// What is written down counts for this start of the computer only: the next one gives every device its driver. A guest from before

@@ -839,6 +839,18 @@ def normalise(rep, root, images, rust):
     # the events log as one line per event, its keys parsed (Go and Rust both write sorted detail keys)
     out["events"] = [l for l in out["events"].split("\n") if l]
     out["tools"] = out["tools"].split("\n")
+    # a run whose guest is gone already is over (LIM-66, docs/RUST_PORT.md "Changed since the Go build left"): Go fails to take it down
+    # at each start of the daemon, for good; the Rust limbo's, if it ever said so, stay and are a difference
+    if not rust and "passthrough" in out:
+        ev, kept = out["passthrough"]["events"], []
+        for e in ev:
+            kept.append(e)
+            if '"teardown_failed","during":"startup reap"' in e:
+                guest = json.loads(e)["guest"]
+                kept = kept[:-1]
+                while kept and json.loads(kept[-1])["guest"] == guest and json.loads(kept[-1])["kind"] in ("guest.stop", "policy.remove"):
+                    kept.pop()
+        out["passthrough"]["events"] = kept
     # a hold by name without the manifest copy (LIM-5, docs/RUST_PORT.md "Changed since the Go build left"): for a guest with
     # no copy the Rust limbo asks the hypervisor whether it still has it, which Go never did (here: ghost, and office where
     # there is no /dev/kvm to start it, as in CI). `dominfo` only asks; it is left out on both sides, and every command

@@ -509,6 +509,10 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-29, `limbo doctor` does not read base images (LIM-59): one without a recorded check is named, with how to have it
   checked; Go's read each image whole, minutes without a word. `--images` does what Go's does, and the CLI differential
   gives it to the Rust limbo in the two cases with profiles.
+- 2026-12-29, what LIM-60 and LIM-63 left (LIM-66): a run whose start failed ends without `"teardown":"failed"` and leaves no
+  folder in `runs/`, since a guest that is gone already is what its end is for (`limbo down` by hand still says that there was none);
+  a guest that keeps its disk keeps the version of its machine (`NAME.disk.qcow2.q35`, one `dumpxml` at its first stop); a guest that is to
+  get a device looks at the notes that others left of it; `limbo forget` deletes a `NAME.disk.qcow2.uuid.tmp` that a kill left.
 
 ## The switch: why not a week of shadow mode
 

@@ -256,13 +256,14 @@ pub const SHARE_TAG: &str = "limbo-exchange";
 /// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image; what a machine with UEFI and a
 /// TPM remembers is in the folder that belongs to it ([`machine::dir`]).
 pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
-    domain_xml_on(m, root_disk, None, false, &[], false)
+    domain_xml_on(m, root_disk, None, None, false, &[], false)
 }
 
 /// What of a manifest can be given to QEMU as an open file ([`domain_xml_on`]), and the names it has there for libvirt.
 pub const GIVEN: [&str; 4] = ["image", "seed", "windows", "media"];
 
-/// `uuid`: the one that a guest with a disk of its own keeps (LIM-60); without it libvirt makes one up at each start. `alone`: the
+/// `uuid`: the one that a guest with a disk of its own keeps (LIM-60); without it libvirt makes one up at each start. `q35`: the
+/// version of the machine that such a guest had until now; without it libvirt takes QEMU's newest. `alone`: the
 /// guest's image is known to lie on no other, and libvirt is told so: else it opens the image to look (LIM-61). `given`:
 /// which of [`GIVEN`] the start hands over as open files. Libvirt opens no name for them then, and changes nobody's owner.
 /// `theirs`: others than root have a say in the shared folder, so Limbo stands before virtiofsd ([`crate::share`], LIM-64).
@@ -270,6 +271,7 @@ pub fn domain_xml_on(
     m: &Manifest,
     root_disk: &str,
     uuid: Option<&str>,
+    q35: Option<&str>,
     alone: bool,
     given: &[&str],
     theirs: bool,
@@ -287,7 +289,7 @@ pub fn domain_xml_on(
     if !m.exchange_dir.is_empty() {
         d = d.kid(el("memoryBacking").kid(el("source").ao("type", "memfd")).kid(el("access").ao("mode", "shared")));
     }
-    let mut os = el("os").kid(el("type").at("arch", "x86_64").at("machine", "q35").text("hvm"));
+    let mut os = el("os").kid(el("type").at("arch", "x86_64").at("machine", q35.unwrap_or("q35")).text("hvm"));
     let state = machine::dir(root_disk);
     if m.uefi() {
         os = os

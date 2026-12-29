@@ -189,7 +189,8 @@ real GPU.
   card that is kept on `vfio-pci` for guests counted as one that did not come back. Rules for the rest:
   a note that cannot be written stops the start; one of an earlier boot is void; when it is damaged, or
   a guest has none because an older Limbo started it, a device on `vfio-pci` counts as not come back,
-  as before. A start that finds the note of an earlier guest of its name settles that one first, and is
+  as before. A start that finds the note of an earlier guest of its name, or one of another guest that no
+  longer runs and that names a device of this one (LIM-66), settles that first, and is
   refused with `reboot_required` when the device did not come back from it. `limbo forget` refuses a
   guest whose note is still there.
 - **Audit.** `guest.define` gains `pci`; refusals are `gate.blocked` with the reason;
@@ -536,8 +537,11 @@ for as long as it has its disk:
   each start: a program cannot tell that it was there before.
 - The network card's address comes from the guest's name, so it is the same at each start, and a run has a random name. The disks'
   serial numbers are the ones QEMU gives to each place (`QM00001` and so on), and the other SMBIOS texts are QEMU's and libvirt's:
-  the same in every guest and at each start. Limbo leaves them, since a change would itself be a change of the computer. The
-  machine type (`q35`) is not fixed to a version, so its number can change with an update of QEMU.
+  the same in every guest and at each start. Limbo leaves them, since a change would itself be a change of the computer.
+- The version of its machine stays too (LIM-66): libvirt writes the newest that QEMU has (`pc-q35-9.2`) into a guest's definition,
+  and Limbo keeps that in `NAME.disk.qcow2.q35` at the guest's first stop, so an update of QEMU does not change the machine that
+  Windows sees. QEMU drops versions after some years: a guest whose version is gone gets the newest at its next start, and that one
+  is written down then. Without the file the start takes the version from libvirt, if it still has the guest.
 - `limbo plan` shows no UUID, because it does not look at the disk.
 
 **The key for the CD.** Microsoft's UEFI loader waits a few seconds for a key, and without one nothing is installed. When the

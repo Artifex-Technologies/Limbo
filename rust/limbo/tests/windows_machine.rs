@@ -110,6 +110,8 @@ struct Libvirt {
     /// the UUID that each run of a guest had, and how many were made up here
     uuids: Vec<(String, String)>,
     made_up: usize,
+    /// the versions of `q35` that QEMU has, the newest first; none: libvirt writes down what it was given
+    q35: Vec<&'static str>,
     /// what the firmware writes at the next starts
     firmware: String,
     /// how many machines' states were made here, so each is told from the others
@@ -226,7 +228,8 @@ impl Libvirt {
                         return Err(format!("error: operation failed: domain '{named}' already exists with uuid {old}"));
                     }
                     let xml = if given.is_some() { xml } else { xml.replacen("</name>", &format!("</name>\n  <uuid>{uuid}</uuid>"), 1) };
-                    self.domains.insert(named, xml);
+                    let newest = self.q35.first().unwrap_or(&"q35");
+                    self.domains.insert(named, xml.replacen("machine=\"q35\"", &format!("machine=\"{newest}\""), 1));
                 } else if self.networks.insert(named.clone(), false).is_some() {
                     return Err(format!("error: operation failed: network '{named}' already exists"));
                 }
@@ -381,6 +384,13 @@ impl Runner for Stand {
         let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if a[..] == ["net-list", "--all", "--name"] {
             return Ok(l.networks.keys().cloned().collect::<Vec<_>>().join("\n") + "\n\n");
+        }
+        if a[..] == ["-machine", "help"] {
+            if l.q35.is_empty() {
+                return Err(CmdErr::new(format!("{line}: exit status 1")));
+            }
+            let all = l.q35.iter().map(|v| format!("{v:<20} Standard PC (Q35 + ICH9, 2009)\n")).collect::<String>();
+            return Ok(format!("Supported machines are:\nq35                  Standard PC (alias of {:?})\n{all}", l.q35.first()));
         }
         assert!(a[0] == "list" || a[0] == "dumpxml", "{line}");
         if l.silent {
@@ -770,6 +780,8 @@ fn a_guest_from_before_starts_as_it_did() {
                 format!("virsh define {d}/state/win.domain.xml"),
                 "virsh start limbo-win".into(),
                 "virsh destroy limbo-win".into(),
+                // (the version of its machine, once for each disk: LIM-66)
+                if disposable { String::new() } else { "virsh dumpxml --inactive limbo-win".into() },
                 "virsh undefine limbo-win".into(),
                 "virsh net-destroy limbo-win".into(),
                 "virsh net-undefine limbo-win".into(),
@@ -2955,6 +2967,75 @@ fn a_disposable_guest_is_another_computer_at_each_start() {
         all.sort();
         all.dedup();
         assert!(all.len() == 5 && all.contains(&own), "{all:?}");
+    }
+}
+
+/// An update of QEMU brings a newer machine, and a guest with a disk of its own keeps the one it had (LIM-66), whichever way it ended,
+/// for as long as QEMU has that. Then, and on a new disk, it gets the newest.
+#[test]
+fn a_guest_keeps_the_version_of_its_machine() {
+    const Q35: &str = "win.disk.qcow2.q35";
+    let bios = Win { machine: "", ..NEW };
+    let has = |h: &Host| between(&h.libvirt().domains["limbo-win"], " machine=\"", "\"").unwrap();
+    let written = |h: &Host| std::fs::read_to_string(h.state(Q35)).unwrap_or_default();
+    let new = || {
+        let h = Host::new(On::Bios);
+        h.libvirt().q35 = vec!["pc-q35-9.2", "pc-q35-9.0"];
+        let m = h.manifest(&bios);
+        h.up(&m).unwrap();
+        assert_eq!((has(&h).as_str(), written(&h).as_str()), ("pc-q35-9.2", ""));
+        (h, m)
+    };
+    let updated = |h: &Host| h.libvirt().q35 = vec!["pc-q35-10.1", "pc-q35-9.2"];
+    let (h, m) = new();
+    updated(&h);
+    for _ in 0..3 {
+        h.down(&m).unwrap();
+        assert_eq!(written(&h), "pc-q35-9.2\n");
+        h.up(&m).unwrap();
+        assert_eq!(has(&h), "pc-q35-9.2");
+    }
+    // QEMU does not answer: libvirt will say whether there is such a machine
+    h.down(&m).unwrap();
+    std::fs::write(h.state(Q35), "pc-q35-9.0").unwrap();
+    let all = std::mem::take(&mut h.libvirt().q35);
+    h.up(&m).unwrap();
+    assert_eq!(has(&h), "pc-q35-9.0");
+    h.libvirt().q35 = all;
+    // QEMU has it no longer
+    h.down(&m).unwrap();
+    h.up(&m).unwrap();
+    assert_eq!((has(&h).as_str(), written(&h).as_str()), ("pc-q35-10.1", ""));
+    h.down(&m).unwrap();
+    assert_eq!(written(&h), "pc-q35-10.1\n");
+    // what is no version of it is not given to libvirt
+    std::fs::write(h.state(Q35), "pc-q35-9.2' x='").unwrap();
+    h.up(&m).unwrap();
+    assert_eq!(has(&h), "pc-q35-10.1");
+
+    // nothing was left of it but its definition: the computer was started anew
+    let (h, m) = new();
+    updated(&h);
+    {
+        let mut l = h.libvirt();
+        (l.running, l.networks) = Default::default();
+    }
+    h.up(&m).unwrap();
+    assert_eq!(has(&h), "pc-q35-9.2");
+    // another disk is another computer
+    h.down(&m).unwrap();
+    std::fs::remove_file(h.state("win.disk.qcow2")).unwrap();
+    h.up(&m).unwrap();
+    assert_eq!((has(&h).as_str(), written(&h).as_str()), ("pc-q35-10.1", ""));
+
+    let h = Host::new(On::Bios);
+    h.libvirt().q35 = vec!["pc-q35-9.2"];
+    let m = h.manifest(&Win { disposable: true, ..bios });
+    for _ in 0..2 {
+        h.up(&m).unwrap();
+        assert!(std::fs::read_to_string(h.state("win.domain.xml")).unwrap().contains(" machine=\"q35\""));
+        h.down(&m).unwrap();
+        assert!(!h.left().iter().any(|f| f.ends_with(".q35")));
     }
 }
 

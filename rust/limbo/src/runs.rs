@@ -785,7 +785,7 @@ impl Manager {
                 }
             })();
             let dctx = Ctx::background().with_timeout(Duration::from_millis(TEARDOWN_TIMEOUT_MS));
-            let down = self.engine.down(&dctx, &mf);
+            let down = self.engine.down_run(&dctx, &mf);
             leaked = down.is_err();
             sink = self.engine.sinkhole.as_ref().and_then(|s| s.take(id));
             // (one that may still run is taken down by its record: when the daemon starts next, or by hand)
@@ -877,7 +877,7 @@ impl Manager {
                 disposable: true,
                 ..Manifest::default()
             });
-            if self.engine.down_and_forget(&Ctx::background(), &mf).is_err() {
+            if self.engine.down_and_forget(&Ctx::background(), &mf, true).is_err() {
                 let _ = self.events.emit(events::RUN_ERROR, &id, detail([("code", CODE_TEARDOWN_FAILED), ("during", "startup reap")]));
                 continue;
             }
