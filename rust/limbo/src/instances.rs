@@ -1057,11 +1057,11 @@ impl Service {
     }
 
     /// The snapshots Limbo took of an instance's own disk (LIM-21), oldest first: none before its first start or after
-    /// free-space. Whoever may see the instance may list them.
-    pub fn snapshots(&self, name: &str, c: &Caller) -> Result<Vec<Snapshot>, Refusal> {
-        self.get(name, c)?;
+    /// free-space. Whoever may see the instance may list them. With them how many taken before a start are kept.
+    pub fn snapshots(&self, name: &str, c: &Caller) -> Result<(Vec<Snapshot>, i64), Refusal> {
+        let kept = self.get(name, c)?.overrides.start_snapshots;
         let e = self.load(name)?;
-        Ok(self.own_snapshots(&e.manifest))
+        Ok((self.own_snapshots(&e.manifest), kept))
     }
 
     fn own_snapshots(&self, m: &Manifest) -> Vec<Snapshot> {
@@ -1545,14 +1545,14 @@ mod tests {
         let code = |r: Result<Snapshot, Refusal>| r.map(|_| String::new()).unwrap_or_else(|e| e.code.clone());
 
         // before its first start: no disk of its own
-        assert!(svc.snapshots("lab", &alice).unwrap().is_empty());
+        assert!(svc.snapshots("lab", &alice).unwrap().0.is_empty());
         assert_eq!(code(svc.snapshot("lab", &alice)), CODE_NO_DISK);
 
         let disk = format!("{d}/state/lab.disk.qcow2");
         disk_with(&disk, &["limbo-20261201T120100Z", "made-by-hand", "limbo-20261201T120000Z"]);
-        let ids: Vec<String> = svc.snapshots("lab", &alice).unwrap().into_iter().map(|s| s.id).collect();
+        let ids: Vec<String> = svc.snapshots("lab", &alice).unwrap().0.into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["limbo-20261201T120000Z", "limbo-20261201T120100Z"], "Limbo's own, oldest first");
-        assert_eq!(svc.snapshots("lab", &bob).unwrap().len(), 2, "whoever may see it may list them");
+        assert_eq!(svc.snapshots("lab", &bob).unwrap().0.len(), 2, "whoever may see it may list them");
 
         let taken = svc.snapshot("lab", &alice).unwrap();
         assert!(snapshot_id_ok(&taken.id), "{}", taken.id);

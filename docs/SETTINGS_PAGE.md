@@ -279,7 +279,8 @@ then keeps the disk as it was before, and of the snapshots taken this way the ne
 and count alone against their 8. They are in the same list, with `"before_start": true` and an id that begins with `limbo-start-`,
 and are restored and forgotten like the others. None is taken before the first start, for a guest that libvirt saved with its memory, for a
 held guest, or with less than 5 GB free. A snapshot that cannot be taken never keeps the guest from starting: the start's answer says so
-in `note`. The number is in `overrides` as `start_snapshots`, absent when none is taken.
+in `note`. The number is in `overrides` as `start_snapshots`, absent when none is taken, and always beside the list
+(`{"snapshots": [...], "start_snapshots": 0}`): a Limbo that leaves it out there does not know the setting.
 
 **A Windows guest with UEFI and a TPM** (LIM-54, 2026-12-23, ARCHITECTURE.md section 6): its firmware variables and TPM state are
 one with its disk. A snapshot holds them, a restore brings them back, free-space deletes them. When they are missing (a restore

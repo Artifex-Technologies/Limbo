@@ -2573,12 +2573,12 @@ fn a_cut_in_the_middle_never_leaves_a_mix_that_looks_whole() {
     // a copy without a snapshot on the disk (cut before qemu-img): not offered, and gone at the next one
     let lost = format!("{OWN}.limbo-20200101T000000Z");
     std::fs::create_dir_all(h.state(&format!("{lost}/tpm"))).unwrap();
-    assert_eq!(h.svc.snapshots("win", &root).unwrap().len(), 1);
+    assert_eq!(h.svc.snapshots("win", &root).unwrap().0.len(), 1);
     std::thread::sleep(Duration::from_millis(1100));
     h.cut("qemu-img snapshot -c", || drop(h.svc.snapshot("win", &root)));
     assert!(!machine::exists(&h.state(&lost)));
     // cut right after qemu-img: it is on the disk, and whole
-    let second = h.svc.snapshots("win", &root).unwrap().pop().unwrap().id;
+    let second = h.svc.snapshots("win", &root).unwrap().0.pop().unwrap().id;
     assert_eq!(h.remembers(&format!("{OWN}.{second}")), then);
 
     // a restore cut before the disk changed, and after: the guest does not start, nor is it snapshotted
@@ -2636,7 +2636,7 @@ fn a_cut_in_the_middle_never_leaves_a_mix_that_looks_whole() {
     // forgetting: off the disk first, so a cut leaves only a copy nobody offers
     h.cut("qemu-img snapshot -d", || drop(h.svc.forget_snapshot("win", &second, &root)));
     assert!(machine::exists(&h.state(&format!("{OWN}.{second}"))));
-    assert!(!h.svc.snapshots("win", &root).unwrap().iter().any(|s| s.id == second));
+    assert!(!h.svc.snapshots("win", &root).unwrap().0.iter().any(|s| s.id == second));
 }
 
 /// Free space and remove: what the machine remembers goes with the disk, snapshots' copies too, or stays with it and is named.
@@ -3227,7 +3227,7 @@ fn a_snapshot_is_taken_before_each_start_and_the_newest_few_are_kept() {
         h.svc.stop("win", &root).unwrap();
         (v.note, calls)
     };
-    let names = |h: &Host| h.svc.snapshots("win", &root).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
+    let names = |h: &Host| h.svc.snapshots("win", &root).unwrap().0.into_iter().map(|s| s.id).collect::<Vec<_>>();
     // on before the first start: there is no disk yet to go back to
     assert_eq!(set(&h, 2).unwrap().overrides.start_snapshots, 2);
     assert_eq!((start(&h).1.len(), names(&h).len()), (1, 0));
@@ -3250,7 +3250,7 @@ fn a_snapshot_is_taken_before_each_start_and_the_newest_few_are_kept() {
     assert!(calls[0].starts_with(&format!("qemu-img snapshot -c {new} ")), "{calls:?}");
     assert!(calls[1].starts_with(&format!("qemu-img snapshot -d {} ", old[2])) && calls[2].starts_with("virsh start"), "{calls:?}");
     assert_eq!(h.remembers(&format!("{OWN}.{new}")).0, "before the start", "the machine's variables and TPM are kept with it");
-    let json: Vec<String> = h.svc.snapshots("win", &root).unwrap().iter().map(|s| s.json()).collect();
+    let json: Vec<String> = h.svc.snapshots("win", &root).unwrap().0.iter().map(|s| s.json()).collect();
     assert!(!json[1].contains("before_start") && json[2].ends_with(r#""before_start":true}"#), "{json:?}");
 
     // no room, a qemu-img that fails, and the old one that cannot be removed: said, and nothing else is touched
@@ -3284,7 +3284,9 @@ fn a_snapshot_is_taken_before_each_start_and_the_newest_few_are_kept() {
     for bad in [-1, 6] {
         assert_eq!(set(&h, bad).unwrap_err().code, instances::CODE_OUT_OF_RANGE);
     }
+    assert_eq!(h.svc.snapshots("win", &root).unwrap().1, 2);
     assert!(!set(&h, 0).unwrap().json().contains("start_snapshots"));
+    assert_eq!(h.svc.snapshots("win", &root).unwrap().1, 0);
     std::thread::sleep(Duration::from_millis(1100));
     assert_eq!((start(&h).1.len(), names(&h)), (1, now));
 }
