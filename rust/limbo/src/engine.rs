@@ -421,7 +421,7 @@ struct Files {
     alone: bool,
     /// those that others than root can put something else in the place of: QEMU is given these ([`virt::GIVEN`])
     given: Vec<(&'static str, File)>,
-    /// the read-only shared folder, by device and inode, where others can put another one in its place
+    /// the read-only shared folder, by device and inode, where others than root have a say in what is in it or in its place
     shown: Option<(u64, u64)>,
     /// the UUID of a guest that keeps its disk
     uuid: Option<String>,
@@ -725,7 +725,8 @@ impl Engine {
         let net_xml = virt::network_xml(m);
         let defined = machine::with_port(m, &root_disk, installs);
         let given: Vec<&str> = files.given.iter().map(|(name, _)| *name).collect();
-        let dom_xml = virt::domain_xml_on(&defined, &root_disk, files.uuid.as_deref(), files.alone, &given).map_err(other)?;
+        let dom_xml =
+            virt::domain_xml_on(&defined, &root_disk, files.uuid.as_deref(), files.alone, &given, files.shown.is_some()).map_err(other)?;
         let rules = policy::nft(m).map_err(other)?;
         let net_path = sys::join(&[&self.state_dir, &format!("{g}.network.xml")]);
         let dom_path = sys::join(&[&self.state_dir, &format!("{g}.domain.xml")]);
@@ -1200,7 +1201,8 @@ impl Engine {
     }
 
     /// Root's virtiofsd shows the guest all that is in its read-only shared folder, whosever that is: so the folder is found by no link
-    /// that others can change, and where they can put another one in its place it is told by its device and inode ([`Engine::begin`]).
+    /// that others can change, and where they can put another one in its place, or something in it, it is told by its device and inode
+    /// ([`Engine::begin`]), and shown with the rights of who has that say alone ([`crate::share`]).
     fn share_fits(&self, m: &Manifest) -> Result<Option<(u64, u64)>, EngineErr> {
         let dir = &m.exchange_dir;
         let failed = |why: &str| other(format!("engine: exchange_dir {} {why}, so nothing was started", gotext::quote(dir)));
@@ -1208,7 +1210,7 @@ impl Engine {
         if let Some(link) = way.link {
             return Err(by_their_link("exchange_dir", dir, &link, &m.name));
         }
-        if way.open.is_none() {
+        if way.who.is_none() {
             return Ok(None);
         }
         let at = at.filter(|_| way.end == Some(rustix::fs::FileType::Directory)).ok_or_else(|| failed("is not a folder"))?;

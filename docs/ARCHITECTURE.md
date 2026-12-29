@@ -437,6 +437,13 @@ them before it changes anything, where the computer has them, also when `limbo s
 - a read-only `exchange_dir` in a folder that others can change: virtiofsd takes no open folder, so the guest starts paused,
   `up` compares the folder that virtiofsd shows with the one that it looked at, and the guest runs only when they are the
   same. Otherwise it is taken down before it ran;
+- the same folder, and one that others than root may write to, is shown with the rights of whoever has that say, and not with
+  root's (LIM-64). Libvirt starts `/usr/lib/limbo/virtiofsd`, which is limbo; it lays the folder over a place of root's in a
+  mount namespace of its own, on a mount that knows one owner (an idmapped mount, mount_setattr(2)), and goes on as virtiofsd.
+  The guest reads what belongs to that account, and what everybody may read. A private file of somebody else's, or of root's, is
+  closed to it, also one that is moved there while it runs. Of a folder of root's that a group may write to it reads what the
+  group may. Virtiofsd stays root's process: as the account's own, that account could take hold of it and of the guest's memory.
+  In the guest the files of other accounts belong to nobody (65534). A folder where root alone decides is shown as before;
 - a `console_log` has to be where root alone decides what is there: below /var/lib/limbo, for example. Every folder on the way
   is root's and not writable by others. (The log keeper is one program with one thread: a pipe that somebody puts there would
   hold up every guest that has a log, and nothing that Limbo does ends that wait.) `limbo instance add` says so as well;
@@ -445,12 +452,12 @@ them before it changes anything, where the computer has them, also when `limbo s
   (`data_file`). The last three open that disk alone. `export` gives `qemu-img` the image as the open file that has the
   manifest's checksum, whatever the disk's header says by then.
 
-Three things stay as they are. Root's virtiofsd shows a guest everything in its read-only `exchange_dir`, whosever it is:
-whoever may write to that folder can move into it what they own, not what they may not read, but a folder of somebody else's
-that lies in theirs already can be given that name before the start. A CD of somebody else that lies in one's own folder can
-be named the same way. And a file system of a person's own (FUSE) is closed to root unless `/etc/fuse.conf` has
-`user_allow_other`; with it, a read of such an image can wait as long as that person likes, and only that guest's start waits
-with it.
+Three things stay as they are. A file system that knows no idmapped mounts (NFS, for one, and a home folder of systemd-homed,
+which is one already) shows a guest everything in a read-only `exchange_dir`, whosever it is; libvirt's log of that virtiofsd says
+so. When such a file system is mounted further down in a folder that does know them, the guest sees nothing of what is mounted
+in there. A CD of somebody else that lies in one's own folder can be named, and then given to a guest. And a file system of a
+person's own (FUSE) is closed to root unless `/etc/fuse.conf` has `user_allow_other`; with it, a read of such an image can wait
+as long as that person likes, and only that guest's start waits with it.
 
 **When libvirt does not answer.** Who runs is asked for 20 seconds, as above, and anything else for a minute (LIM-61); a
 question that has no answer is not a no. Nothing is started, changed or deleted then, and `limbo down` takes nothing away. The

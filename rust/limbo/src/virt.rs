@@ -256,7 +256,7 @@ pub const SHARE_TAG: &str = "limbo-exchange";
 /// The libvirt domain. `root_disk` is the overlay the guest boots from, never the base image; what a machine with UEFI and a
 /// TPM remembers is in the folder that belongs to it ([`machine::dir`]).
 pub fn domain_xml(m: &Manifest, root_disk: &str) -> Result<String, String> {
-    domain_xml_on(m, root_disk, None, false, &[])
+    domain_xml_on(m, root_disk, None, false, &[], false)
 }
 
 /// What of a manifest can be given to QEMU as an open file ([`domain_xml_on`]), and the names it has there for libvirt.
@@ -265,7 +265,15 @@ pub const GIVEN: [&str; 4] = ["image", "seed", "windows", "media"];
 /// `uuid`: the one that a guest with a disk of its own keeps (LIM-60); without it libvirt makes one up at each start. `alone`: the
 /// guest's image is known to lie on no other, and libvirt is told so: else it opens the image to look (LIM-61). `given`:
 /// which of [`GIVEN`] the start hands over as open files. Libvirt opens no name for them then, and changes nobody's owner.
-pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: bool, given: &[&str]) -> Result<String, String> {
+/// `theirs`: others than root have a say in the shared folder, so Limbo stands before virtiofsd ([`crate::share`], LIM-64).
+pub fn domain_xml_on(
+    m: &Manifest,
+    root_disk: &str,
+    uuid: Option<&str>,
+    alone: bool,
+    given: &[&str],
+    theirs: bool,
+) -> Result<String, String> {
     let [image, seed, windows, media] = GIVEN.map(|name| given.contains(&name).then_some(name));
     let win = m.os == manifest::OS_WINDOWS;
     let (bus, nic, root_dev) = if win && !m.virtio { ("sata", "e1000e", "sda") } else { ("virtio", "virtio", "vda") };
@@ -375,12 +383,11 @@ pub fn domain_xml_on(m: &Manifest, root_disk: &str, uuid: Option<&str>, alone: b
             .kid(el("model").ao("type", nic)),
     );
     if !m.exchange_dir.is_empty() {
-        let mut fs = el("filesystem")
-            .at("type", "mount")
-            .at("accessmode", "passthrough")
-            .kid(el("driver").ao("type", "virtiofs"))
-            .kid(el("source").ao("dir", &m.exchange_dir))
-            .kid(el("target").ao("dir", SHARE_TAG));
+        let mut fs = el("filesystem").at("type", "mount").at("accessmode", "passthrough").kid(el("driver").ao("type", "virtiofs"));
+        if theirs {
+            fs = fs.kid(el("binary").ao("path", crate::share::SERVER));
+        }
+        fs = fs.kid(el("source").ao("dir", &m.exchange_dir)).kid(el("target").ao("dir", SHARE_TAG));
         if !m.exchange_writable {
             fs = fs.kid(el("readonly"));
         }

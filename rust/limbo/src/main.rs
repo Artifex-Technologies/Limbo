@@ -50,6 +50,10 @@ fn main() {
         eprintln!("limbo: argument {n} is not UTF-8 ({:?}); limbo reads its command line as UTF-8", os_args[n]);
         std::process::exit(2);
     };
+    // started by libvirt in virtiofsd's place (LIM-64)
+    if args.first().is_some_and(|a| a.rsplit('/').next() == Some("virtiofsd")) {
+        std::process::exit(limbo::share::run(&args[1..]));
+    }
     // started under one of Wine's names: Limbo's wine on PATH (LIM-25)
     let args = limbo::cli::wine::shim_args(args);
     let first = args.get(1).map(String::as_str);

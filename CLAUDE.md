@@ -20,6 +20,7 @@ scripts/nicecargo.sh clippy --all-targets && cargo fmt --all --check
 systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 env CARGO_BUILD_JOBS=4 \
   scripts/nicecargo.sh build --release --bins --example usbmon_fake
 cd .. && sh scripts/netns-sinkhole.sh         # no root: the analysis networks' isolation in a throwaway namespace
+sh scripts/share-rights.sh                   # no root: what a guest sees of a person's read-only shared folder (LIM-64)
 sh rust/parity/go-limbo.sh /tmp/limbo-go      # the Go referee, built from the pinned commit 86a479f
 python3 -I rust/parity/cli-differential.py --go /tmp/limbo-go --rs rust/target/release/limbo-rs --out /tmp/lcd
 python3 -I rust/parity/daemon-differential.py --go /tmp/limbo-go --rs rust/target/release/limbo-rs --out /tmp/ld --idle 5
@@ -44,7 +45,7 @@ changing `policy`, `virt`, `engine`, `api`, `runs` or `quarantine` (the scripts 
 `LIMBO_IT_MODES="none"` limits a script to one network mode; `LIMBO_IT_BOOT_WAIT=N` sets the boot wait (x3 s). Run the
 scripts from a copy of the repository while editing: bash reads a script while it runs.
 
-CI (`.github/workflows/rust.yml`, on pull requests and merges to `main` that touch `rust/`, `testdata/`, `packaging/`, `scripts/netns-sinkhole.sh`,
+CI (`.github/workflows/rust.yml`, on pull requests and merges to `main` that touch `rust/`, `testdata/`, `packaging/`, `scripts/netns-sinkhole.sh`, `scripts/share-rights.sh`,
 `VERSION`): fmt, clippy `-D warnings`, the tests, the sinkhole namespace check, the CLI and daemon differential runs against
 the Go referee (with real nft for NFLOG), `cargo audit` (weekly too). Watch a pull request with `gh pr checks N`, a merge by its
 full SHA: `gh run list --commit <sha>`.
