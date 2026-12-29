@@ -31,7 +31,7 @@ fn control_and_agent_have_no_loosening_route_exhaustively() {
     }
 }
 
-/// The Kani harness `user_sock_never_has_verdicts_or_root_routes`.
+/// For user.sock there is this alone: its table is too large for Kani, and these are all 32 cases there are.
 #[test]
 fn user_sock_never_has_verdicts_or_root_routes_exhaustively() {
     for s in all_presents() {

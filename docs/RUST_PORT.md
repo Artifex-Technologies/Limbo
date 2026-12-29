@@ -208,7 +208,7 @@ behaviour differs from Go's, the port carries Go's:
   their routes), `json`, `manifest` (parses, validates and round-trips, or is refused; the XML and rules are made),
   `nflog`. Their bodies also run on stable in `tests/properties.rs` on every `cargo test`.
 - **Kani** (`src/api.rs`, `src/quarantine.rs`, `#[cfg(kani)]`): `control_and_agent_have_no_loosening_route`,
-  `user_sock_never_has_verdicts_or_root_routes`, `a_raise_never_lowers`. CI's `kani` job runs them on every
+  `a_raise_never_lowers` (user.sock's table is too large for it; the test above runs all 32 cases). CI's `kani` job runs them on every
   pull request, with a pinned version (`.github/workflows/rust.yml`); by hand: `cargo kani -p limbo`.
 
 ## Measured (2026-11-10)

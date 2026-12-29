@@ -75,7 +75,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: cargo install --locked kani-verifier --version "$KANI_VERSION" && cargo kani setup
       # each proof has ten minutes: one that has grown too large says so, and the others still have their answer
-      - run: cargo kani -p limbo --output-format terse --jobs 3 -Z unstable-options --harness-timeout 10m
+      - run: cargo kani -p limbo --output-format terse --jobs 2 -Z unstable-options --harness-timeout 10m
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 60
