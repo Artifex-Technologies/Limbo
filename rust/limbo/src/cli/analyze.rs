@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 /// What a sample run does when no command is given.
 pub const DEFAULT_ANALYSIS: &str = "limbo-decompile triage sample; echo; echo '== functions'; limbo-decompile functions sample";
 
-const USAGE: &str = "usage: limbo analyze [--profile P] [--timeout S] [--json] FILE [COMMAND]";
+const USAGE: &str = "usage: limbo analyze [--profile P] [--timeout S] [--json] [--pcap OUT] FILE [COMMAND]";
 
 /// os.CreateTemp(dir, prefix) with Go's names (the prefix, then a random uint32 in decimal) and error texts.
 fn go_create_temp(dir: &str, prefix: &str) -> Result<(std::fs::File, String), String> {
@@ -51,6 +51,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     fs.string("inbox", "/var/lib/limbo/inbox", "Limbo's inbox (as for limbo serve)");
     fs.string("socket", "/run/limbo/admin.sock", "admin socket (root only)");
     fs.bool("json", false, "print the whole result as JSON");
+    fs.string("pcap", "", "keep the guest's network traffic in this new file, for Wireshark");
     let mut stderr = vec![];
     let r = fs.parse(args, &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -61,6 +62,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let (profile, timeout, inbox, sock, as_json) =
         (fs.str("profile"), fs.num("timeout"), fs.str("inbox"), fs.str("socket"), fs.is_true("json"));
     let command = pos.get(1).cloned().unwrap_or_else(|| DEFAULT_ANALYSIS.to_string());
+    let pcap = fs.str("pcap");
     let mut src = std::fs::File::open(&pos[0]).map_err(|e| Fail::Msg(sys::go_path_error("open", &pos[0], &e)))?;
     let (mut tmp, tmp_name) = go_create_temp(&inbox, ".incoming-")
         .map_err(|e| Fail::Msg(format!("the inbox {inbox}: {e} (is limbo serve running, and are you root?)")))?;
@@ -98,9 +100,72 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
         let _ = std::fs::remove_file(&tmp_name);
         return Err(Fail::Msg(format!("rename {tmp_name} {fin}: {}", sys::go_err(&e))));
     }
-    let r = ask(io, &sock, &profile, &command, &name, &sum, timeout, as_json);
+    // (a file that cannot be made is said before a guest is booted for it)
+    let mut kept = if pcap.is_empty() { Ok(None) } else { new_pcap(io, &pcap).map(Some) };
+    let r = match &mut kept {
+        Ok(out) => ask(io, &sock, &profile, &command, &name, &sum, timeout, as_json, out.as_mut().map(|f| (&pcap[..], f))),
+        Err(e) => Err(Fail::Msg(std::mem::take(e))),
+    };
     let _ = std::fs::remove_file(&fin);
+    if matches!(&kept, Ok(Some(f)) if f.metadata().is_ok_and(|m| m.len() == 0)) {
+        let _ = std::fs::remove_file(&pcap);
+    }
     r
+}
+
+fn new_pcap(io: &Io, path: &str) -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| sys::go_path_error("open", path, &e))?;
+    super::act::give_to_sudo_user(io, path);
+    Ok(f)
+}
+
+/// The run's recording (docs/SAMPLES.md "Its traffic as a file") copied to the file asked for, and what it is; the copy is
+/// checked against the hash in the audit log.
+fn copy_pcap(res: &[(String, Value)], path: &str, out: &mut std::fs::File) -> Result<String, String> {
+    let Some(Value::Object(c)) = map_get(res, "capture") else {
+        return Err("the run kept no recording of its traffic".into());
+    };
+    let get = |k: &str| match map_get(c, k) {
+        Some(Value::String(s)) => s.as_str(),
+        _ => "",
+    };
+    let file = get("file");
+    let mut src = std::fs::File::open(file).map_err(|e| sys::go_path_error("open", file, &e))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        let n = src.read(&mut buf).map_err(|e| sys::go_path_error("read", file, &e))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(|e| sys::go_path_error("write", path, &e))?;
+    }
+    let sum = sys::hex(&h.finalize());
+    if sum != get("sha256") {
+        return Err(format!("{path} is not what was recorded (sha256 {sum}, expected {})", get("sha256")));
+    }
+    let mut said = format!(
+        "limbo analyze: {path}: {} packets, sha256 {sum}; the guest's own data, untrusted: open it in Wireshark only",
+        get("packets")
+    );
+    match get("ended") {
+        "run_end" => {}
+        "limit" => said.push_str(&format!(
+            "\nlimbo analyze: the recording stopped at its largest size ({} bytes); later packets are not in it",
+            get("bytes")
+        )),
+        why => said.push_str(&format!("\nlimbo analyze: the recording ended before the run did ({why})")),
+    }
+    if !matches!(get("dropped"), "" | "0") {
+        said.push_str(&format!("\nlimbo analyze: {} packets came too fast to be written and are missing", get("dropped")));
+    }
+    Ok(said)
 }
 
 /// A sinkhole run's part of the result as text: what the guest asked for (network mode sinkhole, docs/SINKHOLE.md).
@@ -148,10 +213,21 @@ pub fn sinkhole_text(sh: &[(String, Value)]) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ask(io: &mut Io, sock: &str, profile: &str, command: &str, name: &str, sum: &str, timeout: i64, as_json: bool) -> Result<(), Fail> {
+fn ask(
+    io: &mut Io,
+    sock: &str,
+    profile: &str,
+    command: &str,
+    name: &str,
+    sum: &str,
+    timeout: i64,
+    as_json: bool,
+    pcap: Option<(&str, &mut std::fs::File)>,
+) -> Result<(), Fail> {
     // json.Marshal of the map: keys sorted
     let body = format!(
-        "{{\"command\":{},\"profile\":{},\"sample\":{},\"timeout_seconds\":{timeout}}}",
+        "{{{}\"command\":{},\"profile\":{},\"sample\":{},\"timeout_seconds\":{timeout}}}",
+        if pcap.is_some() { "\"capture\":true," } else { "" },
         gojson::str_json(command),
         gojson::str_json(profile),
         gojson::str_json(name)
@@ -182,6 +258,12 @@ fn ask(io: &mut Io, sock: &str, profile: &str, command: &str, name: &str, sum: &
         if matches!(map_get(&res, "status"), Some(Value::String(s)) if s == "running") {
             continue;
         }
+        let kept = pcap.map_or(Ok(()), |(path, out)| {
+            // (half a copy is none: what is left empty is removed)
+            let said = copy_pcap(&res, path, out).inspect_err(|_| drop(out.set_len(0)))?;
+            let _ = writeln!(io.err, "{said}");
+            Ok::<(), String>(())
+        });
         if as_json {
             let _ = io.out.write_all(&raw);
             let _ = io.out.write_all(b"\n");
@@ -204,7 +286,7 @@ fn ask(io: &mut Io, sock: &str, profile: &str, command: &str, name: &str, sum: &
                 }
             }
         }
-        return Ok(());
+        return kept.map_err(Fail::Msg);
     }
     Err(Fail::Msg("the run did not finish in time".into()))
 }

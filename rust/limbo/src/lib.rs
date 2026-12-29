@@ -31,6 +31,7 @@ pub mod image;
 pub mod instances;
 pub mod launch;
 pub mod license;
+pub mod netcap;
 pub mod runs;
 pub mod share;
 pub mod sinkhole;

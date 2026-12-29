@@ -379,7 +379,7 @@ fn runs_match_go() {
             let out = match s(&st["op"]).as_str() {
                 "start" => started(&mut ids, m.start_agent(&profile, &command, None, "", timeout)),
                 "bundle" => started(&mut ids, m.start_agent(&profile, &command, Some(bundle), "", timeout)),
-                "sample" => started(&mut ids, m.start_sample(&profile, &command, &s(&st["sample"]), timeout)),
+                "sample" => started(&mut ids, m.start_sample(&profile, &command, &s(&st["sample"]), timeout, false)),
                 "many" => {
                     let mut n = 0;
                     for _ in 0..num("n") {

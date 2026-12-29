@@ -180,6 +180,32 @@ pub fn render(inp: &Input) -> String {
         }
     }
 
+    // sample runs whose traffic was kept (LIM-57): only when there are any
+    let kept: Vec<&&Event> = evs.iter().filter(|e| e.kind == events::CAPTURE_STOP).collect();
+    if !kept.is_empty() {
+        w!("");
+        w!("## Recorded traffic");
+        w!("");
+        w!(
+            "Network traffic of sample runs, as files for Wireshark. **Untrusted**: the guest chose what is in them. The newest {} stay.",
+            crate::netcap::KEEP
+        );
+        w!("");
+        w!("| Time | Guest | File | Packets | SHA-256 | Whole |");
+        w!("| --- | --- | --- | --- | --- | --- |");
+        for e in kept {
+            let g = |k: &str| e.get(k).unwrap_or("?").to_string();
+            let whole = match (g("ended").as_str(), g("dropped").as_str()) {
+                ("run_end", "0") => "yes".to_string(),
+                ("run_end", n) => format!("{n} packets missing"),
+                ("limit", _) => "no: it reached its largest size".into(),
+                (why, _) => format!("no: {why}"),
+            };
+            let row = [g("file"), g("packets"), g("sha256"), whole].map(|v| md(&clip(v.as_bytes(), 160)));
+            w!("| {} | {} | {} |", e.time.utc().rfc3339(), md(&e.guest), row.join(" | "));
+        }
+    }
+
     w!("");
     w!("## Timeline");
     if evs.is_empty() {
@@ -413,6 +439,23 @@ mod tests {
         assert!(r.contains("## Sinkhole"));
         assert!(r.contains("| DNS A callhome.example (udp) |"));
         assert!(r.contains("tcp 198.51.100.7:80 | HTTP: GET /\\|x HTTP/1.1; first bytes: \\`\\</td\\> |"), "{r}");
+    }
+
+    #[test]
+    fn recorded_traffic_only_when_there_is_some() {
+        let stop = |ended: &str, dropped: &str| {
+            let kv = [("file", "/s/captures/r0000beef.pcap"), ("packets", "9"), ("sha256", "ab"), ("ended", ended), ("dropped", dropped)];
+            let events = vec![ev("guest.start", &[]), ev("capture.stop", &kv)];
+            Input { events, skipped: 0, records: vec![], guest: String::new(), since: Time::default(), now: Time::default(), words: false }
+        };
+        let r = render(&stop("run_end", "0"));
+        assert!(r.contains("## Recorded traffic") && r.contains("**Untrusted**"), "{r}");
+        assert!(r.contains(" | 9 | ab | yes |"), "{r}");
+        assert!(render(&stop("run_end", "3")).contains(" | 9 | ab | 3 packets missing |"));
+        assert!(render(&stop("limit", "0")).contains("no: it reached its largest size |"));
+        let mut none = stop("run_end", "0");
+        none.events.pop();
+        assert!(!render(&none).contains("## Recorded traffic"));
     }
 
     /// LIM-23: with --plain the timeline says each event in a sentence, the guest's own words escaped as everywhere.

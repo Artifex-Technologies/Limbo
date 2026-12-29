@@ -129,6 +129,18 @@ A guest in mode `sinkhole` writes no `net.flow` for what it sends: nothing is fo
 these records instead. What its table refuses (ICMP, other IP protocols, IPv6) is `net.blocked` as for any guest. A held
 sinkhole guest gets mode `none`'s table like any other, so it reaches nothing, the sinkhole included, until it is released.
 
+## A sample run's traffic as a file (docs/SAMPLES.md, since 2026-12-29)
+
+Written by `limbo serve` for a sample run that was asked to keep its traffic. All additive: new kinds, every value a string. The
+file's content is the guest's, untrusted; the values here are Limbo's own.
+
+| kind | when | detail |
+| --- | --- | --- |
+| `capture.start` | before the recording starts (after the guest's network exists, before the guest starts) | `file`, `limit` (bytes) |
+| `capture.capped` | the file reached its largest size: the recording stopped, the run goes on | `limit` |
+| `capture.stop` | the file is finished (after the guest's teardown) | `file`, `sha256`, `bytes`, `packets`, `dropped` (packets that came too fast), `ended` (`run_end`, `limit`, or `error: ...`) |
+| `capture.remove` | before a file is removed: more than 16 of them, or one that an ended daemon had not finished | `file`, `reason` |
+
 ## The Settings page (docs/SETTINGS_PAGE.md)
 
 Written by the API server; each carries `principal` (`admin` or `user`) and `peer`.

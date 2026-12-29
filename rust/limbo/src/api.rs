@@ -230,7 +230,7 @@ pub trait RunService: Send + Sync {
     fn get_json(&self, id: &str) -> Option<String>;
     fn bundles(&self) -> bool;
     fn samples(&self) -> bool;
-    fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64) -> Result<String, Refusal>;
+    fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64, capture: bool) -> Result<String, Refusal>;
     fn stop_agent_runs(&self) -> i64;
     /// One of them: whether it was still running, None when there is none with that id.
     fn stop_agent_run(&self, id: &str) -> Option<bool>;
@@ -296,8 +296,8 @@ impl RunService for crate::runs::Manager {
     fn samples(&self) -> bool {
         true
     }
-    fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64) -> Result<String, Refusal> {
-        crate::runs::Manager::start_sample(self, profile, command, sample, timeout)
+    fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64, capture: bool) -> Result<String, Refusal> {
+        crate::runs::Manager::start_sample(self, profile, command, sample, timeout, capture)
     }
     fn stop_agent_runs(&self) -> i64 {
         crate::runs::Manager::stop_agent_runs(self)
@@ -584,8 +584,10 @@ struct SampleReq {
     command: String,
     sample: String,
     timeout_seconds: i64,
+    /// LIM-57: keep the guest's traffic as a file (Go had no such field and refused it as unknown)
+    capture: bool,
 }
-go_struct!(SampleReq as "" { profile: "profile" => "string", command: "command" => "string", sample: "sample" => "string", timeout_seconds: "timeout_seconds" => "int" });
+go_struct!(SampleReq as "" { profile: "profile" => "string", command: "command" => "string", sample: "sample" => "string", timeout_seconds: "timeout_seconds" => "int", capture: "capture" => "bool" });
 
 /// A start's body (LIM-37): none or `{}` starts the instance as it is set; `{"network": "none"}` this once without network.
 #[derive(Default)]
@@ -1034,7 +1036,7 @@ impl Server {
             r#"struct { Profile string "json:\"profile\""; Command string "json:\"command\""; Sample string "json:\"sample\""; TimeoutSeconds int "json:\"timeout_seconds\"" }"#,
         )?;
         let runs = self.runs.as_ref().expect("route exists only with runs");
-        let id = runs.start_sample(&r.profile, &r.command, &r.sample, r.timeout_seconds).map_err(Self::run_fail)?;
+        let id = runs.start_sample(&r.profile, &r.command, &r.sample, r.timeout_seconds, r.capture).map_err(Self::run_fail)?;
         Ok((202, Obj::new().str("id", &id).end()))
     }
 

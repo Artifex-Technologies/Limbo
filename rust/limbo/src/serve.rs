@@ -16,7 +16,7 @@ use crate::instances;
 use crate::quarantine::Store;
 use crate::runs::{self, Manager};
 use crate::virt::{self, Subnets};
-use crate::{exchange, gotext, http, license, osuser, settings, sinkhole, sys, Detail, Refusal};
+use crate::{exchange, gotext, http, license, netcap, osuser, settings, sinkhole, sys, Detail, Refusal};
 use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -451,6 +451,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     eng.subnets = Some(Subnets { path: sys::join(&[&f.state_dir, "subnets.json"]), in_use: None });
     eng.images = Some(Arc::new(Proofs::new(&sys::join(&[&f.state_dir, image::PROOFS_FILE]), 0)));
     eng.sinkhole = Some(Arc::new(sinkhole::Service::new(log.clone())));
+    let recordings = Arc::new(netcap::Service::new(log.clone(), &f.state_dir));
+    recordings.tidy();
+    eng.netcap = Some(recordings);
     let eng = Arc::new(eng);
 
     let mut mgr = Manager::new(&f.profile_dir, &f.state_dir, eng.clone(), Arc::new(runs::Ssh), log.clone());

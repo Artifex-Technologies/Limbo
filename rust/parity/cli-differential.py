@@ -2229,6 +2229,10 @@ INTENDED = [
     ("use a sealed profile with allow_sample (no network,", "use a sealed profile with allow_sample (network none or sinkhole,"),
     # limbo report --plain (LIM-23, 2026-11-25, docs/RUST_PORT.md): the report's flag list names it
     ("    \twrite to this file instead of stdout\n  -since string", "    \twrite to this file instead of stdout\n  -plain\n    \tthe timeline in plain words, one sentence an event\n  -since string"),
+    # limbo analyze --pcap (LIM-57, 2026-12-29, docs/RUST_PORT.md): the command's usage and flag list name it
+    ("limbo analyze [--profile P] [--timeout S] [--json] FILE", "limbo analyze [--profile P] [--timeout S] [--json] [--pcap OUT] FILE"),
+    ("print the whole result as JSON\n  -profile string",
+     "print the whole result as JSON\n  -pcap string\n    \tkeep the guest's network traffic in this new file, for Wireshark\n  -profile string"),
     # limbo settings defaults (LIM-22 and YGG-139, 2026-11-25, docs/RUST_PORT.md): the settings command's usage names it
     ("limbo settings password on|off (root)\n", "limbo settings password on|off (root) | limbo settings defaults CPUS MEMORY_MB (root)\n"),
     # limbo instance snapshots (LIM-21, 2026-12-01, docs/RUST_PORT.md): the instance command's usage and its --yes name them

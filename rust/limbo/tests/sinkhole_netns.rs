@@ -18,7 +18,7 @@
 //!   outside ns: up1 192.0.2.2 (the home router and the internet; 198.51.100.7 on lo answers TCP 80), and a counter of
 //!            every packet that arrives on up1
 
-use limbo::{events, manifest, policy, sinkhole};
+use limbo::{events, manifest, netcap, policy, sinkhole};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
@@ -140,6 +140,49 @@ fn manifest(mode: &str) -> manifest::Manifest {
     manifest::parse(doc.as_bytes()).expect("manifest")
 }
 
+/// The guest's port 22, which Limbo speaks to.
+const SSHD: &str = r#"
+import socket
+l = socket.socket(); l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+l.bind(("10.213.7.2", 22)); l.listen()
+while True:
+    c, _ = l.accept(); c.recv(100); c.sendall(b"GUEST-SSHD"); c.close()
+"#;
+
+/// The file has what the guest sent, to where it sent it (before the table turned it to the sinkhole), and the answers;
+/// the refused packets too; and not Limbo's own connection.
+fn recorded(file: &[u8], kept: &str) {
+    assert!(kept.contains(r#""dropped":"0","ended":"run_end""#), "{kept}");
+    let (mut at, mut all) = (24, vec![]);
+    while at < file.len() {
+        let n = u32::from_le_bytes(file[at + 8..at + 12].try_into().unwrap()) as usize;
+        all.push(&file[at + 16..at + 16 + n]);
+        at += 16 + n;
+    }
+    assert!(kept.contains(&format!(r#""packets":"{}""#, all.len())), "{kept}");
+    let ip = |from: [u8; 4], to: [u8; 4], proto: u8, port: Option<u16>, text: &str| {
+        all.iter().any(|p| {
+            p.len() > 34
+                && p[12..14] == [8, 0]
+                && p[23] == proto
+                && p[26..30] == from
+                && p[30..34] == to
+                && port.is_none_or(|n| p[34..38].chunks(2).any(|c| c == n.to_be_bytes()))
+                && (text.is_empty() || p.windows(text.len()).any(|w| w == text.as_bytes()))
+        })
+    };
+    let (vm, gw, far) = ([10, 213, 7, 2], [10, 213, 7, 1], [198, 51, 100, 7]);
+    assert!(ip(vm, [198, 51, 100, 53], 17, Some(53), "callhome"), "the question, to the server it was sent to");
+    assert!(ip([198, 51, 100, 53], vm, 17, Some(53), "callhome"), "the answer");
+    assert!(ip(vm, far, 6, Some(80), "GET /beacon?id=7"));
+    assert!(ip(far, vm, 6, Some(80), "HTTP/1.1 200 OK"));
+    assert!(ip(vm, far, 6, Some(443), "c2.example"));
+    assert!(ip(vm, [198, 51, 100, 9], 17, Some(4242), "ping"));
+    assert!(ip(vm, far, 1, None, "ping") && ip(vm, far, 47, None, "xxxx"), "what the table refuses is recorded too");
+    assert!(ip(vm, gw, 6, Some(22), ""), "the guest's own try at the host's port 22");
+    assert!(!ip(gw, vm, 6, None, "LIMBO-SSH") && !ip(vm, gw, 6, None, "GUEST-SSHD"), "Limbo's own connection");
+}
+
 /// Packets that reached the outside on up1 (IPv6 link-local chatter aside).
 fn outside_count(o: &Ns) -> u64 {
     let out = o.must("nft list chain inet watch in");
@@ -213,6 +256,19 @@ EOF",
     svc.exe = env!("CARGO_BIN_EXE_limbo-rs").into();
     svc.account = None;
     svc.start(&m).expect("the responder starts");
+    // LIM-57: the same run, recorded; first Limbo's own way into the guest, which is not to be in the file
+    let state = std::env::temp_dir().join(format!("limbo-netns-{}", std::process::id()));
+    let nc = netcap::Service::new(rec.clone(), state.to_str().unwrap());
+    nc.want("sh");
+    nc.begin(&m).expect("the recording starts");
+    let _sshd = Command::new("nsenter")
+        .args(["-t", &guest.pid().to_string(), "-n", "python3", "-I", "-c", SSHD])
+        .stdout(Stdio::null())
+        .spawn()
+        .map(KillOnDrop)
+        .expect("the guest's port 22");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    must("python3 -I -c 'import socket; s = socket.create_connection((\"10.213.7.2\", 22), timeout=2); s.sendall(b\"LIMBO-SSH\"); assert s.recv(20) == b\"GUEST-SSHD\"'");
     let before = outside_count(&outside);
     assert_eq!(probe("dns 198.51.100.53 callhome.example 1"), "answer 10.213.7.1", "DNS to any server is the sinkhole's");
     assert_eq!(probe("dns 10.213.7.1 callhome.example 28"), "nodata rcode=0", "AAAA: no data, so the guest falls back to A");
@@ -225,6 +281,13 @@ EOF",
     assert_eq!(probe("raw 198.51.100.7 47"), "sent");
     std::thread::sleep(std::time::Duration::from_millis(300));
     svc.stop("sh");
+    let kept = nc.take("sh").expect("the recording");
+    let file = std::fs::read(state.join("captures/sh.pcap")).expect("the file");
+    if let Ok(copy) = std::env::var("LIMBO_NETNS_PCAP") {
+        std::fs::write(copy, &file).expect("the copy");
+    }
+    std::fs::remove_dir_all(&state).expect("the state folder");
+    recorded(&file, &kept);
     assert_eq!(outside_count(&outside), before, "a sinkhole guest's packet reached the outside");
     let evs = rec.events.lock().unwrap().clone();
     let find = |kind: &str, pairs: &[(&str, &str)]| {

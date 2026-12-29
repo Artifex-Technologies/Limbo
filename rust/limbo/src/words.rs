@@ -119,6 +119,22 @@ pub fn sentence(e: &Event) -> Option<String> {
             or("tcp", "0"),
             or("udp", "0")
         ),
+        // a sample run's traffic kept as a file
+        "capture.start" => format!("Limbo began to keep the network traffic of {guest} in a file."),
+        "capture.capped" => {
+            format!(
+                "The file with the network traffic of {guest} is full ({} bytes); what came later is not in it.",
+                or("limit", "its limit of")
+            )
+        }
+        "capture.stop" => format!(
+            "The network traffic of {guest} is in {} ({} packets); it is the guest's own data.",
+            or("file", "a file"),
+            or("packets", "some")
+        ),
+        "capture.remove" => {
+            format!("Limbo removed the recording {} to make room or because it was never finished.", or("file", "of a run"))
+        }
         // instances, settings, licenses (Settings' Limbo page)
         "instance.request" => format!(
             "{} asked to {} {guest}{}{}.",

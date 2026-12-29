@@ -8,7 +8,7 @@ use crate::image::{CheckErr, Proofs};
 use crate::manifest::{self, Manifest};
 use crate::quarantine::{self, Holder};
 use crate::virt::{self, Subnets};
-use crate::{detail, disk, exchange, gotext, hostfw, license, machine, policy, sinkhole, sys, Detail};
+use crate::{detail, disk, exchange, gotext, hostfw, license, machine, netcap, policy, sinkhole, sys, Detail};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -400,6 +400,8 @@ pub struct Engine {
     /// The responders of guests in network mode sinkhole; only `limbo serve` has them, so elsewhere such a guest is
     /// refused.
     pub sinkhole: Option<Arc<sinkhole::Service>>,
+    /// The recordings of sample runs' traffic (LIM-57); only `limbo serve` has them.
+    pub netcap: Option<Arc<netcap::Service>>,
     /// What a Windows guest with UEFI and a TPM needs to know of this computer (LIM-54).
     pub uefi: machine::Host,
 }
@@ -516,6 +518,7 @@ impl Engine {
             subnets: None,
             images: None,
             sinkhole: None,
+            netcap: None,
             uefi: machine::Host::default(),
         }
     }
@@ -769,6 +772,9 @@ impl Engine {
             self.prepare_disk(ctx, m, &root_disk, files)?;
             self.virsh(ctx, &["net-define", &net_path])?;
             self.virsh(ctx, &["net-start", &virt::network_name(m)])?;
+            if let Some(nc) = &self.netcap {
+                nc.begin(m).map_err(EngineErr::Other)?;
+            }
             if m.network.mode == manifest::NET_SINKHOLE {
                 if let Some(sh) = &self.sinkhole {
                     sh.start(m).map_err(EngineErr::Other)?;
