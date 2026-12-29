@@ -201,7 +201,7 @@ mod proofs {
     #[kani::unwind(40)]
     fn user_sock_never_has_verdicts_or_root_routes() {
         let s = Present { runs: kani::any(), samples: kani::any(), instances: kani::any(), licenses: kani::any(), exchange: kani::any() };
-        for r in routes(Principal::User, s) {
+        for r in &routes(Principal::User, s) {
             assert!(!matches!(
                 r.id,
                 R::QVerdict
