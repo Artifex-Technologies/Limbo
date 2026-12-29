@@ -58,13 +58,33 @@ pub struct Way {
     pub open: Option<String>,
     /// a link in such a folder, where the way ends: what it leads to is not looked at
     pub link: Option<String>,
+    /// who that is, or, at the end of a way that is root's alone, who else has a say in the folder that is there (LIM-64)
+    pub who: Option<Who>,
+}
+
+/// Who else than root can put something in a folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Who {
+    /// the account that it belongs to, or what is there now
+    Account(u32),
+    /// a group: the folder is root's
+    Group(u32),
+    Everyone,
 }
 
 /// Whether others than root can put something else in a folder in the place of what is there now, which belongs to `there` (None:
 /// there is nothing yet). In a folder like /tmp nobody else can take away what is root's.
-fn others_choose(folder: &rustix::fs::Stat, there: Option<u32>, roots: impl Fn(u32) -> bool) -> bool {
-    let stays = folder.st_mode & 0o1000 != 0 && there.is_some_and(&roots);
-    !roots(folder.st_uid) || folder.st_mode & 0o022 != 0 && !stays
+fn others_choose((uid, gid, mode): (u32, u32, u32), there: Option<u32>, roots: impl Fn(u32) -> bool) -> Option<Who> {
+    if !roots(uid) {
+        return Some(Who::Account(uid));
+    }
+    match there.filter(|_| mode & 0o1000 != 0) {
+        _ if mode & 0o022 == 0 => None,
+        Some(uid) if roots(uid) => None,
+        Some(uid) => Some(Who::Account(uid)),
+        None if mode & 0o002 != 0 || gid == 0 => Some(Who::Everyone),
+        None => Some(Who::Group(gid)),
+    }
 }
 
 /// The way to an absolute path as the computer sees it, from its `root` on ("" for `/`): a service that does not see all of the
@@ -79,6 +99,7 @@ pub fn way(root: &str, path: &str) -> io::Result<Way> {
 pub fn find(root: &str, path: &str) -> io::Result<(Way, Option<OwnedFd>)> {
     let me = rustix::process::geteuid().as_raw();
     let roots = |uid: u32| uid == 0 || uid == me;
+    let of = |st: &rustix::fs::Stat| (st.st_uid, st.st_gid, st.st_mode);
     let from = |r: &str| rustix::fs::open(r, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty());
     let top = match from(if root.is_empty() { "/" } else { root }) {
         Err(_) if me != 0 => from("/")?,
@@ -104,9 +125,11 @@ pub fn find(root: &str, path: &str) -> io::Result<(Way, Option<OwnedFd>)> {
             Err(rustix::io::Errno::NOENT) => None,
             Err(e) => return Err(e.into()),
         };
-        let open = others_choose(&folder, next.as_ref().map(|(st, _)| st.st_uid), roots);
+        let who = others_choose(of(&folder), next.as_ref().map(|(st, _)| st.st_uid), roots);
+        let open = who.is_some();
         if open && way.open.is_none() {
             way.open = Some(if here.is_empty() { "/".into() } else { here.clone() });
+            way.who = who;
         }
         let Some((st, fd)) = next else { return Ok((way, None)) };
         let kind = FileType::from_raw_mode(st.st_mode);
@@ -127,6 +150,9 @@ pub fn find(root: &str, path: &str) -> io::Result<(Way, Option<OwnedFd>)> {
             todo.extend(to.split('/').rev().map(String::from));
         } else if todo.iter().all(String::is_empty) {
             way.end = Some(kind);
+            if kind == FileType::Directory {
+                way.who = way.who.or(others_choose(of(&st), None, roots));
+            }
             return Ok((way, Some(fd)));
         } else if kind != FileType::Directory {
             return Err(rustix::io::Errno::NOTDIR.into());
@@ -573,22 +599,25 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    /// LIM-61: whose what is there is, where only root could make files of two accounts.
+    /// LIM-61, LIM-64: whose what is there is, where only root could make files of two accounts.
     #[test]
     fn only_what_is_roots_stays_in_a_folder_like_tmp() {
-        let mut folder = rustix::fs::stat("/").unwrap();
-        for (uid, mode, there, open) in [
-            (0, 0o755, None, false),
-            (0, 0o755, Some(1000), false),
-            (0, 0o775, Some(0), true),
-            (0, 0o1777, Some(0), false),
-            (0, 0o1777, Some(1000), true),
-            (0, 0o1777, None, true),
-            (1000, 0o755, Some(0), true),
-            (1000, 0o1777, Some(0), true),
+        let (one, team, all) = (Some(Who::Account(1000)), Some(Who::Group(50)), Some(Who::Everyone));
+        for (uid, gid, mode, there, who) in [
+            (0, 0, 0o755, None, None),
+            (0, 50, 0o755, Some(1000), None),
+            (0, 50, 0o775, Some(0), team),
+            (0, 50, 0o775, Some(1000), team),
+            (0, 0, 0o775, Some(0), all),
+            (0, 50, 0o777, None, all),
+            (0, 0, 0o1777, Some(0), None),
+            (0, 0, 0o1777, Some(1000), one),
+            (0, 0, 0o1777, None, all),
+            (1000, 50, 0o755, Some(0), one),
+            (1000, 50, 0o1777, Some(0), one),
+            (1000, 50, 0o1777, Some(2000), one),
         ] {
-            (folder.st_uid, folder.st_mode) = (uid, libc::S_IFDIR | mode);
-            assert_eq!(others_choose(&folder, there, |uid| uid == 0), open, "{uid} {mode:o} {there:?}");
+            assert_eq!(others_choose((uid, gid, libc::S_IFDIR | mode), there, |uid| uid == 0), who, "{uid} {gid} {mode:o} {there:?}");
         }
     }
 
@@ -646,12 +675,14 @@ mod tests {
             ("/sticky/sub/none", None, None, None),
             ("/sticky/none", None, some("/sticky"), None),
         ] {
-            assert_eq!(way(&root, path).unwrap(), Way { end, open, link }, "{path}");
+            let found = way(&root, path).unwrap();
+            assert_eq!(found, Way { end, open, link, who: found.who }, "{path}");
+            assert!(found.who.is_some() || found.open.is_none(), "{path}");
         }
         // another account's own folder (only root can give one away)
         if rustix::process::geteuid().is_root() {
             std::os::unix::fs::chown(format!("{d}/root/mine"), Some(1000), None).unwrap();
-            let theirs = Way { end: file, open: some("/mine"), link: None };
+            let theirs = Way { end: file, open: some("/mine"), link: None, who: Some(Who::Account(1000)) };
             assert_eq!(way(&root, "/mine/file").unwrap(), theirs);
             std::os::unix::fs::chown(format!("{d}/root/mine"), Some(0), None).unwrap();
         }
@@ -667,7 +698,8 @@ mod tests {
         fs::create_dir_all(format!("{root}/theirs/{far}")).unwrap();
         fs::write(format!("{root}/theirs/{far}file"), "x").unwrap();
         symlink(far + "file", format!("{root}/theirs/far")).unwrap();
-        assert_eq!(way(&root, "/theirs/far").unwrap(), Way { end: None, open: some("/theirs"), link: some("/theirs/far") });
+        let far = way(&root, "/theirs/far").unwrap();
+        assert_eq!(far, Way { end: None, open: some("/theirs"), link: some("/theirs/far"), who: far.who });
         assert_eq!(way(&root, "/mine/file/more").unwrap_err().raw_os_error(), Some(libc::ENOTDIR));
         // from the computer's own root, and where that is not for us from here
         assert_eq!(way("", &format!("{d}/outside")).unwrap().end, file);

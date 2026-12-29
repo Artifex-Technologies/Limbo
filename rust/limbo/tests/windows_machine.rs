@@ -1962,6 +1962,10 @@ fn a_guest_does_not_run_with_another_folder_than_the_manifests() {
         assert_eq!(started, starts, "{dir}");
         if why.is_empty() {
             r.unwrap();
+            // LIM-64: what others have a say in is shown by way of Limbo, with their rights
+            let xml = std::fs::read_to_string(h.state("win.domain.xml")).unwrap();
+            let by_limbo = xml.contains("<binary path=\"/usr/lib/limbo/virtiofsd\">");
+            assert_eq!(by_limbo, starts.len() == 2, "{xml}");
             h.down(&m).unwrap();
             h.calls();
         } else {

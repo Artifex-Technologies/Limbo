@@ -32,6 +32,7 @@ pub mod instances;
 pub mod launch;
 pub mod license;
 pub mod runs;
+pub mod share;
 pub mod sinkhole;
 
 pub mod flowmem;

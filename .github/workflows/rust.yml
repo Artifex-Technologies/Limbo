@@ -4,9 +4,9 @@ name: rust
 on:
   push:
     branches: [main] # a pull request's branch is tested by pull_request alone, not twice
-    paths: ["rust/**", "testdata/**", "packaging/**", "scripts/netns-sinkhole.sh", "VERSION", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "testdata/**", "packaging/**", "scripts/netns-sinkhole.sh", "scripts/share-rights.sh", "VERSION", ".github/workflows/rust.yml"]
   pull_request:
-    paths: ["rust/**", "testdata/**", "packaging/**", "scripts/netns-sinkhole.sh", "VERSION", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "testdata/**", "packaging/**", "scripts/netns-sinkhole.sh", "scripts/share-rights.sh", "VERSION", ".github/workflows/rust.yml"]
   schedule:
     - cron: "23 5 * * 1" # the audit weekly, for advisories published after the last change
 permissions:
@@ -53,6 +53,9 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           for m in bridge veth nf_tables nf_nat nft_chain_nat nft_ct nft_redir nft_masq nft_log nfnetlink_log; do sudo modprobe "$m" || true; done
           sh scripts/netns-sinkhole.sh
+      # a read-only shared folder that is somebody's own shows a guest no private file of anybody else's (LIM-64)
+      - name: a guest sees a person's folder with that person's rights
+        run: SUDO=sudo sh scripts/share-rights.sh
       - name: both CLIs on the same scripted socket
         run: python3 -I rust/parity/cli-differential.py --go /tmp/limbo-go --rs rust/target/release/limbo-rs --out /tmp/lcd --require-all
   audit:
