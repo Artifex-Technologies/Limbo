@@ -56,6 +56,7 @@ limbo report --since 7d --out report.md      # Markdown evidence report
 limbo settings show                          # the Settings page's figures (members of limbo-users; docs/SETTINGS_PAGE.md)
 limbo instance start|stop|set NAME ...       # needs the password unless "Ask for my password" is off
 limbo instance start NAME --no-network       # never needs it: no network this start (not with devices or a writable share)
+limbo instance set NAME --start-snapshots 3  # a snapshot before each start, the newest three kept (off: none, as at first)
 limbo instance open NAME                     # a guest with "display": true in a window (started first; closing it leaves it running)
 limbo instance shortcut NAME [--label TEXT]  # put that in the app list ("Windows" for a Windows guest); --remove takes it out
 sudo limbo settings password on|off          # that switch

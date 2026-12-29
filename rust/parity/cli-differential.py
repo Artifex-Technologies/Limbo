@@ -2228,6 +2228,11 @@ INTENDED = [
     ("| free-space NAME [--yes] | add MANIFEST",
      "| free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST"),
     ("free-space: do not ask", "free-space, restore, forget-snapshot: do not ask"),
+    # limbo instance set --start-snapshots (LIM-56, 2026-12-28, docs/RUST_PORT.md): the instance command's usage and flag list name it
+    ("--allow A:tcp:443,...] | free-space NAME", "--allow A:tcp:443,...] [--start-snapshots off|1-5] | free-space NAME"),
+    ('user.sock otherwise (default "/run/limbo/user.sock")\n  -yes\n    \tfree-space',
+     'user.sock otherwise (default "/run/limbo/user.sock")\n  -start-snapshots string\n    \tset: a snapshot before each start, and how many of '
+     "these are kept (1 to 5), or off; those taken by hand always stay\n  -yes\n    \tfree-space"),
     # limbo instance start --no-network (LIM-37, 2026-12-02, docs/RUST_PORT.md): the instance command's usage and flag list name it
     ("| start NAME | stop NAME |", "| start NAME [--no-network] | stop NAME |"),
     ("(with --allow); from the guest's next start\n  -owner string",

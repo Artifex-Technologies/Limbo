@@ -38,6 +38,13 @@ pub const CODE_NO_DISK: &str = "no_disk";
 pub const MAX_SNAPSHOTS: usize = 8;
 /// Limbo's snapshots are named `limbo-YYYYMMDDTHHMMSSZ` (UTC); others in the file (made by hand) are left alone.
 pub const SNAPSHOT_PREFIX: &str = "limbo-";
+/// Those that Limbo takes by itself before a start (LIM-56) are named `limbo-start-YYYYMMDDTHHMMSSZ`: only they are removed again
+/// without being asked.
+pub const START_PREFIX: &str = "limbo-start-";
+/// The most of them that an instance keeps, beside those taken by hand.
+pub const MAX_START_SNAPSHOTS: i64 = 5;
+/// With less than this free no snapshot is taken before a start: from then on what the guest changes takes new room.
+const ROOM_FOR_START_SNAPSHOT: u64 = 5 << 30;
 
 /// A snapshot of an instance's own disk.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,13 +55,19 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn json(&self) -> String {
-        Obj::new().str("id", &self.id).str("taken", &self.taken.rfc3339()).end()
+        let o = Obj::new().str("id", &self.id).str("taken", &self.taken.rfc3339());
+        if self.before_start() { o.bool("before_start", true) } else { o }.end()
+    }
+
+    /// Taken by Limbo itself before a start.
+    pub fn before_start(&self) -> bool {
+        self.id.starts_with(START_PREFIX)
     }
 }
 
-/// A name Limbo gave a snapshot: the prefix, then 8 digits, T, 6 digits, Z.
+/// A name Limbo gave a snapshot: one of the prefixes, then 8 digits, T, 6 digits, Z.
 pub fn snapshot_id_ok(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix(SNAPSHOT_PREFIX) else { return false };
+    let Some(rest) = id.strip_prefix(START_PREFIX).or_else(|| id.strip_prefix(SNAPSHOT_PREFIX)) else { return false };
     let b = rest.as_bytes();
     b.len() == 16 && b[..8].iter().all(u8::is_ascii_digit) && b[8] == b'T' && b[9..15].iter().all(u8::is_ascii_digit) && b[15] == b'Z'
 }
@@ -113,10 +126,13 @@ pub struct Overrides {
     pub clipboard: String,
     pub devices: Option<Vec<String>>,
     pub network: Option<Network>,
+    /// How many snapshots taken before a start are kept (LIM-56); 0: none is taken.
+    pub start_snapshots: i64,
 }
 go_struct!(Overrides as "instances.Overrides" {
     cpus: "cpus" => "int", memory_mb: "memory_mb" => "int", disk_gb: "disk_gb" => "int", shared_folder: "shared_folder" => "string",
     clipboard: "clipboard" => "string", devices: "devices" => "*[]string", network: "network" => "*manifest.Network",
+    start_snapshots: "start_snapshots" => "int",
 });
 
 impl Overrides {
@@ -133,7 +149,7 @@ impl Overrides {
         if let Some(n) = &self.network {
             o = o.raw("network", &n.json());
         }
-        o.end()
+        o.int_omit("start_snapshots", self.start_snapshots).end()
     }
 }
 
@@ -147,10 +163,12 @@ pub struct Change {
     pub clipboard: Option<String>,
     pub devices: Option<Vec<String>>,
     pub network: Option<Network>,
+    pub start_snapshots: Option<i64>,
 }
 go_struct!(Change as "instances.Change" {
     cpus: "cpus" => "*int", memory_mb: "memory_mb" => "*int", disk_gb: "disk_gb" => "*int", shared_folder: "shared_folder" => "*string",
     clipboard: "clipboard" => "*string", devices: "devices" => "*[]string", network: "network" => "*manifest.Network",
+    start_snapshots: "start_snapshots" => "*int",
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -302,6 +320,8 @@ pub struct Service {
     busy: Mutex<HashSet<String>>,
     free: Condvar,
     pub patience: Duration,
+    /// How much is free where a file lies.
+    pub free_bytes: fn(&str) -> std::io::Result<u64>,
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$` (manifest's user rule)
@@ -353,6 +373,7 @@ impl Service {
             events: None,
             license_of: None,
             host_limits: None,
+            free_bytes: sys::free_bytes,
             defaults: None,
             busy: Mutex::default(),
             free: Condvar::new(),
@@ -755,10 +776,16 @@ impl Service {
         self.audit(EVENT_REQUEST, name, c, d)?;
         let ctx = Ctx::background();
         // (one that libvirt saved goes on)
-        if self.guests.defined(&ctx, &m) && matches!(self.guests.saved(&ctx, &m), Ok(false)) {
-            let prev = self.started_from(name).unwrap_or_else(|_| m.clone());
-            let _ = self.guests.down(&ctx, &prev);
+        let mut goes_on = false;
+        if self.guests.defined(&ctx, &m) {
+            goes_on = !matches!(self.guests.saved(&ctx, &m), Ok(false));
+            if !goes_on {
+                let prev = self.started_from(name).unwrap_or_else(|_| m.clone());
+                let _ = self.guests.down(&ctx, &prev);
+            }
         }
+        // (the disk of one that goes on belongs to the memory that libvirt saved with it)
+        let kept = if goes_on { String::new() } else { self.snapshot_before_start(&e, &o, c) };
         drop(alone);
         let begun = self.guests.up(&ctx, &mut m).map_err(|err| {
             let (why, remedy) = match &err {
@@ -782,6 +809,9 @@ impl Service {
         let mut v = self.get(name, c)?;
         if begun {
             v.note = machine::no_key(&format!("limbo instance stop {name}; limbo instance free-space {name}"));
+        }
+        if !kept.is_empty() {
+            v.note = if v.note.is_empty() { kept } else { format!("{} {kept}", v.note) };
         }
         Ok(v)
     }
@@ -975,9 +1005,19 @@ impl Service {
             o.network = Some(n);
             changed.push("network");
         }
+        if let Some(n) = ch.start_snapshots {
+            if !(0..=MAX_START_SNAPSHOTS).contains(&n) {
+                return Err(bad(
+                    format!("choose 1 to {MAX_START_SNAPSHOTS}, or 0 for none"),
+                    format!("snapshots taken before a start: 0 to {MAX_START_SNAPSHOTS} are kept"),
+                ));
+            }
+            o.start_snapshots = n;
+            changed.push("start_snapshots");
+        }
         if changed.is_empty() {
             return Err(bad(
-                "send at least one of cpus, memory_mb, disk_gb, shared_folder, clipboard, devices, network".into(),
+                "send at least one of cpus, memory_mb, disk_gb, shared_folder, clipboard, devices, network, start_snapshots".into(),
                 "nothing to change".into(),
             ));
         }
@@ -1032,7 +1072,9 @@ impl Service {
             .filter(|s| snapshot_id_ok(&s.name))
             .map(|s| Snapshot { id: s.name, taken: Time::from_unix(s.taken, 0).utc() })
             .collect();
-        v.sort_by(|a, b| a.id.cmp(&b.id));
+        // (the time is the end of either kind's name)
+        let when = |s: &Snapshot| s.id[s.id.len() - 16..].to_string();
+        v.sort_by_key(|s| (when(s), s.id.clone()));
         v
     }
 
@@ -1054,8 +1096,7 @@ impl Service {
                 ),
             ));
         }
-        let have = self.own_snapshots(&e.manifest);
-        if have.len() >= MAX_SNAPSHOTS {
+        if self.own_snapshots(&e.manifest).iter().filter(|s| !s.before_start()).count() >= MAX_SNAPSHOTS {
             return Err(refuse(
                 409,
                 CODE_TOO_MANY,
@@ -1063,21 +1104,62 @@ impl Service {
                 format!("instance {} keeps {MAX_SNAPSHOTS} snapshots at most", gotext::quote(name)),
             ));
         }
+        self.keep_as_it_is(&e.manifest, &p, SNAPSHOT_PREFIX, c)
+    }
+
+    /// The snapshot itself, of a disk that nothing uses and that may be snapshotted; `prefix`: which kind it is.
+    fn keep_as_it_is(&self, m: &Manifest, p: &str, prefix: &str, c: &Caller) -> Result<Snapshot, Refusal> {
+        let own = machine::dir(p);
         let now = Time::now().utc();
         let (y, mo, d, h, mi, sec) = now.civil();
-        let id = format!("{SNAPSHOT_PREFIX}{y:04}{mo:02}{d:02}T{h:02}{mi:02}{sec:02}Z");
-        if have.iter().any(|s| s.id == id) {
+        let id = format!("{prefix}{y:04}{mo:02}{d:02}T{h:02}{mi:02}{sec:02}Z");
+        if self.own_snapshots(m).iter().any(|s| s.id == id) {
             return Err(refuse(409, CODE_EXISTS, "try again in a second", format!("snapshot {id} was just taken")));
         }
-        self.audit(EVENT_CHANGE, name, c, detail([("changed", "snapshot"), ("snapshot", &id)]))?;
-        tidy_machines(&p);
-        let copy = machine::snapshot_dir(&p, &id);
+        self.audit(EVENT_CHANGE, &m.name, c, detail([("changed", "snapshot"), ("snapshot", &id)]))?;
+        tidy_machines(p);
+        let copy = machine::snapshot_dir(p, &id);
         let made = if machine::exists(&own) { machine::copy(&own, &copy).map_err(internal) } else { Ok(()) };
-        if let Err(err) = made.and_then(|()| self.snapshot_img("-c", &id, &p)) {
+        if let Err(err) = made.and_then(|()| self.snapshot_img("-c", &id, p)) {
             let _ = machine::remove(&copy);
             return Err(err);
         }
         Ok(Snapshot { id, taken: Time::from_unix(now.unix(), 0).utc() })
+    }
+
+    /// LIM-56: with the setting on, the disk is kept as it is before the guest starts, and of the snapshots taken this way the
+    /// newest few stay. Never a reason not to start: what went wrong is the answer (empty: nothing did, or nothing was to do).
+    /// The caller has the instance's turn and keeps it from being started otherwise.
+    fn snapshot_before_start(&self, e: &Entry, o: &Overrides, c: &Caller) -> String {
+        let m = &e.manifest;
+        let p = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
+        // off; its first start, there is nothing to go back to yet; a held guest's disk is evidence and stays as it is; and what is
+        // not whole does not start: `up` says why
+        if o.start_snapshots <= 0
+            || disk::virtual_size(&p).is_err()
+            || self.hold(&m.name).is_some()
+            || (m.uefi() && !machine::exists(&machine::dir(&p)))
+            || engine::kept_overlay_on(&p, &m.image.path).is_err()
+        {
+            return String::new();
+        }
+        let none = |why: String| format!("No snapshot was taken before this start: {why}.");
+        match (self.free_bytes)(&p) {
+            Ok(free) if free >= ROOM_FOR_START_SNAPSHOT => {}
+            Ok(free) => return none(format!("only {} GB are free, and it takes 5", free >> 30)),
+            Err(err) => return none(format!("how much room is free could not be told ({err})")),
+        }
+        if let Err(err) = self.keep_as_it_is(m, &p, START_PREFIX, c) {
+            return none(err.message);
+        }
+        // the oldest go only once the new one is there
+        let mine: Vec<Snapshot> = self.own_snapshots(m).into_iter().filter(Snapshot::before_start).collect();
+        for old in mine.iter().take(mine.len().saturating_sub(o.start_snapshots as usize)) {
+            if let Err(err) = self.drop_snapshot(m, &p, &old.id, c) {
+                return format!("The old snapshot {} could not be removed: {}.", old.id, err.message);
+            }
+        }
+        String::new()
     }
 
     /// Puts the instance's disk back as it was when a snapshot was taken (`qemu-img snapshot -a`): what changed since is
@@ -1137,9 +1219,13 @@ impl Service {
         let _turn = self.turn(name)?;
         let (e, p, _alone) = self.stopped_disk(name, c)?;
         self.known_snapshot(&e.manifest, name, id)?;
-        self.audit(EVENT_CHANGE, name, c, detail([("changed", "forget_snapshot"), ("snapshot", id)]))?;
-        self.snapshot_img("-d", id, &p)?;
-        machine::remove(&machine::snapshot_dir(&p, id)).map_err(internal)
+        self.drop_snapshot(&e.manifest, &p, id, c)
+    }
+
+    fn drop_snapshot(&self, m: &Manifest, p: &str, id: &str, c: &Caller) -> Result<(), Refusal> {
+        self.audit(EVENT_CHANGE, &m.name, c, detail([("changed", "forget_snapshot"), ("snapshot", id)]))?;
+        self.snapshot_img("-d", id, p)?;
+        machine::remove(&machine::snapshot_dir(p, id)).map_err(internal)
     }
 
     fn known_snapshot(&self, m: &Manifest, name: &str, id: &str) -> Result<(), Refusal> {
@@ -1509,6 +1595,10 @@ mod tests {
         let eight: Vec<String> = (0..8).map(|i| format!("limbo-20261201T1200{i:02}Z")).collect();
         disk_with(&disk, &eight.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(code(svc.snapshot("lab", &alice)), CODE_TOO_MANY);
+        // (those taken before a start do not count)
+        let more = ["limbo-start-20261201T120000Z", "limbo-start-20261202T120000Z"];
+        disk_with(&disk, &eight[..7].iter().map(String::as_str).chain(more).collect::<Vec<_>>());
+        assert_eq!(code(svc.snapshot("lab", &alice)), "");
         *runner.running.lock().unwrap() = "limbo-lab\n".into();
         assert_eq!(code(svc.snapshot("lab", &alice)), CODE_RUNNING);
         assert_eq!(svc.restore("lab", &eight[0], &alice).unwrap_err().code, CODE_RUNNING);
@@ -1518,6 +1608,7 @@ mod tests {
     #[test]
     fn only_limbos_own_snapshot_names_are_taken() {
         assert!(snapshot_id_ok("limbo-20261201T120000Z"));
+        assert!(snapshot_id_ok("limbo-start-20261201T120000Z") && !snapshot_id_ok("limbo-stop-20261201T120000Z"));
         for bad in ["limbo-20261201T120000", "limbo-2026120xT120000Z", "x-20261201T120000Z", "limbo-20261201T120000Z/..", ""] {
             assert!(!snapshot_id_ok(bad), "{bad}");
         }

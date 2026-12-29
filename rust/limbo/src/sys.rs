@@ -336,6 +336,12 @@ pub fn mount_nosuid_nodev(path: &str) -> io::Result<bool> {
     Ok(f.contains(rustix::fs::StatVfsMountFlags::NOSUID) && f.contains(rustix::fs::StatVfsMountFlags::NODEV))
 }
 
+/// How much an ordinary program can still write where `path` lies.
+pub fn free_bytes(path: &str) -> io::Result<u64> {
+    let st = rustix::fs::statvfs(path)?;
+    Ok(st.f_bavail * st.f_frsize)
+}
+
 /// Go's filepath.Clean.
 pub fn clean(p: &str) -> String {
     if p.is_empty() {
