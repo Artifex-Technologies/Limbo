@@ -515,6 +515,17 @@ impl Policy {
         devices.filter(|d| !d.is_empty()).map_or(Noted::Unreadable, Noted::Drivers)
     }
 
+    /// The other guests whose note names a device of this one.
+    pub fn noted_for(&self, m: &Manifest) -> Vec<String> {
+        let ours = m.devices.pci();
+        if ours.is_empty() || self.state_dir.is_empty() {
+            return vec![];
+        }
+        let files = sys::read_dir_sorted(&self.state_dir).unwrap_or_default().into_iter();
+        let guests = files.filter_map(|(f, _)| f.strip_suffix(&format!(".{NOTE}")).map(String::from)).filter(|g| *g != m.name);
+        guests.filter(|g| matches!(self.noted(g), Noted::Drivers(d) if d.iter().any(|(a, _)| ours.contains(a)))).collect()
+    }
+
     /// Once a guest is gone: its devices must be back under the drivers that were written down for it, and else a reboot is needed
     /// ([`Self::block`]). The note is used up by that, and what never got a device has none, so however often a guest is taken down, it
     /// is asked once. `had`: there was a guest. One without a note is from before there were notes, and a device of it that is on

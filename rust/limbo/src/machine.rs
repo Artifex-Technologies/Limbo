@@ -282,9 +282,18 @@ fn remove_file(path: &str) -> Result<(), String> {
     }
 }
 
-/// Deletes all of them, and the guest's UUID and its note of VirtIO: the disk they belong to is gone.
+/// The files beside a guest's own disk that say something of it, and what; each belongs to the disk and goes or stays with it.
+pub fn beside(disk: &str) -> [(String, &'static str); 3] {
+    [
+        (uuid_path(disk), "its UUID"),
+        (virtio_path(disk), "the note that its disk is VirtIO's"),
+        (q35_path(disk), "the version of its machine"),
+    ]
+}
+
+/// Deletes all of them, and what is written down beside the disk they belong to: that is gone.
 pub fn remove_all(disk: &str) -> Result<(), String> {
-    let files = [uuid_path(disk), virtio_path(disk)];
+    let files = beside(disk).map(|f| f.0);
     let failed: Vec<String> =
         folders(disk).iter().map(|d| remove(d)).chain(files.iter().map(|f| remove_file(f))).filter_map(Result::err).collect();
     if failed.is_empty() {
@@ -379,16 +388,24 @@ pub fn uuid(disk: &str) -> Result<Option<String>, String> {
 
 /// Writes it down for good: whole and on the disk, or not at all.
 pub fn keep_uuid(disk: &str, uuid: &str) -> Result<(), String> {
-    let path = uuid_path(disk);
-    let tmp = format!("{path}.tmp");
-    let written = sys::write_file(&tmp, format!("{uuid}\n").as_bytes(), 0o600)
+    keep(&uuid_path(disk), uuid)
+}
+
+/// What [`keep`] writes before it is whole: a kill can leave it.
+pub fn unfinished(path: &str) -> String {
+    format!("{path}.tmp")
+}
+
+fn keep(path: &str, line: &str) -> Result<(), String> {
+    let tmp = unfinished(path);
+    let written = sys::write_file(&tmp, format!("{line}\n").as_bytes(), 0o600)
         .and_then(|()| std::fs::File::open(&tmp)?.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, &path));
+        .and_then(|()| std::fs::rename(&tmp, path));
     written.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        sys::go_path_error("write", &path, &e)
+        sys::go_path_error("write", path, &e)
     })?;
-    sync_dir(&sys::dir(&path))
+    sync_dir(&sys::dir(path))
 }
 
 /// One that says nothing of this computer or its owner: random bits, and the two marks of that kind (RFC 9562, version 4).
@@ -412,13 +429,44 @@ pub(crate) fn uuid_ok(s: &str) -> bool {
         })
 }
 
-/// The UUID in libvirt's definition of a guest, when that guest starts from `disk` (a throwaway one of the same name does not).
-pub fn uuid_in(xml: &str, disk: &str) -> Option<String> {
-    if !xml.contains(&format!("<source file='{disk}'")) {
-        return None;
-    }
+/// The UUID in libvirt's definition of a guest.
+pub fn uuid_in(xml: &str) -> Option<String> {
     let (uuid, _) = xml.split_once("<uuid>")?.1.split_once("</uuid>")?;
     uuid_ok(uuid).then(|| uuid.into())
+}
+
+// ---- the version of its machine ----
+
+/// Beside a guest's own disk: which version of QEMU's `q35` it has had since its first stop (LIM-66).
+pub fn q35_path(disk: &str) -> String {
+    format!("{disk}.q35")
+}
+
+/// The version written down; None when there is none, or nothing that can be one.
+pub fn q35(disk: &str) -> Option<String> {
+    let mut text = String::new();
+    sys::open_plain(&q35_path(disk), false).ok()?.take(100).read_to_string(&mut text).ok()?;
+    Some(text.trim().to_string()).filter(|v| q35_ok(v))
+}
+
+pub fn keep_q35(disk: &str, version: &str) -> Result<(), String> {
+    keep(&q35_path(disk), version)
+}
+
+pub fn forget_q35(disk: &str) {
+    let _ = std::fs::remove_file(q35_path(disk));
+}
+
+/// The version in libvirt's definition of a guest: libvirt writes there what `q35` was when the guest was defined.
+pub fn q35_in(xml: &str) -> Option<String> {
+    let (_, os) = xml.split_once("<type arch='x86_64' machine='")?;
+    Some(os.split_once('\'')?.0.to_string()).filter(|v| q35_ok(v))
+}
+
+/// "pc-q35-10.1".
+fn q35_ok(s: &str) -> bool {
+    let digits = |n: &str| (1..=3).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit());
+    s.strip_prefix("pc-q35-").and_then(|v| v.split_once('.')).is_some_and(|(a, b)| digits(a) && digits(b))
 }
 
 // ---- a Windows guest's disk and network card ----

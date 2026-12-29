@@ -207,7 +207,10 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
         (f, _) => plan.add(&disk, f),
     }
     // so does the UUID that Windows knows the guest by (LIM-60), and the note that its disk is VirtIO's (LIM-55)
-    for (path, what) in [(machine::uuid_path(&disk), "its UUID"), (machine::virtio_path(&disk), "the note that its disk is VirtIO's")] {
+    for (path, what) in machine::beside(&disk) {
+        // (one that a kill left before it was whole belongs to nothing: it goes in any case)
+        let unfinished = machine::unfinished(&path);
+        plan.add(&unfinished, beneath(p.state, &unfinished, "a note that was not written to its end"));
         match beneath(p.state, &path, what) {
             Ok(Some(_)) if plan.stays.iter().any(|(s, _)| *s == disk) => plan.stays.push((path, format!("{what}; it stays with the disk"))),
             f => plan.add(&path, f),
@@ -285,8 +288,8 @@ fn gone_from_libvirt(runner: &dyn Runner, m: &Manifest, record: &str) -> Result<
 fn left_behind(state: &str, name: &str) -> bool {
     let m = Manifest { name: name.into(), ..Manifest::default() };
     let disks = [virt::overlay_name(&m), virt::persistent_disk_name(&m)].map(|d| sys::join(&[state, &d]));
-    let files = |d: &String| [machine::uuid_path(d), machine::virtio_path(d)];
-    disks.iter().any(|d| !machine::folders(d).is_empty() || files(d).iter().any(|f| machine::exists(f)))
+    let files = |d: &String| machine::beside(d).into_iter().any(|(f, _)| machine::exists(&f) || machine::exists(&machine::unfinished(&f)));
+    disks.iter().any(|d| !machine::folders(d).is_empty() || files(d))
 }
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
@@ -623,7 +626,7 @@ mod tests {
     /// and are named either way. Each is enough to know a guest by whose instance was removed, so what that left can be deleted.
     #[test]
     fn the_uuid_and_the_note_of_virtio_go_or_stay_with_the_disk() {
-        for (end, what) in [("uuid", "its UUID"), ("virtio", "the note that its disk is VirtIO's")] {
+        for (end, what) in [("uuid", "its UUID"), ("virtio", "the note that its disk is VirtIO's"), ("q35", "the version of its machine")] {
             let (file, others) = (format!("state/lab.disk.qcow2.{end}"), format!("state/lab-2.disk.qcow2.{end}"));
             let h = Host::new(end);
             for f in [&file, &others] {
@@ -642,6 +645,19 @@ mod tests {
             h.write(&file, "x");
             h.forget("lab", false, None).0.unwrap();
             assert!(!h.has(&file));
+            // what a kill left of writing it goes, also when the disk stays (LIM-66)
+            let cut = format!("{file}.tmp");
+            for disk in [true, false] {
+                h.write(&cut, "x");
+                if disk {
+                    h.write("state/lab.disk.qcow2", "x");
+                }
+                let (r, out) = h.forget("lab", false, None);
+                r.unwrap();
+                assert!(!h.has(&cut) && out.contains("(a note that was not written to its end)"), "{out}");
+                assert_eq!(h.has("state/lab.disk.qcow2"), disk);
+                let _ = std::fs::remove_file(format!("{}/state/lab.disk.qcow2", h.root));
+            }
         }
     }
 
