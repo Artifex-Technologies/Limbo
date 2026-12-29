@@ -1029,13 +1029,16 @@ def setup_cases():
             return bad
         return check
 
-    windows_norm = [(r"  (ok  |NOTE)     (edk2-ovmf|swtpm) [^\n]*\n", ""), (r" (edk2-ovmf|swtpm)\b", "")]
+    windows_norm = [(r"  (ok  |NOTE)     (edk2-ovmf|swtpm) [^\n]*\n", ""), (r" (edk2-ovmf|swtpm)\b", ""),
+                    # doctor's flag --images (LIM-59), which Go's does not have
+                    (r"  -images\n    \t[^\n]*\n", "")]
 
-    def D(name, cmd, args, files, env=None, stdin=b"", ns=True):
+    def D(name, cmd, args, files, env=None, stdin=b"", ns=True, rs_args=None):
         e = {"PATH": "{W}/bin", "FAKE_LOG": "{W}/calls.log", "NS_ETC": "{W}/etc", "NS_VAR": "{W}/var", "NS_SHARE": "{W}/share",
              "NS_SYSUSERS": "{W}/sysusers", "NS_FAKEBIN": "{W}/fakebin", "FAKE_GROUPS": groups}
         e.update(env or {})
         cs.append({"name": name, "cmd": cmd, "args": list(args), "answers": [], "env": e, "stdin": stdin,
+                   "rs_args": list(args if rs_args is None else rs_args),
                    "files": {k: v for k, v in dict(base, **files).items() if v is not None}, "nsrun": ns, "norm": windows_norm,
                    "rs_check": windows_check(files)})
 
@@ -1044,8 +1047,9 @@ def setup_cases():
     D("doctor nothing", "doctor", [], {"bin/": ""})
     D("doctor no groups", "doctor", [], full, {"FAKE_GROUPS": "limbo-agent limbo-users"})
     D("doctor no getent", "doctor", [], {k: v for k, v in full.items() if "getent" not in k})
-    D("doctor profiles", "doctor", [], dict(full, **profiles))
-    D("doctor profiles some missing", "doctor", [], dict(some, **profiles))
+    # (the Rust doctor reads the base images only with --images: LIM-59)
+    D("doctor profiles", "doctor", [], dict(full, **profiles), rs_args=["--images"])
+    D("doctor profiles some missing", "doctor", [], dict(some, **profiles), rs_args=["--images"])
     D("doctor wine on path", "doctor", [], dict(full, **{"bin/wine*": fake("wine")}))
     D("doctor no bwrap pasta nft", "doctor", [], dict(full, **no_sandbox))
     D("doctor some missing no bwrap pasta nft", "doctor", [], dict(some, **no_sandbox))
@@ -1077,7 +1081,10 @@ def setup_cases():
     D("setup sysusers fails", "setup", ["--yes"], dict(full, **{"sysusers/limbo.conf": "x"}), {"FAKE_FAIL_systemd_sysusers": "1"})
     D("setup systemctl fails", "setup", ["--yes"], full, {"FAKE_FAIL_systemctl": "4"})
     D("setup no systemctl", "setup", ["--yes", "--enable-service"], {k: v for k, v in full.items() if "systemctl" not in k})
-    D("setup finished with problems", "setup", ["--yes"], dict(full, **profiles), {"FAKE_GROUPS": ""})
+    # (without the profiles whose image Go's doctor reads: setup has no --images)
+    unread = ("good", "wrong-sum", "a-very-long-profile-name")
+    D("setup finished with problems", "setup", ["--yes"],
+      dict(full, **{k: v for k, v in profiles.items() if not k.endswith(tuple(f"/{n}.json" for n in unread))}), {"FAKE_GROUPS": ""})
     D("setup reads stdin child", "setup", ["--yes"], full, stdin=b"for the child\n")
     return cs
 

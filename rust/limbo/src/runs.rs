@@ -62,6 +62,8 @@ pub const CODE_TEARDOWN_FAILED: &str = "teardown_failed";
 pub const CODE_CONTAINED: &str = "contained";
 pub const CODE_STOPPED: &str = "stopped";
 pub const CODE_MORE: &str = "more";
+/// `limbo doctor` alone: a profile whose base image nobody read for it ([`Manager::read_images`]).
+pub const CODE_IMAGE_UNREAD: &str = "image_unread";
 
 fn new_err(code: &str, remedy: &str, msg: String) -> Refusal {
     Refusal::new(None, code, remedy, msg)
@@ -319,6 +321,9 @@ pub struct Manager {
     pub sample_dir: String,
     pub contained: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     pub images: Arc<Proofs>,
+    /// Whether listing the profiles reads a base image whole when nothing else says that it is right, which takes minutes; without it
+    /// (`limbo doctor`, LIM-59) such a profile is listed among the skipped, as `CODE_IMAGE_UNREAD`.
+    pub read_images: bool,
     st: Mutex<State>,
     scan_mu: Mutex<HashMap<String, String>>,
     /// a gate each run's thread waits on before it starts (tests); None in the daemon
@@ -358,6 +363,7 @@ impl Manager {
             sample_dir: String::new(),
             contained: None,
             images,
+            read_images: true,
             st: Mutex::new(State::default()),
             scan_mu: Mutex::new(HashMap::new()),
             hold_runs: Mutex::new(None),
@@ -909,6 +915,12 @@ impl Manager {
                         Err(e) => skip_for(&e),
                         Ok(()) => match self.engine.check_hardware(&p.manifest) {
                             Err(e) => skip_for(&hardware_err(&e)),
+                            Ok(()) if self.unread(&p) => Skipped {
+                                name: n.clone(),
+                                code: CODE_IMAGE_UNREAD.into(),
+                                reason: p.manifest.image.path.clone(),
+                                remedy: String::new(),
+                            },
                             Ok(()) => {
                                 ok.push((n, p));
                                 continue;
@@ -933,6 +945,11 @@ impl Manager {
         (ok, skipped)
     }
 
+    fn unread(&self, p: &Profile) -> bool {
+        let img = &p.manifest.image;
+        !self.read_images && self.images.known(&sys::clean(&img.path), &img.sha256).is_none()
+    }
+
     fn check_image(&self, p: &Profile) -> Result<(), Refusal> {
         let img = &p.manifest.image;
         let missing = || {
@@ -944,6 +961,9 @@ impl Manager {
         };
         if std::fs::metadata(&img.path).is_err() {
             return Err(missing());
+        }
+        if self.unread(p) {
+            return Ok(());
         }
         match self.images.check_cached(&img.path, &img.sha256).1 {
             Ok(()) => Ok(()),

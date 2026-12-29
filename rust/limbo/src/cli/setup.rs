@@ -68,13 +68,40 @@ fn pad20(s: &str) -> String {
     format!("{s}{}", " ".repeat(20usize.saturating_sub(n)))
 }
 
-/// What realSetupEnv's skippedProfiles finds: the validation profiles that exist but are not offered.
-fn skipped_profiles() -> Vec<runs::Skipped> {
+/// What realSetupEnv's skippedProfiles finds: the validation profiles that exist but are not offered. `images`: also those whose base
+/// image is wrong, which only reading it whole can say where no proof of it is recorded.
+fn skipped_profiles(images: bool) -> Vec<runs::Skipped> {
     let ev: Arc<Recorder> = Arc::new(Recorder::default()); // Go's Manager here has no event log
     let eng = Arc::new(engine::Engine::new(Arc::new(engine::Exec), ev.clone(), ""));
     let mut m = runs::Manager::new("/etc/limbo/validation", "", eng, Arc::new(runs::Ssh), ev);
     m.images = Arc::new(Proofs::new(&sys::join(&[super::local::DAEMON_STATE_DIR, crate::image::PROOFS_FILE]), 0));
+    m.read_images = images;
     m.skipped_all()
+}
+
+/// The lines for the validation profiles: those not offered, and those whose base image was not read (LIM-59).
+/// `root`: this is root, who has the recorded checks.
+fn profile_lines(found: &[runs::Skipped], root: bool) -> String {
+    let (unread, skipped): (Vec<_>, Vec<_>) = found.iter().partition(|s| s.code == runs::CODE_IMAGE_UNREAD);
+    let mut out = String::new();
+    if !skipped.is_empty() {
+        out += "\nValidation profiles that exist but are not offered:\n";
+    }
+    for s in skipped {
+        let name = if s.name.is_empty() { "(unnamed file)" } else { s.name.as_str() };
+        out += &format!("  SKIPPED  {} {}: {}. {}\n", pad20(name), s.code, s.reason, s.remedy);
+    }
+    if !unread.is_empty() {
+        out += "\nValidation profiles whose base image was not checked:\n";
+        for s in unread {
+            out += &format!("  NOTE     {} {}\n", pad20(&s.name), s.reason);
+        }
+        out += "  A check reads the whole image, which can take minutes: limbo doctor --images\n";
+        if !root {
+            out += "  The checks that starts have recorded are root's to read: sudo limbo doctor\n";
+        }
+    }
+    out
 }
 
 /// The lines for what only a new Windows guest needs (LIM-54), a package each: a note with what is not found, never a failure,
@@ -151,8 +178,9 @@ fn doctor_wine(io: &mut Io) {
     }
 }
 
-/// doctor: what is and is not ready; whether Limbo can run guests here. Changes nothing.
-pub fn doctor(io: &mut Io) -> bool {
+/// doctor: what is and is not ready; whether Limbo can run guests here. Changes nothing. `images`: base images without a recorded
+/// check are read whole.
+pub fn doctor(io: &mut Io, images: bool) -> bool {
     let mut ok = true;
     let _ = writeln!(io.out, "Runtime dependencies:");
     let miss = missing();
@@ -188,14 +216,7 @@ pub fn doctor(io: &mut Io) -> bool {
         "groups limbo-heimdall, limbo-agent and limbo-users exist",
         "groups limbo-heimdall / limbo-agent / limbo-users: run `sudo limbo setup` (or install the package so sysusers creates them)",
     );
-    let sk = skipped_profiles();
-    if !sk.is_empty() {
-        let _ = writeln!(io.out, "\nValidation profiles that exist but are not offered:");
-        for s in &sk {
-            let name = if s.name.is_empty() { "(unnamed file)" } else { s.name.as_str() };
-            let _ = writeln!(io.out, "  SKIPPED  {} {}: {}. {}", pad20(name), s.code, s.reason, s.remedy);
-        }
-    }
+    let _ = io.out.write_all(profile_lines(&skipped_profiles(images), io.euid == 0).as_bytes());
     doctor_wine(io);
     if !miss.is_empty() {
         let _ = writeln!(io.out, "\nFix: sudo limbo setup   (installs: {})", to_install(&miss, &windows).join(" "));
@@ -205,11 +226,12 @@ pub fn doctor(io: &mut Io) -> bool {
 
 pub fn doctor_cmd(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("doctor");
+    fs.bool("images", false, "read the base images whose check is not recorded, which can take minutes");
     let mut stderr = vec![];
     let r = parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
     r.map_err(Fail::Msg)?;
-    if !doctor(io) {
+    if !doctor(io, fs.is_true("images")) {
         return Err(Fail::Msg("doctor: Limbo cannot run guests on this system yet".into()));
     }
     Ok(())
@@ -313,7 +335,7 @@ pub fn setup_cmd(args: &[String], io: &mut Io) -> Result<(), Fail> {
             .map_err(|e| Fail::Msg(format!("setup: enabling limbo.service: {e}")))?;
     }
     let _ = writeln!(io.out, "\nSetup finished. Checking:");
-    if !doctor(io) {
+    if !doctor(io, false) {
         return Err(Fail::Msg("setup: finished, but `limbo doctor` still reports problems (above)".into()));
     }
     Ok(())
@@ -352,6 +374,31 @@ mod tests {
         assert_eq!(to_install(&REQUIRED[..1], &machine::NEEDS), ["edk2-ovmf", "libvirt", "swtpm"]);
         assert_eq!(to_install(&[], &machine::NEEDS[3..]), ["swtpm"]);
         assert!(to_install(&[], &[]).is_empty());
+    }
+
+    /// LIM-59: a base image that nobody read is named, with how to have it checked, apart from the profiles that are not offered.
+    #[test]
+    fn doctor_names_the_images_it_did_not_check() {
+        let sk = |name: &str, code: &str, reason: &str, remedy: &str| runs::Skipped {
+            name: name.into(),
+            code: code.into(),
+            reason: reason.into(),
+            remedy: remedy.into(),
+        };
+        let broken = sk("", "profile_invalid", "the profile file could not be read", "fix it");
+        let unread = sk("fedora", runs::CODE_IMAGE_UNREAD, "/images/fedora.qcow2", "");
+        assert_eq!(profile_lines(&[], false), "");
+        let skipped =
+            "\nValidation profiles that exist but are not offered:\n  SKIPPED  (unnamed file)       profile_invalid: the profile \
+                       file could not be read. fix it\n";
+        assert_eq!(profile_lines(std::slice::from_ref(&broken), false), skipped);
+        let both = format!(
+            "{skipped}\nValidation profiles whose base image was not checked:\n  NOTE     fedora               /images/fedora.qcow2\n  \
+             A check reads the whole image, which can take minutes: limbo doctor --images\n"
+        );
+        let found = [unread, broken];
+        assert_eq!(profile_lines(&found, true), both);
+        assert_eq!(profile_lines(&found, false), both + "  The checks that starts have recorded are root's to read: sudo limbo doctor\n");
     }
 
     /// LIM-13: pasta and nft, each found or not, as an ok line or a note (doctor's result does not depend on them).
