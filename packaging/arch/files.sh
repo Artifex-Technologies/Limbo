@@ -9,6 +9,7 @@ limbo_files() {
 	install -Dm644 docs/HOST-FIREWALL.md "$pkgdir/usr/share/doc/$pkgname/HOST-FIREWALL.md"
 	install -Dm644 docs/SINKHOLE.md "$pkgdir/usr/share/doc/$pkgname/SINKHOLE.md"
 	install -Dm644 packaging/arch/limbo.service "$pkgdir/usr/lib/systemd/system/limbo.service"
+	install -Dm644 packaging/arch/limbo-after-update.hook "$pkgdir/usr/share/libalpm/hooks/80-limbo-after-update.hook"
 	install -Dm644 packaging/arch/limbo.sysusers "$pkgdir/usr/lib/sysusers.d/limbo.conf"
 	# The weekly full re-check of base images proven by a full hash (limbo image verify; docs/ARCHITECTURE.md
 	# "Base images: hashed once, proven after"). Enabled here; it does nothing until a start has proven an image.

@@ -4,6 +4,7 @@
 //! themselves (`commands`, compared with the Go binary by rust/parity/cli-differential.py).
 
 pub mod act;
+pub mod after_update;
 pub mod analyze;
 pub mod capture;
 pub mod client;

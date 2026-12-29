@@ -1,0 +1,11 @@
+# Once an update that replaced limbo is in place, limbo.service starts anew as the new version, unless a run is under way
+# (rust/limbo/src/cli/after_update.rs). After systemd's own hooks, which read the new units.
+[Trigger]
+Type = Path
+Operation = Upgrade
+Target = usr/bin/limbo
+
+[Action]
+Description = Checking Limbo's service...
+When = PostTransaction
+Exec = /usr/bin/limbo after-update

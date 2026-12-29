@@ -63,3 +63,17 @@ fn qemu_is_refused_io_uring_whichever_libvirt_daemon_starts_it() {
         "install -Dm644 packaging/arch/limbo-qemu-io-uring.conf \"$pkgdir/usr/lib/systemd/system/$daemon.service.d/limbo-qemu-io-uring.conf\""
     );
 }
+
+/// LIM-44: the hook that runs `limbo after-update` comes with the package's one list of files, after systemd's own hooks, and only
+/// for an update of limbo itself.
+#[test]
+fn the_service_starts_anew_after_an_update() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/arch");
+    let text = std::fs::read_to_string(format!("{dir}/limbo-after-update.hook")).unwrap();
+    let set: Vec<&str> = text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("Description")).collect();
+    let trigger = ["[Trigger]", "Type = Path", "Operation = Upgrade", "Target = usr/bin/limbo", ""];
+    assert_eq!(set, [&trigger[..], &["[Action]", "When = PostTransaction", "Exec = /usr/bin/limbo after-update"]].concat());
+    let files = std::fs::read_to_string(format!("{dir}/files.sh")).unwrap();
+    let line = "limbo-after-update.hook \"$pkgdir/usr/share/libalpm/hooks/80-limbo-after-update.hook\"";
+    assert!(files.contains(line), "the package does not hold it");
+}
