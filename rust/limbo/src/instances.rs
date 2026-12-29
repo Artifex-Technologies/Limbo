@@ -857,7 +857,7 @@ impl Service {
             }
         };
         self.audit(EVENT_REQUEST, name, c, detail([("action", "stop")]))?;
-        if let Err(err) = self.guests.down_and_forget(&ctx, &m) {
+        if let Err(err) = self.guests.down_and_forget(&ctx, &m, false) {
             return Err(refuse(
                 500,
                 CODE_STOP_FAILED,
@@ -905,7 +905,7 @@ impl Service {
                 Ok(_) => continue,
                 Err(e) => return say(format!("libvirt cannot be asked which guests are off, so their networks stay: {}", e.text)),
             }
-            match self.guests.down_and_forget(&Ctx::background().with_timeout(TEAR_DOWN), m) {
+            match self.guests.down_and_forget(&Ctx::background().with_timeout(TEAR_DOWN), m, false) {
                 Ok(()) => say(format!("{name} had stopped by itself: its network and firewall table are removed")),
                 Err(e) => say(format!(
                     "{name} had stopped by itself, but not everything it left could be removed: {e}; to try again: sudo limbo down {}",

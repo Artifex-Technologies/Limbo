@@ -59,6 +59,11 @@ fn no_such_domain(e: &EngineErr) -> bool {
     matches!(e, EngineErr::Cmd(c) if !c.not_found && c.text.contains("error: failed to get domain"))
 }
 
+/// `virsh` found no network of that name, as [`no_such_domain`].
+fn no_such_network(e: &EngineErr) -> bool {
+    matches!(e, EngineErr::Cmd(c) if !c.not_found && c.text.contains("error: failed to get network"))
+}
+
 /// `virsh net-destroy` failed only because the guest's network was not active, as after a restart of the host (LIM-39):
 /// libvirt's answer as the last line, as above. Any other failure is one.
 fn network_not_active(e: &EngineErr, network: &str) -> bool {
@@ -645,7 +650,7 @@ impl Engine {
         // guest had goes with it, by its own manifest: its network may have been another kind, and its disk one to throw away.
         if left {
             let left = load_guest(&self.state_dir, &g).unwrap_or_else(|_| m.clone());
-            let r = self.teardown(ctx, &left);
+            let r = self.teardown(ctx, &left, false);
             if self.networks(ctx)?.contains(&net) {
                 let why = r.err().map(|e| format!(": {e}")).unwrap_or_default();
                 return Err(EngineErr::Other(format!(
@@ -719,7 +724,7 @@ impl Engine {
             }
             (Ok(true), e) => Err(e),
             // (libvirt has read its memory, and the guest that has it now must not run)
-            (Ok(false), e) => match self.teardown(&Ctx::background(), m) {
+            (Ok(false), e) => match self.teardown(&Ctx::background(), m, false) {
                 Err(EngineErr::MayRun(why)) => Err(EngineErr::MayRun(format!("{e}\n{why}"))),
                 _ => Err(e),
             },
@@ -733,9 +738,11 @@ impl Engine {
         let root_disk = sys::join(&[&self.state_dir, &virt::disk_name(m)]);
         let net_xml = virt::network_xml(m);
         let defined = machine::with_port(m, &root_disk, installs);
+        let q35 = self.q35_for(ctx, m);
         let given: Vec<&str> = files.given.iter().map(|(name, _)| *name).collect();
         let dom_xml =
-            virt::domain_xml_on(&defined, &root_disk, files.uuid.as_deref(), files.alone, &given, files.shown.is_some()).map_err(other)?;
+            virt::domain_xml_on(&defined, &root_disk, files.uuid.as_deref(), q35.as_deref(), files.alone, &given, files.shown.is_some())
+                .map_err(other)?;
         let rules = policy::nft(m).map_err(other)?;
         let net_path = sys::join(&[&self.state_dir, &format!("{g}.network.xml")]);
         let dom_path = sys::join(&[&self.state_dir, &format!("{g}.domain.xml")]);
@@ -787,7 +794,7 @@ impl Engine {
             // (what belongs to a guest that someone took down is gone with it)
             Err(e) if e != EngineErr::TakenDown => {
                 let _changing = setting_up.or_else(|| self.changing(&Ctx::background(), g).ok().flatten());
-                match self.teardown(&Ctx::background(), m) {
+                match self.teardown(&Ctx::background(), m, false) {
                     Err(EngineErr::MayRun(why)) => Err(EngineErr::MayRun(format!("{e}\n{why}"))),
                     _ => Err(e),
                 }
@@ -935,21 +942,52 @@ impl Engine {
 
     /// The UUID that the guest with this disk has in libvirt; None when libvirt has no such guest.
     fn libvirts_uuid(&self, ctx: &Ctx, m: &Manifest, disk: &str) -> Result<Option<String>, EngineErr> {
+        Ok(self.definition(ctx, m, disk)?.and_then(|xml| machine::uuid_in(&xml)))
+    }
+
+    /// The version of QEMU's machine that a guest with a disk of its own had until now (LIM-66): an update of QEMU brings a newer one,
+    /// which Windows would see as a change of its computer. None for a new disk or a throwaway one, when nobody knows it, and when
+    /// QEMU no longer has it: the guest gets the newest then, and that is written down at its next stop.
+    fn q35_for(&self, ctx: &Ctx, m: &Manifest) -> Option<String> {
+        let disk = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
+        if m.disposable || !machine::exists(&disk) {
+            return None;
+        }
+        let had = machine::q35(&disk).or_else(|| machine::q35_in(&self.definition(ctx, m, &disk).ok()??))?;
+        let has = self.runner.output(ctx, "qemu-system-x86_64", &s(&["-machine", "help"])).unwrap_or_default();
+        if has.is_empty() || has.lines().any(|l| l.split_whitespace().next() == Some(&had)) {
+            return Some(had);
+        }
+        machine::forget_q35(&disk);
+        None
+    }
+
+    /// Libvirt's definition of the guest with this disk (a throwaway one of the same name has another); None when it has none.
+    fn definition(&self, ctx: &Ctx, m: &Manifest, disk: &str) -> Result<Option<String>, EngineErr> {
         let how = s(&["-c", CONNECT, "dumpxml", "--inactive", &virt::domain_name(m)]);
         match self.runner.output(ctx, "virsh", &how).map_err(EngineErr::Cmd) {
-            Ok(xml) => Ok(machine::uuid_in(&xml, disk)),
+            Ok(xml) => Ok(Some(xml).filter(|xml| xml.contains(&format!("<source file='{disk}'")))),
             Err(e) if no_such_domain(&e) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
-    /// Writes down the UUID of a guest from before Limbo did that, which is about to go from libvirt.
-    fn save_uuid(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+    /// Writes down what only libvirt knows of a guest that is about to go from there: the version of its machine, and the UUID of one
+    /// from before Limbo did that. Only the UUID is worth a stop that does not finish.
+    fn save_known(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         let disk = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
-        if !machine::exists(&disk) || machine::exists(&machine::uuid_path(&disk)) {
+        let [uuid, q35] = [machine::uuid_path(&disk), machine::q35_path(&disk)].map(|f| machine::exists(&f));
+        if !machine::exists(&disk) || (uuid && q35) {
             return Ok(());
         }
-        self.libvirts_uuid(ctx, m, &disk)?.map_or(Ok(()), |uuid| machine::keep_uuid(&disk, &uuid)).map_err(EngineErr::Other)
+        let xml = match self.definition(ctx, m, &disk) {
+            Err(_) if uuid => return Ok(()),
+            xml => xml?.unwrap_or_default(),
+        };
+        if let Some(had) = machine::q35_in(&xml).filter(|_| !q35) {
+            let _ = machine::keep_q35(&disk, &had);
+        }
+        machine::uuid_in(&xml).filter(|_| !uuid).map_or(Ok(()), |uuid| machine::keep_uuid(&disk, &uuid)).map_err(EngineErr::Other)
     }
 
     /// No `qemu-img` opens the image: it would go by the name, and others may have put another file there since it was hashed.
@@ -1005,20 +1043,30 @@ impl Engine {
         // (no stop fails for want of it)
         let _changing = self.changing(ctx, &m.name);
         self.emit(events::GUEST_STOP, &m.name, Detail::new())?;
-        self.teardown(ctx, m)
+        self.teardown(ctx, m, false)
+    }
+
+    /// [`Engine::down`] for the guest of a run, which has gone before when its start failed or when an earlier stop got that far:
+    /// what this is for is reached then, and it is no failure (LIM-66).
+    pub fn down_run(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        let _changing = self.changing(ctx, &m.name);
+        self.emit(events::GUEST_STOP, &m.name, Detail::new())?;
+        self.teardown(ctx, m, true)
     }
 
     /// [`Engine::down`], and once nothing of the guest is left its definitions and manifest copy go as well
     /// ([`Engine::clean_state`]), before a start that waits for this stop writes its own.
-    pub fn down_and_forget(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+    /// `gone`: as in [`Engine::down_run`].
+    pub fn down_and_forget(&self, ctx: &Ctx, m: &Manifest, gone: bool) -> Result<(), EngineErr> {
         let _changing = self.changing(ctx, &m.name);
         self.emit(events::GUEST_STOP, &m.name, Detail::new())?;
-        self.teardown(ctx, m)?;
+        self.teardown(ctx, m, gone)?;
         self.clean_state(m);
         Ok(())
     }
 
-    fn teardown(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+    /// `gone`: a guest or a network that libvirt does not have is no failure.
+    fn teardown(&self, ctx: &Ctx, m: &Manifest, gone: bool) -> Result<(), EngineErr> {
         let mut errs: Vec<String> = vec![];
         let dn = virt::domain_name(m);
         let nn = virt::network_name(m);
@@ -1035,7 +1083,7 @@ impl Engine {
         for step in [&["destroy", dn.as_str()][..], &undefine, &["net-destroy", &nn], &["net-undefine", &nn]] {
             if step[0] == "undefine" {
                 // (the guest stays in libvirt then, off, and the next stop or start takes it from there)
-                if let Err(e) = self.save_uuid(ctx, m) {
+                if let Err(e) = self.save_known(ctx, m) {
                     errs.push(format!("engine: the UUID of {} could not be written down, so libvirt keeps the guest: {e}", m.name));
                     had = true;
                     continue;
@@ -1050,6 +1098,7 @@ impl Engine {
             match r {
                 Err(e) if step[0] == "destroy" && not_running(&e) => {}
                 Err(e) if step[0] == "net-destroy" && network_not_active(&e, &nn) => {}
+                Err(e) if gone && (no_such_domain(&e) || no_such_network(&e)) => {}
                 // (whoever stops a guest that libvirt saved gives up its memory, as that of one that runs)
                 Err(EngineErr::Cmd(e)) if step[0] == "undefine" && e.text.contains("while domain managed save image exists") => {
                     errs.extend(self.virsh(ctx, &[step, &["--managed-save"]].concat()).err().map(|e| e.to_string()));
@@ -1104,10 +1153,25 @@ impl Engine {
     /// cut off may have left a note: that is settled first, and a device that did not come back from it goes to no other.
     fn note_drivers(&self, m: &Manifest) -> Result<(), EngineErr> {
         self.settle_hardware(m, false);
+        self.settle_others(m);
         if m.devices.any() && self.hardware.as_ref().is_some_and(|h| h.blocked()) {
             return Err(EngineErr::Hardware(Refused::RebootNeeded));
         }
         self.note_driver(m, true)
+    }
+
+    /// Another guest whose stop was cut off before its devices were compared left a note of them too (LIM-66): one of them that this
+    /// guest is to get is looked at now, since nobody can tell afterwards whose it was. A guest that runs, or that somebody starts or
+    /// stops at this moment, keeps its note: libvirt gives its device to no second one.
+    fn settle_others(&self, m: &Manifest) {
+        let Some(h) = &self.hardware else { return };
+        for other in h.noted_for(m) {
+            let left = Manifest { name: other, ..Manifest::default() };
+            let Some(_changing) = self.changing_now(&left.name) else { continue };
+            if matches!(self.active(&Ctx::background(), &left), Ok(false)) {
+                self.settle_hardware(&left, false);
+            }
+        }
     }
 
     fn note_driver(&self, m: &Manifest, anew: bool) -> Result<(), EngineErr> {
@@ -1442,6 +1506,12 @@ impl Engine {
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(Some(lock))
+    }
+
+    /// [`Engine::changing`], without waiting: None while someone else has it, or when that cannot be told.
+    fn changing_now(&self, guest: &str) -> Option<sys::FileLock> {
+        let lock = sys::open_lock_file(&sys::join(&[&self.state_dir, STARTS_LOCK])).ok()?;
+        lock.byte(place(guest) + 1, false).ok()?.then_some(lock)
     }
 
     /// The proof that nobody (`limbo up` in a terminal included) is starting a guest now, and that nobody can until it is

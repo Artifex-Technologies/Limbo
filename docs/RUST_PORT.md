@@ -512,6 +512,10 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-29, what LIM-61 and LIM-62 left (LIM-65): while libvirt does not say who runs, an instance's `state` is `unknown` and the status has
   `"libvirt_answers": false` (Go's said `stopped`); an answer of a program with more than 1 MiB is an error, where Go went on with the first
   part; the figures of the disk space are counted through open folders; a start that lets a saved guest go on asks `virsh domif-getlink`.
+- 2026-12-29, what LIM-60 and LIM-63 left (LIM-66): a run whose start failed ends without `"teardown":"failed"` and leaves no
+  folder in `runs/`, since a guest that is gone already is what its end is for (`limbo down` by hand still says that there was none);
+  a guest that keeps its disk keeps the version of its machine (`NAME.disk.qcow2.q35`, one `dumpxml` at its first stop); a guest that is to
+  get a device looks at the notes that others left of it; `limbo forget` deletes a `NAME.disk.qcow2.uuid.tmp` that a kill left.
 
 ## The switch: why not a week of shadow mode
 
