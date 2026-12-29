@@ -242,12 +242,12 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
     }
     // a sample profile that lists folders is no sealed one
     std::fs::write(format!("{}/images/s.bin", h.dir), b"MZ").unwrap();
-    let e = h.m.start_sample("sealed", "file sample", "s.bin", 30).unwrap_err();
+    let e = h.m.start_sample("sealed", "file sample", "s.bin", 30, false).unwrap_err();
     assert!(e.remedy.contains("no shared folder"), "{e:?}");
     // nor is a pipe in the inbox waited for (LIM-61)
     rustix::fs::mknodat(rustix::fs::CWD, format!("{}/images/pipe", h.dir), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
     let (m, (tx, rx)) = (h.m.clone(), std::sync::mpsc::channel());
-    std::thread::spawn(move || tx.send(m.start_sample("sealed", "file sample", "pipe", 30).unwrap_err().message));
+    std::thread::spawn(move || tx.send(m.start_sample("sealed", "file sample", "pipe", 30, false).unwrap_err().message));
     assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), "the sample is not a regular file");
     // nothing reached the stand-ins, and no run started
     assert!(h.runner.calls.lock().unwrap().is_empty());

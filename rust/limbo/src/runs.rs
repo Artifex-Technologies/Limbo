@@ -239,6 +239,8 @@ pub struct RunResult {
     /// What the guest asked the sinkhole for (network mode sinkhole only): `{"totals":{...},"records":[...]}`, every
     /// value a bounded, escaped string the guest controlled in part.
     pub sinkhole: Option<String>,
+    /// The file its traffic was kept in, when that was asked for (LIM-57): where, its SHA-256 and size, how it ended.
+    pub capture: Option<String>,
 }
 
 impl RunResult {
@@ -258,6 +260,9 @@ impl RunResult {
             .str("ended", &self.ended.rfc3339_nano());
         if let Some(sh) = &self.sinkhole {
             o = o.raw("sinkhole", sh);
+        }
+        if let Some(c) = &self.capture {
+            o = o.raw("capture", c);
         }
         o.end()
     }
@@ -420,11 +425,11 @@ impl Manager {
     /// An agent's run (agent.sock): a command, with a bundle of files (an empty one is none) and, since LIM-28, a host
     /// folder from the profile's `share_dirs` shared read-only ("" for none).
     pub fn start_agent(&self, profile: &str, command: &str, bundle: Option<Vec<u8>>, share: &str, timeout: i64) -> Result<String, Refusal> {
-        self.start_logged(profile, command, bundle.filter(|b| !b.is_empty()), None, share, AGENT, timeout)
+        self.start_logged(profile, command, bundle.filter(|b| !b.is_empty()), None, share, AGENT, timeout, false)
     }
 
-    /// One file from root's inbox analysed in a sealed guest (admin socket only).
-    pub fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64) -> Result<String, Refusal> {
+    /// One file from root's inbox analysed in a sealed guest (admin socket only); `capture` keeps the guest's traffic.
+    pub fn start_sample(&self, profile: &str, command: &str, sample: &str, timeout: i64, capture: bool) -> Result<String, Refusal> {
         if !sample_name_ok(sample) || self.sample_dir.is_empty() {
             return Err(new_err(
                 CODE_BAD_REQUEST,
@@ -454,7 +459,7 @@ impl Manager {
                 format!("the sample is empty, unreadable or larger than {MAX_SAMPLE} bytes"),
             ));
         }
-        self.start_logged(profile, command, None, Some(b), "", SAMPLE, timeout)
+        self.start_logged(profile, command, None, Some(b), "", SAMPLE, timeout, capture)
     }
 
     /// Ends every agent run now (Heimdall contained Sarina). Sample runs go on.
@@ -496,8 +501,9 @@ impl Manager {
         share: &str,
         kind: &'static str,
         timeout: i64,
+        capture: bool,
     ) -> Result<String, Refusal> {
-        let r = self.start_inner(profile, command, bundle, sample, share, kind, timeout);
+        let r = self.start_inner(profile, command, bundle, sample, share, kind, timeout, capture);
         if let Err(e) = &r {
             let guest = if profile_name_ok(profile) { profile } else { "" };
             let _ = self.events.emit(events::RUN_ERROR, guest, detail([("code", &e.code)]));
@@ -515,6 +521,7 @@ impl Manager {
         share: &str,
         kind: &'static str,
         timeout: i64,
+        capture: bool,
     ) -> Result<String, Refusal> {
         if kind == AGENT && self.contained.as_ref().is_some_and(|c| c()) {
             return Err(new_err(
@@ -543,6 +550,13 @@ impl Manager {
                     CODE_BAD_REQUEST,
                     "this Limbo cannot carry a sample into a guest",
                     "samples are not supported here".into(),
+                ));
+            }
+            if capture && self.engine.netcap.is_none() {
+                return Err(new_err(
+                    CODE_BAD_REQUEST,
+                    "start the run without capture",
+                    "this Limbo cannot record a guest's traffic".into(),
                 ));
             }
         }
@@ -648,6 +662,7 @@ impl Manager {
             started: Time::now().utc(),
             ended: Time::default(),
             sinkhole: None,
+            capture: None,
         };
         st.results.insert(id.clone(), res);
         let (ctx, cancel) = Ctx::background().with_cancel();
@@ -668,6 +683,9 @@ impl Manager {
         if !share.is_empty() {
             // LIM-28: the folder, read-only, the way an instance's read-only shared folder is (virtiofs, <readonly/>)
             (p.manifest.exchange_dir, p.manifest.exchange_writable) = (share.to_string(), false);
+        }
+        if let Some(nc) = self.engine.netcap.as_ref().filter(|_| capture) {
+            nc.want(&id);
         }
         let spawned = std::thread::Builder::new().name(format!("run-{id}")).stack_size(256 << 10).spawn(move || {
             if let Some(m) = me.upgrade() {
@@ -742,7 +760,7 @@ impl Manager {
         let mut timed_out = false;
         let mut fail: Option<Refusal> = None;
         let mut leaked = false;
-        let mut sink: Option<String> = None;
+        let (mut sink, mut kept): (Option<String>, Option<String>) = (None, None);
         for d in [&runs_dir, &run_dir] {
             if let Err(e) = mkdir_traversable(d) {
                 fail = Some(classify("prepare", &Failure::text(&sys::go_err(&e)), false));
@@ -788,6 +806,7 @@ impl Manager {
             let down = self.engine.down_run(&dctx, &mf);
             leaked = down.is_err();
             sink = self.engine.sinkhole.as_ref().and_then(|s| s.take(id));
+            kept = self.engine.netcap.as_ref().and_then(|n| n.take(id));
             // (one that may still run is taken down by its record: when the daemon starts next, or by hand)
             if !matches!(down, Err(EngineErr::MayRun(_))) {
                 self.engine.clean_state(&mf);
@@ -848,6 +867,7 @@ impl Manager {
         self.finish(id, |r| {
             r.status = status.into();
             r.sinkhole = sink;
+            r.capture = kept;
             r.stdout = sanitize(&out.0);
             r.stderr = sanitize(&out.1);
             r.truncated = out.3;

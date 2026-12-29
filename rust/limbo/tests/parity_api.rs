@@ -123,7 +123,7 @@ impl RunService for PRuns {
     fn samples(&self) -> bool {
         true
     }
-    fn start_sample(&self, profile: &str, _: &str, _: &str, _: i64) -> Result<String, Refusal> {
+    fn start_sample(&self, profile: &str, _: &str, _: &str, _: i64, _: bool) -> Result<String, Refusal> {
         self.start_any(profile)
     }
     fn stop_agent_runs(&self) -> i64 {

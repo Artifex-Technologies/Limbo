@@ -522,6 +522,8 @@ an answer) needs no entry when no fixture or case reaches it.
   then the service went on as the version before, which could not read a newer guest's record, took its DNS question to its own
   gateway for a probe, and had Heimdall hold it (seen on 2026-12-13). It also has the note on libvirt's daemon and io_uring that
   `limbo.install` had, which one of the three copies of that script lacked.
+- 2026-12-29, `limbo analyze --pcap OUT` and `capture` in `POST /v1/sample-runs` (docs/SAMPLES.md "Its traffic as a file"): the
+  command's usage and flag list name it. Without it the request, the output and the state folder are as before.
 
 ## The switch: why not a week of shadow mode
 

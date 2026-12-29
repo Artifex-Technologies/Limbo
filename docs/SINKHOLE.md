@@ -48,6 +48,8 @@ Everything in them that the guest chose (names, bytes, server names, request lin
 only (any other byte as `\xNN`, a backslash doubled), bounded (first bytes: 512 raw bytes, at most 2,048 characters escaped),
 written by the responder that way and checked again by the daemon, and shown labelled as guest data.
 
+The packets themselves can be kept as well: `limbo analyze --pcap OUT` (docs/SAMPLES.md "Its traffic as a file").
+
 ## Profiles
 
 - `examples/malware-analysis.json` (the sealed sample profile `limbo analyze` and Heimdall's immunity use): `none` →

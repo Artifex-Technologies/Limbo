@@ -70,6 +70,14 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **Who:** Heimdall (its local-ports watch; the immunity report), Sarina (a run's result).
 - **Where:** `rust/limbo/src/sinkhole/`.
 
+## A sample run's traffic as a file
+
+- **What:** `POST /v1/sample-runs` takes `"capture": true`; the run's result then carries `capture` (`file`, `sha256`, `bytes`,
+  `packets`, `dropped`, `ended`, every value a string) and the log the kinds `capture.start`, `capture.capped`, `capture.stop` and
+  `capture.remove`. The file is root's, in `/var/lib/limbo/state/captures/`; the newest 16 stay. [SAMPLES.md](SAMPLES.md).
+- **Who:** Heimdall (may ask for it with its sample runs; without the key nothing changes).
+- **Where:** `rust/limbo/src/netcap.rs`.
+
 ## Host policy: the OS's ID
 
 - **What:** device passthrough (PCI and USB) is refused unconditionally when `/etc/os-release` has `ID=lykanos` (or the old
