@@ -244,7 +244,10 @@ fn not_over(ctx: &Ctx, name: &str, args: &[String]) -> Result<(), CmdErr> {
     Err(CmdErr { no_answer: true, ..CmdErr::new(cmd_err(name, args, why, b"")) })
 }
 
-/// Reads what a program writes, on a thread of its own: at most 1 MiB is kept, the rest is read and dropped (Go's limitWriter).
+/// How much of what a program writes is kept.
+const KEPT: usize = 1 << 20;
+
+/// Reads what a program writes, on a thread of its own: at most [`KEPT`] is kept, the rest is read and dropped (Go's limitWriter).
 pub fn reads(from: Option<impl Read + Send + 'static>) -> std::io::Result<std::thread::JoinHandle<Vec<u8>>> {
     std::thread::Builder::new().spawn(move || {
         let (mut b, mut chunk) = (vec![], [0u8; 8192]);
@@ -253,7 +256,7 @@ pub fn reads(from: Option<impl Read + Send + 'static>) -> std::io::Result<std::t
             if n == 0 {
                 break;
             }
-            let room = (1usize << 20).saturating_sub(b.len());
+            let room = KEPT.saturating_sub(b.len());
             b.extend_from_slice(&chunk[..n.min(room)]);
         }
         b
@@ -296,6 +299,10 @@ impl Exec {
         })?;
         let end = wait_limited(ctx, limit(name, args), &mut child).map_err(could_not)?;
         let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+        if end.is_ok() && out.len() >= KEPT {
+            // (a list that was cut says of some guests that they are not there)
+            return Err(CmdErr::new(cmd_err(name, args, "its answer has more than 1 MiB, and only a part of it was kept", &err)));
+        }
         end.map(|()| out).map_err(|(why, no_answer)| CmdErr { no_answer, ..CmdErr::new(cmd_err(name, args, &why, &err)) })
     }
 }
@@ -705,7 +712,9 @@ impl Engine {
             }
             self.not_held(&g)?;
             self.emit(events::GUEST_START, &g, Detail::new())?;
-            self.begin(ctx, m, files)
+            self.begin(ctx, m, files)?;
+            self.link_again(ctx, m);
+            Ok(())
         })();
         let Err(e) = begun else { return Ok(()) };
         match (self.saved(&Ctx::background(), m), e) {
@@ -1378,6 +1387,26 @@ impl Engine {
         self.virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "up"])
     }
 
+    /// A guest that was saved while it was isolated comes back with its link down, also when the verdict was safe: of a guest that
+    /// is saved, a release changes the definition alone, which is not what goes on (LIM-65). It has the firewall of its manifest now, so its link goes up as at a release. A hold that comes
+    /// meanwhile wins: it is written down before it takes the link down, so whichever of the two came last here, the link is down.
+    fn link_again(&self, ctx: &Ctx, m: &Manifest) {
+        let (dom, tap) = (virt::domain_name(m), virt::tap_name(m));
+        let free = || self.holds.as_ref().is_none_or(|h| h.holding(&m.name).is_none());
+        let asked = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "domif-getlink", &dom, &tap]));
+        if !asked.is_ok_and(|said| said.trim().ends_with(" down")) || !free() {
+            return;
+        }
+        // (loosens, so not without its event)
+        if self.emit(events::LINK_UP, &m.name, detail([("interface", &tap)])).is_err() {
+            return;
+        }
+        let _ = self.virsh(ctx, &["domif-setlink", &dom, &tap, "up"]);
+        if !free() {
+            let _ = self.isolate(ctx, m);
+        }
+    }
+
     fn discard_overlay(&self, m: &Manifest) -> Result<(), String> {
         let ov = sys::join(&[&self.state_dir, &virt::overlay_name(m)]);
         match std::fs::metadata(&ov) {
@@ -1620,6 +1649,17 @@ mod tests {
         let same = |b: &str| same_file(&there(""), "home/ann/VMs/win.qcow2", b);
         assert!(same("home/ann/isos/win.qcow2") && !same("home/ann/isos/other.qcow2") && !same("home/ann/isos/none"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// LIM-65: an answer of which a part was dropped is none: guests that are missing in it would count as gone.
+    #[test]
+    fn an_answer_that_was_cut_is_an_error() {
+        let says = |n: usize| {
+            Exec.output(&Ctx::background(), "head", &s(&["-c", &n.to_string(), "/dev/zero"])).map(|a| a.len()).map_err(|e| e.text)
+        };
+        assert_eq!(says(KEPT - 1), Ok(KEPT - 1));
+        let e = says(KEPT + 1).unwrap_err();
+        assert!(e.contains("its answer has more than 1 MiB"), "{e}");
     }
 
     /// LIM-62: a libvirt that takes the question and never answers it holds up nobody for longer than that. A start that was stopped

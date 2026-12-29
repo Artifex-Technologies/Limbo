@@ -469,6 +469,9 @@ fn print_instances(out: &mut dyn Write, raw: &[u8]) -> Result<(), Fail> {
     let mut t = String::from("NAME\tKIND\tSYSTEM\tSTATE\tCPUS\tMEMORY\tNETWORK\tOWN DISK\tBASE\tOWNER\n");
     for r in rows {
         let mut st = r.state.clone();
+        if st == crate::instances::STATE_UNKNOWN {
+            st = "unknown: libvirt does not answer".into();
+        }
         if r.held_by_heimdall {
             st = "held by Heimdall".into();
         }

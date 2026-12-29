@@ -1137,7 +1137,8 @@ impl Server {
         let c = self.caller(cx).0;
         let i = self.inst();
         let (mut total, mut running, mut held) = (0, 0, 0);
-        for v in i.list(&c) {
+        let (list, answered) = i.list_and_answer(&c);
+        for v in list {
             total += 1;
             if v.running {
                 running += 1;
@@ -1147,10 +1148,14 @@ impl Server {
             }
         }
         let inst = Obj::new().int("total", total).int("running", running).int("held", held).end();
+        let mut o = Obj::new();
+        if !answered {
+            // LIM-65: only while it is so; otherwise the answer is as ever
+            o = o.bool("libvirt_answers", false);
+        }
         (
             200,
-            Obj::new()
-                .str("version", VERSION)
+            o.str("version", VERSION)
                 .bool("running", true)
                 .bool("kvm", (self.kvm)())
                 .bool("ask_password", self.ask_password())
