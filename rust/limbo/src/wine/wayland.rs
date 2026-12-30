@@ -126,6 +126,13 @@ pub fn make(compositor: &Path, dir: &Path, app_id: &str, instance_id: &str) -> O
     }
 }
 
+/// A socket's stand-in for tests that look only at its path.
+#[cfg(test)]
+pub fn testing_context(path: &str) -> Context {
+    let socket = PathBuf::from(path);
+    Context { dir: socket.parent().unwrap().to_path_buf(), socket, _close: UnixStream::pair().unwrap().0.into() }
+}
+
 fn make_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     if let Some(parent) = dir.parent() {

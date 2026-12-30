@@ -323,6 +323,10 @@ an answer) needs no entry when no fixture or case reaches it.
   restore | forget-snapshot` and their routes on user.sock and admin.sock. The instance command's usage and its `--yes`
   help name them, so those texts are read with the new parts. The routes are new, so no fixture or differential case asks
   them.
+- 2026-12-30, `limbo instance set NAME --color COLOR|auto` (LIM-74, docs/SETTINGS_PAGE.md): the instance command's usage and flag list
+  and the daemon's remedy for a change that changes nothing name it. An instance's view has `color` after `display`, which the
+  daemon comparison passes over. `limbo launch` and `limbo instance open` start their programs with another environment on a desktop
+  with Wayland's security context; the comparison's made-up hosts have none.
 - 2026-12-28, `limbo instance set NAME --start-snapshots off|1-5` (LIM-56, docs/SETTINGS_PAGE.md): the instance command's usage and
   flag list name it, so those texts are read with the new parts. The daemon's remedy for a change that
   changes nothing names `start_snapshots`, too.

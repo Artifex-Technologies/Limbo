@@ -32,6 +32,7 @@ pub mod image;
 pub mod instances;
 pub mod launch;
 pub mod license;
+pub mod marks;
 pub mod netcap;
 pub mod runs;
 pub mod share;

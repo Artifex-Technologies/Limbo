@@ -11,7 +11,7 @@ use crate::events::{self, Emitter};
 use crate::gotext::{self, quote};
 use crate::hostpolicy::Policy;
 use crate::image::{self, Proofs};
-use crate::manifest::Manifest;
+use crate::manifest::{self, Manifest};
 use crate::quarantine::{OnDisk, Store};
 use crate::virt::{self, Subnets};
 use crate::{detail, disk, gojson, launch, license, machine, sys};
@@ -49,7 +49,7 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
         "down" => return e.down(&ctx, &m).map_err(|e| Fail::Msg(e.to_string())),
         _ => {}
     }
-    let (c, tmp) = prepare_launch(&m, state, &store, log.as_ref(), io)?;
+    let (c, tmp, color) = prepare_launch(&m, state, &store, log.as_ref(), io)?;
     let _cleanup = Remove(tmp);
     let c = launch::with_identity(c, identity);
     if check {
@@ -57,7 +57,12 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
     }
     log.emit(events::APP_LAUNCH, &m.name, detail([("app", &m.app.name)])).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
     let _ = io.out.flush();
-    goexec::run_inherit(&c.args[0], &c.args[1..]).map_err(Fail::Msg)
+    // (a Windows app's window comes through xfreerdp3, an X11 program: nothing can mark that one yet)
+    let (socket, say) = if m.os == manifest::OS_LINUX { crate::marks::socket(&m.name, &color, io.env) } else { (None, None) };
+    if let Some(s) = say {
+        let _ = writeln!(io.err, "{s}");
+    }
+    goexec::run_inherit(&c.args[0], &c.args[1..], |c| crate::marks::on_socket(c, socket.as_ref())).map_err(Fail::Msg)
 }
 
 /// Starts the guest, and says so once when a cut-off installation of Windows does not begin again (LIM-54).
@@ -83,6 +88,7 @@ impl Drop for Remove {
 struct View {
     running: bool,
     address: String,
+    color: String,
     hold: Option<Hold>,
 }
 #[derive(Default)]
@@ -92,7 +98,7 @@ struct Hold {
 }
 crate::go_struct!(Hold as "" { id: "id" => "string", status: "status" => "string" });
 crate::go_struct!(View as "main.launchView" {
-    running: "running" => "bool", address: "address" => "string",
+    running: "running" => "bool", address: "address" => "string", color: "color" => "string",
     hold: "hold" => "*struct { ID string \"json:\\\"id\\\"\"; Status string \"json:\\\"status\\\"\" }",
 });
 
@@ -102,16 +108,16 @@ fn ask_limbo(name: &str) -> Result<View, String> {
 }
 
 /// prepareLaunch: every check launch needs, and the client's command with the known_hosts file it reads.
-fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, io: &Io) -> Result<(launch::Command, String), Fail> {
+fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, io: &Io) -> Result<(launch::Command, String, String), Fail> {
     let refuse = |reason: String| -> Fail {
         let _ = log.emit(events::GATE_BLOCKED, &m.name, detail([("reason", &reason)]));
         Fail::Msg(format!("engine: guest is quarantined: {reason}"))
     };
-    let addr = if io.euid == 0 {
+    let (addr, chosen) = if io.euid == 0 {
         if let Some(rec) = crate::quarantine::Holder::holding(store, &m.name) {
             return Err(refuse(format!("guest is quarantined ({}, {})", rec.id, rec.status)));
         }
-        super::local::guest_address(m, state)?
+        (super::local::guest_address(m, state)?, String::new())
     } else {
         let v = ask_limbo(&m.name).map_err(|e| {
             format!(
@@ -126,7 +132,7 @@ fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, i
         if !v.running || v.address.is_empty() {
             return Err(Fail::Msg(format!("launch: {} is not running", m.name)));
         }
-        v.address
+        (v.address, v.color)
     };
     if let Err(e) = license::check(m) {
         let _ = log.emit(events::GATE_BLOCKED, &m.name, detail([("reason", &e)]));
@@ -144,7 +150,7 @@ fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, i
     sys::write_file(&path, line.as_bytes(), 0o600).map_err(|e| sys::go_path_error("write", &path, &e))?;
     let c = launch::build(&cp, &path)?;
     std::mem::forget(cleanup);
-    Ok((c, path))
+    Ok((c, path, crate::marks::color(&m.name, &chosen).to_string()))
 }
 
 /// os.CreateTemp("", PREFIX+"*"): os.TempDir() ($TMPDIR, else /tmp) joined as Go joins it (no cleaning), a random

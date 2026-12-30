@@ -19,6 +19,8 @@ pub struct Guest {
     pub display: bool,
     /// the hold's record id when the guest is held, else None
     pub hold: Option<String>,
+    /// its windows' color (empty from a Limbo without them)
+    pub color: String,
 }
 
 /// Reads the members `open` needs; a view that is not a JSON object is an error.
@@ -46,7 +48,7 @@ pub fn read_view(raw: &[u8]) -> Result<Guest, String> {
         // anything else in "hold" is not "not held": refuse rather than open a guest that may be held
         Some(_) => Some(String::new()),
     };
-    Ok(Guest { name: s("name"), kind: s("kind"), os: s("os"), running: b("running"), display: b("display"), hold })
+    Ok(Guest { name: s("name"), kind: s("kind"), os: s("os"), running: b("running"), display: b("display"), hold, color: s("color") })
 }
 
 /// What `open` does with a guest.
@@ -224,8 +226,10 @@ pub fn start_with_password(name: &str) -> Result<(), String> {
 }
 
 /// virt-viewer on the guest's screen until its window is closed; the guest keeps running.
-pub fn view(name: &str, label: &str) -> Result<(), String> {
-    match Command::new("virt-viewer").args(viewer_args(name, label)).stdin(Stdio::null()).status() {
+pub fn view(name: &str, label: &str, socket: Option<&crate::wine::wayland::Context>) -> Result<(), String> {
+    let mut viewer = Command::new("virt-viewer");
+    crate::marks::on_socket(&mut viewer, socket);
+    match viewer.args(viewer_args(name, label)).stdin(Stdio::null()).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("virt-viewer: {s}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -251,7 +255,15 @@ mod tests {
     use super::*;
 
     fn g(display: bool, hold: Option<&str>, running: bool, kind: &str) -> Guest {
-        Guest { name: "win11".into(), kind: kind.into(), os: "windows".into(), running, display, hold: hold.map(String::from) }
+        Guest {
+            name: "win11".into(),
+            kind: kind.into(),
+            os: "windows".into(),
+            running,
+            display,
+            hold: hold.map(String::from),
+            color: String::new(),
+        }
     }
 
     #[test]
