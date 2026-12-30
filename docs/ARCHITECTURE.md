@@ -682,8 +682,7 @@ without; it names no drive letter, which nobody could know. The guest does not s
   same files as the ones for Server 2022; the network driver for Windows 11 needs functions that Windows 10 does not have, and
   Limbo does not know which Windows is on an ISO. Two versions of one driver must not be there together.
 - Not taken: the guest agent (a door between the guest and the computer), and the drivers for memory ballooning, the serial port,
-  random numbers and input. Nothing here uses them. The display driver (`viogpudo`) is left out too: over SPICE, a guest's screen
-  follows the window's size only when an agent in the guest is connected, and Limbo gives a screen no channel for one.
+  random numbers and input. Nothing here uses them. The display driver (`viogpudo`) is left out too, for the reason under "No agent in the guest".
 
 **What does not fit is refused** before anything is changed. `limbo seed` refuses a manifest with `"virtio": true` when it gets no
 `--virtio-win`. `limbo up` refuses (`gate.blocked`, and `limbo plan` prints it)
@@ -728,6 +727,23 @@ if its manifest says so; a program can see either, and both say that it is in QE
   had not been flushed. In 2,000 cuts with trimming nothing that had been flushed was lost and the qcow2 was never damaged, as in 2,000
   without. (Unlike without, a block that was trimmed and not flushed yet can hold anything after a cut, as on an SSD.) The same check
   with the flushes left out found damage at once. The writes came one after another, never several at once.
+
+### No agent in the guest (LIM-68, 2026-12-29)
+
+A guest has no channel to the computer but its screen, its network and what its profile gives it. Two were in question:
+
+- **QEMU's guest agent.** Every guest had a channel for it until now, and nothing used it: Limbo asks no agent, and its seeds install
+  none. It was not harmless for that: a program in the guest only has to open the port, and libvirt's daemon, which is root, connects by
+  itself and reads what it says. The channel is gone.
+- **The SPICE agent**, with which a guest's screen would follow the size of its window. Limbo does not have it, and that stays. QEMU
+  reads the agent's messages and hands them to the viewer, which runs in the person's own account with nothing around it. They are the
+  way of the clipboard and of dropped files as well. Both can be turned off, but what reads the messages stays within the guest's
+  reach, for a convenience: the viewer shows the screen larger or smaller as its window is, and Windows' own display settings change
+  its size. Should it be wanted one day: a `spicevmc` channel for guests with `"display": true` whose profile asks for it, with
+  `<clipboard copypaste="no"/>` and `<filetransfer enable="no"/>` on the screen.
+
+An installed guest sees one device less at its next start: the serial controller that carried the channel. The disk's place on the
+PCI bus moves by one and the network card's stays (asked of libvirt 12.10 with both definitions), so a Linux guest keeps the name of its network.
 
 ## 7. Components
 
