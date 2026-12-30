@@ -13,12 +13,12 @@ pub const VERSION: &str = crate::api::VERSION;
 /// limbo.service's state folder.
 pub const DAEMON_STATE_DIR: &str = "/var/lib/limbo/state";
 
-const USAGE: &str = "usage: limbo <validate|plan|seed|up|launch|down|address|export|screenshot|capture|version> <manifest> [args] | limbo serve | limbo quarantine ... | limbo report | limbo doctor | limbo setup | limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE | limbo settings|instance|license|exchange ... | limbo image list|verify | limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch";
+const USAGE: &str = "usage: limbo <validate|plan|seed|up|launch|down|address|export|screenshot|capture|version> <manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo serve | limbo quarantine ... | limbo report | limbo doctor | limbo setup | limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE | limbo settings|instance|license|exchange ... | limbo image list|verify | limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch";
 
 /// The commands main.go's `run` handled before its manifest flag set that main.rs and commands.rs run.
 const OWN_SWITCH: [&str; 6] = ["serve", "quarantine", "settings", "instance", "license", "exchange"];
 
-/// `limbo` with no command, `version`, `validate`, `plan`, `seed`, `address`, `report`, `analyze`, `image`, `doctor`, `setup`, `passthrough`, `wine`, `wine-tools` (LIM-9), `virtio-win` (LIM-55), `forget` (LIM-34), `disks` (LIM-71) and any command Go does not know; None
+/// `limbo` with no command, `version`, `validate`, `plan`, `seed`, `address`, `report`, `analyze`, `image`, `doctor`, `setup`, `passthrough`, `wine`, `wine-tools` (LIM-9), `virtio-win` (LIM-55), `forget` (LIM-34), `disks` (LIM-71), `new` (LIM-72) and any command Go does not know; None
 /// for the rest.
 pub fn run(cmd: Option<&str>, args: &[String], io: &mut Io) -> Option<Result<(), Fail>> {
     let Some(cmd) = cmd else { return Some(Err(Fail::Msg(USAGE.into()))) };
@@ -46,6 +46,9 @@ pub fn run(cmd: Option<&str>, args: &[String], io: &mut Io) -> Option<Result<(),
     }
     if cmd == "forget" {
         return Some(super::forget::run(args, io));
+    }
+    if cmd == "new" {
+        return Some(super::new::run(args, io));
     }
     if cmd == "disks" {
         return Some(super::disks::run(args, io));
@@ -140,7 +143,16 @@ fn parse(cmd: &str, args: &[String], io: &mut Io) -> Result<Opts, Fail> {
 }
 
 fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
-    let o = parse(cmd, args, io)?;
+    let mut o = parse(cmd, args, io)?;
+    // a guest of `limbo new` by its name
+    if cmd == "launch" && io.euid != 0 {
+        if let Some((manifest, identity)) = o.pos.first().and_then(|n| super::new::by_name(n, io)) {
+            o.pos[0] = manifest;
+            if o.identity.is_empty() {
+                o.identity = identity;
+            }
+        }
+    }
     if o.pos.is_empty() {
         return Err(Fail::Msg(format!("{cmd}: manifest path required")));
     }

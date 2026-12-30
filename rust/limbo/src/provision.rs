@@ -26,7 +26,7 @@ pub fn private_cd<E: From<String>>(iso: &str, pack: impl FnOnce() -> Result<(), 
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9+._-]*$`
-fn pkg_ok(p: &str) -> bool {
+pub fn pkg_ok(p: &str) -> bool {
     let b = p.as_bytes();
     !b.is_empty() && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'_' | b'-'))
 }

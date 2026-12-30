@@ -16,6 +16,7 @@ pub mod report;
 pub mod settings;
 
 pub mod disk;
+pub mod distros;
 pub mod hostfw;
 pub mod machine;
 pub mod pinned;

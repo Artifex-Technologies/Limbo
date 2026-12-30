@@ -39,6 +39,8 @@ describes.
 (cd rust && cargo build --release --locked)  # rust/target/release/limbo-rs is limbo (the package installs it as /usr/bin/limbo)
 limbo doctor                                 # what is installed, what is missing
 sudo limbo setup                             # installs libvirt, QEMU, UEFI and a TPM for Windows guests, ... (Limbo ships without them)
+limbo new                                    # a Linux guest in one go: choose Arch, Debian, Fedora or Ubuntu; image checked
+limbo launch NAME                            # a terminal in that guest, as a window on this desktop
 limbo plan examples/analysis-linux.json      # safe anywhere: prints what `up` would apply
 sudo limbo up examples/analysis-linux.json   # Linux host with libvirt + nftables
 limbo address examples/analysis-linux.json   # its address (given at up)
