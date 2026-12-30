@@ -322,7 +322,7 @@ manifest keeps `os` as an explicit field so this can be revisited if the
 hardware situation ever changes.
 
 [macos-parallels-build-vms](https://github.com/paullalonde/macos-parallels-build-vms)
-stays in the README as a **reference for how unattended guest builds are
+stays in [REFERENCES.md](REFERENCES.md) as a **reference for how unattended guest builds are
 structured** (scripted install, answer files, provisioning, snapshot as the
 output). The ideas translate to Windows and Linux guests on libvirt; none of its
 Parallels or macOS specifics do.
@@ -1440,11 +1440,9 @@ Not built or not verified:
 
 - **Windows guests**: installed and run for real on the old machine only (section 6); on the one
   with UEFI and a TPM no Windows has been installed yet.
-- `limbo launch` (waypipe/FreeRDP) has not opened a window: waypipe is not installed
-  on the owner's PC or in the guest images, and the tests run without a display.
-  `limbo launch --check` was run for real (2026-11-05): the gates, the address, and
-  ssh with the pinned host key work, and a wrong pin is refused; what is left for a
-  real window is waypipe on both sides and a Wayland session.
+- `limbo launch` has not opened a window on a real screen. Tried on 2026-12-30: a terminal from each of the four guests of `limbo
+  new` through waypipe, and a window with its guest's frame and name, both on a compositor without a screen. FreeRDP, for Windows
+  guests, has not been run.
 - A real model's advisory quality, and Sarina choosing to call `limbo_validate`
   well. Everything model-facing was tested with a fake model that records requests.
 - Heimdall's response to a real guest's network and outbox events. Since 2026-11-05
