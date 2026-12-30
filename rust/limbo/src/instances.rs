@@ -10,7 +10,7 @@ use crate::gotime::Time;
 use crate::image::CheckErr;
 use crate::manifest::{self, Allow, Manifest, Network};
 use crate::quarantine::Holder;
-use crate::{detail, disk, go_struct, gotext, machine, sys, virt, Detail, Refusal};
+use crate::{detail, disk, go_struct, gotext, machine, marks, sys, virt, Detail, Refusal};
 use std::collections::HashSet;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Condvar, Mutex};
@@ -130,11 +130,13 @@ pub struct Overrides {
     pub network: Option<Network>,
     /// How many snapshots taken before a start are kept (LIM-56); 0: none is taken.
     pub start_snapshots: i64,
+    /// The color of its windows' frame on the desktop (LIM-74, marks.rs); empty: the one that goes by its name.
+    pub color: String,
 }
 go_struct!(Overrides as "instances.Overrides" {
     cpus: "cpus" => "int", memory_mb: "memory_mb" => "int", disk_gb: "disk_gb" => "int", shared_folder: "shared_folder" => "string",
     clipboard: "clipboard" => "string", devices: "devices" => "*[]string", network: "network" => "*manifest.Network",
-    start_snapshots: "start_snapshots" => "int",
+    start_snapshots: "start_snapshots" => "int", color: "color" => "string",
 });
 
 impl Overrides {
@@ -151,7 +153,7 @@ impl Overrides {
         if let Some(n) = &self.network {
             o = o.raw("network", &n.json());
         }
-        o.int_omit("start_snapshots", self.start_snapshots).end()
+        o.int_omit("start_snapshots", self.start_snapshots).str_omit("color", &self.color).end()
     }
 }
 
@@ -166,11 +168,13 @@ pub struct Change {
     pub devices: Option<Vec<String>>,
     pub network: Option<Network>,
     pub start_snapshots: Option<i64>,
+    /// One of marks::COLORS, or "auto" for the one that goes by the name.
+    pub color: Option<String>,
 }
 go_struct!(Change as "instances.Change" {
     cpus: "cpus" => "*int", memory_mb: "memory_mb" => "*int", disk_gb: "disk_gb" => "*int", shared_folder: "shared_folder" => "*string",
     clipboard: "clipboard" => "*string", devices: "devices" => "*[]string", network: "network" => "*manifest.Network",
-    start_snapshots: "start_snapshots" => "*int",
+    start_snapshots: "start_snapshots" => "*int", color: "color" => "*string",
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -272,6 +276,7 @@ impl View {
             .strs("devices", &self.devices)
             .bool("disposable", self.disposable)
             .bool("display", self.display)
+            .str("color", crate::marks::color(&self.name, &self.overrides.color))
             .str("owner", &self.owner)
             .bool("mine", self.mine)
             .raw("hold", &hold)
@@ -1025,9 +1030,29 @@ impl Service {
             o.start_snapshots = n;
             changed.push("start_snapshots");
         }
+        if let Some(w) = &ch.color {
+            // (it says how far a guest is trusted: a program of the person's must not give one another's color)
+            if !c.admin {
+                return Err(refuse(
+                    403,
+                    CODE_NOT_OWNER,
+                    "Settings asks for the password and changes it as root",
+                    "a guest's color is changed by an administrator only".into(),
+                ));
+            }
+            if w != marks::AUTO && !marks::COLORS.contains(&w.as_str()) {
+                return Err(bad(
+                    format!("choose {}, or {}", marks::COLORS.join(", "), marks::AUTO),
+                    format!("{} is no color for a guest", gotext::quote(w)),
+                ));
+            }
+            o.color = if w == marks::AUTO { String::new() } else { w.clone() };
+            d.insert("color".into(), w.clone());
+            changed.push("color");
+        }
         if changed.is_empty() {
             return Err(bad(
-                "send at least one of cpus, memory_mb, disk_gb, shared_folder, clipboard, devices, network, start_snapshots".into(),
+                "send at least one of cpus, memory_mb, disk_gb, shared_folder, clipboard, devices, network, start_snapshots, color".into(),
                 "nothing to change".into(),
             ));
         }
@@ -1694,11 +1719,50 @@ mod tests {
             .unwrap()
         };
         let v = svc.add(&m("screen", r#","display":true"#), "", &root).unwrap();
-        assert!(v.display && v.json().contains(r#""disposable":false,"display":true,"owner":"#), "{}", v.json());
+        assert!(v.display && v.json().contains(r#""disposable":false,"display":true,"color":""#), "{}", v.json());
         let v = svc.add(&m("headless", ""), "", &root).unwrap();
-        assert!(!v.display && v.json().contains(r#""disposable":false,"display":false,"owner":"#), "{}", v.json());
+        assert!(!v.display && v.json().contains(r#""disposable":false,"display":false,"color":""#), "{}", v.json());
         let listed = svc.list(&root);
         assert_eq!(listed.iter().map(|v| format!("{} {}", v.name, v.display)).collect::<Vec<_>>(), ["headless false", "screen true"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// LIM-74: a guest has a color from the start; root alone gives it another, a word the desktop knows, or its first one back.
+    #[test]
+    fn an_administrator_alone_changes_a_guests_color() {
+        let dir = std::env::temp_dir().join(format!("limbo-color-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.to_string_lossy().into_owned();
+        let rec = Arc::new(Recorder::default());
+        let eng = Arc::new(Engine::new(Arc::new(FakeRunner::default()), rec, &format!("{d}/state")));
+        let svc = Service::new(&format!("{d}/instances"), &format!("{d}/state"), &d, &format!("{d}/exchange"), eng);
+        let root = Caller { admin: true, uid: 0, user: "root".into() };
+        let alice = Caller { admin: false, uid: 1000, user: "alice".into() };
+        let m = manifest::parse(
+            format!(
+                r#"{{"name":"lab","os":"linux","image":{{"path":"/images/base.qcow2","sha256":"{}"}},"access":{{"user":"analyst"}},"app":{{"name":"Office","exec":"soffice"}}}}"#,
+                "a".repeat(64)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let first = marks::color("lab", "");
+        assert!(svc.add(&m, "alice", &root).unwrap().json().contains(&format!(r#""color":"{first}","owner":"#)));
+        let set = |w: &str, c: &Caller| svc.configure("lab", &Change { color: Some(w.into()), ..Change::default() }, c);
+        let other = marks::COLORS.into_iter().find(|c| *c != first).unwrap();
+        let no = set(other, &alice).unwrap_err();
+        assert_eq!((no.code.as_str(), no.status), (CODE_NOT_OWNER, Some(403)));
+        for bad in ["plaid", "", "Red"] {
+            let no = set(bad, &root).unwrap_err();
+            assert!(no.remedy.contains("teal") && no.remedy.contains("auto"), "{no:?}");
+        }
+        let v = set(other, &root).unwrap().json();
+        assert!(
+            v.contains(&format!(r#""display":false,"color":"{other}""#)) && v.contains(&format!(r#""overrides":{{"color":"{other}"}}"#)),
+            "{v}"
+        );
+        let v = set(marks::AUTO, &root).unwrap().json();
+        assert!(v.contains(&format!(r#""color":"{first}""#)) && v.contains(r#""overrides":{}"#), "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

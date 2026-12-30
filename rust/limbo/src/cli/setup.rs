@@ -240,7 +240,7 @@ pub fn doctor_cmd(args: &[String], io: &mut Io) -> Result<(), Fail> {
 /// env.run: the program with this process's stdin, stdout and stderr (what it prints is the person's to see).
 fn run_visible(io: &mut Io, name: &str, args: &[String]) -> Result<(), String> {
     let _ = io.out.flush();
-    goexec::run_inherit(name, args)
+    goexec::run_inherit(name, args, |_| {})
 }
 
 /// env.confirm: the prompt, then one line of stdin starting with y or Y.

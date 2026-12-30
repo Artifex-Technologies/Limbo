@@ -195,7 +195,7 @@ while libvirt does not say who runs: `instances.running` is 0 then, whatever run
 {"name": "lab", "kind": "instance", "os": "linux", "state": "running", "running": true, "address": "10.213.3.2",
  "cpus": 2, "memory_mb": 4096, "network": "none", "allow": [],
  "disk": {"base_bytes": 2147483648, "own_bytes": 52428800, "virtual_bytes": 21474836480, "disk_gb": 0},
- "shared_folder": "off", "clipboard": "off", "devices": [], "disposable": false, "display": false,
+ "shared_folder": "off", "clipboard": "off", "devices": [], "disposable": false, "display": false, "color": "pink",
  "owner": "ada", "mine": true,
  "hold": null, "held_by_heimdall": false,
  "pending": false, "license": "",
@@ -225,6 +225,10 @@ while libvirt does not say who runs: `instances.running` is 0 then, whatever run
 - `display`: the manifest gives the guest a screen (`"display": true`, docs/ARCHITECTURE.md 4.3; LIM-45). Only then is
   there a window to open: offer "Open" (`limbo instance open NAME`, which starts it first if needed) and "Add to the app list"
   (`limbo instance shortcut NAME`); hide both when false. Set by the manifest only; no route changes it.
+- `color` (since 2026-12-30, LIM-74): the color of the frame the desktop draws around the guest's windows: `blue`, `teal`, `green`,
+  `yellow`, `orange`, `red`, `pink` or `purple`. It goes by the name until an administrator chooses one (`overrides` then has
+  `color`): `{"color": "red"}` in `POST .../settings` on admin.sock (`pkexec limbo instance set NAME --color red`), `auto`
+  for the first one again. It shows from the next window on. Show it beside the name.
 - `mine`: the caller may change it (ownership only; the switch is separate). `owner` is empty when any member may.
 - `pending`: changed while running; the change applies at the next start.
 - `started_network`: only while running, and only when the guest was started with another network than `network` says

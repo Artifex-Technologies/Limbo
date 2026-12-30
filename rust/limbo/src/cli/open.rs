@@ -19,6 +19,8 @@ pub struct Guest {
     pub display: bool,
     /// the hold's record id when the guest is held, else None
     pub hold: Option<String>,
+    /// its windows' color (empty from a Limbo without them)
+    pub color: String,
 }
 
 /// Reads the members `open` needs; a view that is not a JSON object is an error.
@@ -46,7 +48,7 @@ pub fn read_view(raw: &[u8]) -> Result<Guest, String> {
         // anything else in "hold" is not "not held": refuse rather than open a guest that may be held
         Some(_) => Some(String::new()),
     };
-    Ok(Guest { name: s("name"), kind: s("kind"), os: s("os"), running: b("running"), display: b("display"), hold })
+    Ok(Guest { name: s("name"), kind: s("kind"), os: s("os"), running: b("running"), display: b("display"), hold, color: s("color") })
 }
 
 /// What `open` does with a guest.
@@ -111,7 +113,7 @@ pub fn code(raw: &[u8]) -> String {
     }
 }
 
-/// The name in the app list and on the window: Windows for a Windows guest, else the instance's name.
+/// The name in the app list: Windows for a Windows guest, else the instance's name.
 pub fn default_label(name: &str, os: &str) -> String {
     if os == "windows" {
         "Windows".into()
@@ -121,17 +123,10 @@ pub fn default_label(name: &str, os: &str) -> String {
 }
 
 /// virt-viewer on the guest's screen through libvirt (`--attach`: the SPICE screen has no listener, virt.rs), waiting
-/// for the guest to come up. The domain is virt::domain_name's.
-pub fn viewer_args(name: &str, label: &str) -> Vec<String> {
-    vec![
-        "--connect".into(),
-        "qemu:///system".into(),
-        "--attach".into(),
-        "--wait".into(),
-        // one argument, so a label that starts with "-" is never read as an option
-        format!("--title={label}"),
-        format!("limbo-{name}"),
-    ]
+/// for the guest to come up. The domain is virt::domain_name's; the window's title names it (virt-viewer has no option for that:
+/// `--title` is remote-viewer's, and virt-viewer ends over it).
+pub fn viewer_args(name: &str) -> Vec<String> {
+    vec!["--connect".into(), "qemu:///system".into(), "--attach".into(), "--wait".into(), format!("limbo-{name}")]
 }
 
 /// The label as one line of a desktop entry: control characters (a newline would start a key of its own) become spaces,
@@ -224,8 +219,10 @@ pub fn start_with_password(name: &str) -> Result<(), String> {
 }
 
 /// virt-viewer on the guest's screen until its window is closed; the guest keeps running.
-pub fn view(name: &str, label: &str) -> Result<(), String> {
-    match Command::new("virt-viewer").args(viewer_args(name, label)).stdin(Stdio::null()).status() {
+pub fn view(name: &str, socket: Option<&crate::wine::wayland::Context>) -> Result<(), String> {
+    let mut viewer = Command::new("virt-viewer");
+    crate::marks::on_socket(&mut viewer, socket);
+    match viewer.args(viewer_args(name)).stdin(Stdio::null()).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("virt-viewer: {s}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -251,7 +248,15 @@ mod tests {
     use super::*;
 
     fn g(display: bool, hold: Option<&str>, running: bool, kind: &str) -> Guest {
-        Guest { name: "win11".into(), kind: kind.into(), os: "windows".into(), running, display, hold: hold.map(String::from) }
+        Guest {
+            name: "win11".into(),
+            kind: kind.into(),
+            os: "windows".into(),
+            running,
+            display,
+            hold: hold.map(String::from),
+            color: String::new(),
+        }
     }
 
     #[test]
@@ -306,14 +311,11 @@ mod tests {
 
     #[test]
     fn the_viewer_command() {
-        assert_eq!(
-            viewer_args("win11", "Windows"),
-            ["--connect", "qemu:///system", "--attach", "--wait", "--title=Windows", "limbo-win11"]
-        );
+        // (every option here is in `virt-viewer --help` of 11.0)
+        assert_eq!(viewer_args("win11"), ["--connect", "qemu:///system", "--attach", "--wait", "limbo-win11"]);
         // the domain is the one virt.rs names
         let m = crate::manifest::Manifest { name: "win11".into(), ..Default::default() };
-        assert_eq!(viewer_args("win11", "-x")[5], crate::virt::domain_name(&m));
-        assert_eq!(viewer_args("win11", "-x")[4], "--title=-x");
+        assert_eq!(viewer_args("win11")[4], crate::virt::domain_name(&m));
     }
 
     #[test]

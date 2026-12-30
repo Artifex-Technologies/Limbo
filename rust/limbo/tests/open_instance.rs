@@ -134,6 +134,97 @@ fn a_shortcut_is_written_and_removed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A made-up compositor on `path`: it announces `global` and answers what follows. Hands back everything it was sent.
+fn compositor(path: &Path, global: &'static str) -> std::thread::JoinHandle<Vec<u8>> {
+    fn event(object: u32, body: &[u8]) -> Vec<u8> {
+        [&object.to_ne_bytes()[..], &((8 + body.len() as u32) << 16).to_ne_bytes(), body].concat()
+    }
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        let mut all = vec![0u8; 4096];
+        let n = c.read(&mut all).unwrap();
+        all.truncate(n);
+        // the registry (2) tells its one global, and the first sync (3) is done
+        let mut name = [global.as_bytes(), b"\0"].concat();
+        let len = name.len() as u32;
+        name.resize(name.len().next_multiple_of(4), 0);
+        let told = [&7u32.to_ne_bytes()[..], &len.to_ne_bytes(), &name, &1u32.to_ne_bytes()].concat();
+        c.write_all(&[event(2, &told), event(3, &[0; 4])].concat()).unwrap();
+        // the last sync (6) comes after the context's names
+        let last = [&1u32.to_ne_bytes()[..], &(12u32 << 16).to_ne_bytes(), &6u32.to_ne_bytes()].concat();
+        let mut buf = [0u8; 4096];
+        while !all.ends_with(&last) {
+            match c.read(&mut buf).unwrap() {
+                0 => return all,
+                n => all.extend_from_slice(&buf[..n]),
+            }
+        }
+        c.write_all(&event(6, &[0; 4])).unwrap();
+        all
+    })
+}
+
+/// LIM-74: the window of a guest comes through a socket that says whose it is, and through nothing else.
+#[test]
+fn a_guests_screen_opens_on_a_socket_with_its_name_and_color() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("marked");
+    let (sock, bin, runtime) = (dir.join("user.sock"), dir.join("bin"), dir.join("run"));
+    for d in [&bin, &runtime] {
+        std::fs::create_dir(d).unwrap();
+    }
+    // a stand-in for the program: which displays it was given, and whether the socket is there
+    let viewer = bin.join("virt-viewer");
+    let said = dir.join("said");
+    std::fs::write(
+        &viewer,
+        format!(
+            "#!/bin/sh\necho \"$WAYLAND_DISPLAY|$GDK_BACKEND|${{DISPLAY-none}}\" > {0}\ntest -S \"$WAYLAND_DISPLAY\" && echo there >> {0}\nexit 0\n",
+            said.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&viewer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let running = r#"{"name":"lab","kind":"instance","os":"linux","running":true,"display":true,"color":"red","hold":null}"#;
+    let server = serve(&sock, vec![("200 OK", running.into()), ("200 OK", running.into())]);
+    let open = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_limbo-rs"))
+            .args(["instance", "--socket", sock.to_str().unwrap(), "open", "lab"])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", "/nonexistent")
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("WAYLAND_DISPLAY", "wayland-1")
+            .env("DISPLAY", ":7")
+            .env_remove("GDK_BACKEND")
+            .env_remove("LIMBO_NOTIFY")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        (std::fs::read_to_string(&said).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+
+    let desktop = compositor(&runtime.join("wayland-1"), "wp_security_context_manager_v1");
+    let (given, err) = open();
+    let sent = desktop.join().unwrap();
+    let has = |what: &str| sent.windows(what.len()).any(|w| w == what.as_bytes());
+    assert!(has("io.github.artifex_technologies.limbo") && has("guest/lab/red\0"), "{}", String::from_utf8_lossy(&sent));
+    let base = format!("{}/limbo-guests/lab-", runtime.display());
+    assert!(given.starts_with(&base) && given.ends_with("/wayland-0|wayland|none\nthere\n"), "{given}");
+    assert_eq!(err, "");
+    assert_eq!(std::fs::read_dir(runtime.join("limbo-guests")).unwrap().count(), 0, "the socket goes with the window");
+
+    // a desktop that cannot mark it: the window as before, and a line that says so
+    std::fs::remove_file(runtime.join("wayland-1")).unwrap();
+    let desktop = compositor(&runtime.join("wayland-1"), "wl_compositor");
+    let (given, err) = open();
+    drop(desktop);
+    assert_eq!(given, "wayland-1||:7\n");
+    assert!(err.contains("nothing on the desktop marks lab's windows as a guest's"), "{err}");
+    server.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn open_refuses_a_guest_without_a_screen_or_held() {
     let dir = scratch("open");

@@ -1138,6 +1138,19 @@ If the compositor has no security context, or refuses one, the run keeps the com
 standard error. If there is no socket to connect to, nothing is said, as before. The dry run shows the compositor's socket:
 the run's own socket exists only while the run does.
 
+**The windows of a guest** (LIM-74, 2026-12-30, `rust/limbo/src/marks.rs`) come through such a socket, too: `limbo launch` (waypipe,
+a Linux guest) and `limbo instance open` (virt-viewer) make one whose app id is `guest/NAME/COLOR`, at
+`limbo-guests/<name>-<process id>/wayland-0` in `$XDG_RUNTIME_DIR`, and give the program that and no X11 display. Yggdrasil's
+compositor draws a frame in that color and the guest's name on everything that comes from there, so that a window that looks like
+one of this computer's is seen for what it is. The name and the color are limbo's; a program in the guest cannot change them,
+and its windows cannot do without them. Each guest has a color that goes by its name. An administrator can choose another
+(`sudo limbo instance set NAME --color red`); a member of limbo-users cannot, since then a program of theirs could give a guest the
+color of one that is trusted more. Two guests can have the same color: the name tells them apart.
+Not marked: a Windows app through `limbo launch` (xfreerdp3 is an X11 program), a guest opened with another viewer, and any window
+on a desktop without the protocol; `limbo` says the last on standard error.
+Tried on 2026-12-30 with the real waypipe and virt-viewer on Yggdrasil's compositor without a screen, in a sealed box: a program
+started through waypipe and virt-viewer's own message had the frame and the name. Not tried: a real guest, a real screen.
+
 Proof: `src/wine/wayland.rs`'s tests against a made-up compositor (the requests in order, the strings, the two descriptors,
 a listening socket the compositor's copy accepts on, cleanup, no manager, an error answer, no socket), the bind's swap in
 `sandbox.rs`, and `a_real_compositor_hides_screen_capture_from_the_sandboxs_socket` (ignored by default; run it with

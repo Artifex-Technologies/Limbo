@@ -767,8 +767,8 @@ def stopped_failures(name, rep):
 # What Limbo changed on purpose after the Go build left (docs/RUST_PORT.md "Changed since the Go build left"; the same
 # list as rust/limbo/tests/common/mod.rs INTENDED): the Go limbo's text on the left is read as the right in both outputs.
 INTENDED = [
-    # limbo instance set --start-snapshots (LIM-56, 2026-12-28, docs/RUST_PORT.md): what a change may have names it
-    ('clipboard, devices, network"', 'clipboard, devices, network, start_snapshots"'),
+    # limbo instance set --start-snapshots and --color (LIM-56, LIM-74, docs/RUST_PORT.md): what a change may have names them
+    ('clipboard, devices, network"', 'clipboard, devices, network, start_snapshots, color"'),
     # network mode sinkhole (2026-11-18, docs/SINKHOLE.md)
     ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only or sinkhole"),
     ("none, internet-only, or allowlist with at least one", "none, internet-only, sinkhole, or allowlist with at least one"),
@@ -817,7 +817,8 @@ def normalise(rep, root, images, rust):
         s = re.sub(r'("network": ?"[a-z-]*"), ?"allow": ?\[[^\]]*\]', r"\1", s)
         # whether an instance has a screen (LIM-45, docs/RUST_PORT.md "Changed since the Go build left"): only the Rust
         # limbo's view has it, right after disposable; rust/limbo/src/instances.rs's tests check its content
-        s = re.sub(r'("disposable": ?(?:true|false)), ?"display": ?(?:true|false)', r"\1", s)
+        # the color of its windows' frame (LIM-74) comes right after that; the same tests check it
+        s = re.sub(r'("disposable": ?(?:true|false)), ?"display": ?(?:true|false)(?:, ?"color": ?"[a-z]*")?', r"\1", s)
         if rust:
             # qemu-img opens a guest's own disk and nothing else, and libvirt gets as open files what lies where others than root
             # can change it, as / is in this namespace (LIM-61, the same list)

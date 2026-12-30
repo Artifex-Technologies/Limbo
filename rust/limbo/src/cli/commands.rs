@@ -611,7 +611,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
 }
 
-const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] [--start-snapshots off|1-5] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
+const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] [--start-snapshots off|1-5] [--color COLOR|auto] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
 pub(super) fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
@@ -660,6 +660,7 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     fs.int("disk-gb", 0, "set: disk size in GiB (grows only)");
     fs.string("shared-folder", "", "set: on|off");
     fs.string("clipboard", "", "set: off|text");
+    fs.string("color", "", "set (root): the frame of its windows on the desktop: blue, teal, green, yellow, orange, red, pink, purple, or auto (goes by the name)");
     fs.string(
         "devices",
         "\x00",
@@ -742,6 +743,9 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
             }
             if fs.num("cpus") != 0 {
                 ch = ch.int("cpus", fs.num("cpus"));
+            }
+            if !fs.str("color").is_empty() {
+                ch = ch.str("color", &fs.str("color"));
             }
             let devices = fs.str("devices");
             if devices != "\x00" {
@@ -1149,7 +1153,11 @@ fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
             return Err(format!("{} did not start within 60 seconds (limbo instance show {name})", quote(name)).into());
         }
     }
-    open::view(name, &open::default_label(name, &g.os)).map_err(Fail::Msg)
+    let (socket, say) = crate::marks::socket(name, crate::marks::color(name, &g.color), io.env);
+    if let Some(s) = say {
+        let _ = writeln!(io.err, "{s}");
+    }
+    open::view(name, socket.as_ref()).map_err(Fail::Msg)
 }
 
 /// `limbo instance shortcut NAME [--label TEXT] [--remove]` (LIM-45): the app list's entry that runs `limbo instance

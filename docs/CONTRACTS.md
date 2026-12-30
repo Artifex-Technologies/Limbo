@@ -37,7 +37,9 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   optional body, `{}` or `{"network": "none"}`; any other body is refused (400 `bad_request`), where Go ignored it. Since
   2026-12-23 (LIM-54) the answers to adding, starting and removing an instance may carry `note`, a sentence for the person who
   asked (last key; absent when there is nothing to say). Since 2026-12-28 (LIM-56) a change may have `start_snapshots` (0 to 5),
-  `overrides` then carries it, and a snapshot in the list that was taken before a start has `"before_start": true`; the list's answer always carries `start_snapshots`, too.
+  `overrides` then carries it, and a snapshot in the list that was taken before a start has `"before_start": true`; the list's answer always carries `start_snapshots`, too. Since
+  2026-12-30 (LIM-74) an Instance carries `color` (after `display`), one of eight words, and an administrator's change may have
+  `color`, one of them or `auto`; `overrides` carries a chosen one.
 
 ## The event log: `events.jsonl`
 
@@ -124,3 +126,13 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   compositor without the protocol keeps its own socket bound, as before.
 - **Who:** provided by the compositor; Yggdrasil's in its docs/CONTRACTS.md, "Sandboxes' own Wayland sockets".
 - **Where:** `rust/limbo/src/wine/wayland.rs`, `run.rs` (`secure_wayland`).
+
+## A guest's windows (Limbo names them, the compositor marks them)
+
+- **What:** since 2026-12-30 (LIM-74) `limbo launch` for a Linux guest and `limbo instance open` start waypipe and virt-viewer on
+  such a socket, too, with the same engine. The app id is `guest/NAME/COLOR`: the guest's name (`^[a-z][a-z0-9-]{0,11}$`) and
+  `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink` or `purple`. The compositor draws a frame in that color and the
+  name on every window from there, whatever the program behind the socket says of itself.
+- **Who:** provided by the compositor; Yggdrasil's in its docs/CONTRACTS.md, "A guest's windows". Without the protocol the
+  window opens as before, and limbo says on standard error that nothing marks it.
+- **Where:** `rust/limbo/src/marks.rs`.
