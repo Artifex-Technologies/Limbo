@@ -1546,3 +1546,21 @@ as they do: root, on the state folder, with no socket route.
   The guest's UUID and what a machine with UEFI and a TPM remembers (section 6) go or stay with its disk; when that disk is
   gone already, they go. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves the host key pair there) stay and are
   listed. Its lines in the event log and a license assigned to it stay as they are.
+
+### What Limbo keeps on the disk (2026-12-30, LIM-71)
+
+`sudo limbo disks` lists every qcow2 file and CD below `/var/lib/limbo` (and in the state folder), the largest first: its size on the
+disk with what belongs to it (a machine's folders), what it is, how many snapshots are inside, who uses it, and whether it can go.
+`sudo limbo disks remove FILE` deletes one of them. `--json` prints the list for a program.
+
+- **Who uses a file** is asked by what the file is (device and inode), so a link or a second name does not hide a user: every path in
+  the instances, the validation profiles, the records of guests in any state folder there, and other manifests lying in Limbo's
+  folders; every machine that libvirt knows, running or not, Limbo's or not; and with each of these every image below the one it
+  names. A disk uses the image it lies on also when nobody uses the disk.
+- **A file can go** only when nobody uses it and no program has a lock on it, as QEMU has on a running machine's disks. A manifest that
+  cannot be read, a libvirt that does not answer, or more files than are looked at leave a doubt, and then nothing can go.
+- **Never offered:** a CD (an installer may wait for the next guest), a held guest's disk, and what lies in the folders for evidence,
+  samples, quarantine and shared files, which are only counted.
+- `remove` names what it deletes and what that frees, asks for `yes`, looks at everything again after the answer, writes `disk.remove`
+  to the log and deletes the disk last, reached without following a link (as `limbo forget`).
+- Not seen: a manifest in somebody's own folder. The question says so for a base image.

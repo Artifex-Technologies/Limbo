@@ -526,6 +526,9 @@ an answer) needs no entry when no fixture or case reaches it.
   command's usage and flag list name it. Without it the request, the output and the state folder are as before.
 - 2026-12-29, no guest has a channel for a guest agent (LIM-68, docs/ARCHITECTURE.md section 6): Go gave every guest one, and nothing
   used it. The comparisons leave it out of Go's definitions.
+- 2026-12-30, `limbo disks [--json]` and `limbo disks remove FILE [--yes]` (LIM-71, docs/ARCHITECTURE.md "What Limbo keeps on the
+  disk") and the event `disk.remove`: Go has neither, so the differentials have no case of them, and limbo's usage is read with the
+  new command in it. `cli/disks.rs`'s tests check it on temporary folders with a stand-in for libvirt.
 
 ## The switch: why not a week of shadow mode
 

@@ -75,6 +75,9 @@ fn bad_profile(short: &str, msg: String) -> Refusal {
     e
 }
 
+/// Where the validation profiles are.
+pub const DEFAULT_PROFILE_DIR: &str = "/etc/limbo/validation";
+
 /// `^[a-z][a-z0-9-]{0,31}$`
 pub fn profile_name_ok(n: &str) -> bool {
     let b = n.as_bytes();

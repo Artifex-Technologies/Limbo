@@ -14,6 +14,8 @@ pub const GUEST_START: &str = "guest.start";
 pub const GUEST_STOP: &str = "guest.stop";
 /// `limbo forget` (LIM-34)
 pub const GUEST_FORGET: &str = "guest.forget";
+/// `limbo disks remove` (LIM-71)
+pub const DISK_REMOVE: &str = "disk.remove";
 pub const POLICY_APPLY: &str = "policy.apply";
 pub const POLICY_REMOVE: &str = "policy.remove";
 pub const IMAGE_VERIFIED: &str = "image.verified";

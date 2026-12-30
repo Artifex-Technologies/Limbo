@@ -31,18 +31,18 @@ struct Places<'a> {
 }
 
 /// A plain file beneath one of Limbo's folders, or the folder of a guest's machine, as it was when it was found.
-struct Found {
-    path: String,
-    what: &'static str,
+pub(super) struct Found {
+    pub(super) path: String,
+    pub(super) what: &'static str,
     dir: OwnedFd,
     name: String,
-    id: (u64, u64),
+    pub(super) id: (u64, u64),
     folder: bool,
 }
 
 impl Found {
     /// Deletes the file (or folder) that was named, from the folder it was found in: not one put in its place since.
-    fn delete(&self) -> Result<(), String> {
+    pub(super) fn delete(&self) -> Result<(), String> {
         let failed = |e: rustix::io::Errno| sys::go_path_error("remove", &self.path, &e.into());
         let st = rustix::fs::statat(&self.dir, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(failed)?;
         if (st.st_dev, st.st_ino) != self.id {
@@ -66,7 +66,7 @@ fn beneath(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, 
 }
 
 /// As [`beneath`], and it may be a folder.
-fn find(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, String> {
+pub(super) fn find(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, String> {
     let rel = path.strip_prefix(root).and_then(|r| r.strip_prefix('/')).ok_or("outside Limbo's folders")?;
     let (parent, name) = rel.rsplit_once('/').unwrap_or((".", rel));
     let not_read = |e: rustix::io::Errno| format!("cannot be read: {}", sys::go_err(&e.into()));

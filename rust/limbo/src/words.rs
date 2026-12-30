@@ -35,6 +35,9 @@ pub fn sentence(e: &Event) -> Option<String> {
         "app.launch" => format!("The app {} of {guest} was opened on the desktop.", or("app", "(unnamed)")),
         "guest.stop" => format!("{} was stopped.", cap(&guest)),
         "guest.forget" => format!("What {guest} left was deleted by {}: {}.", or("user", "an administrator"), or("files", "its files")),
+        "disk.remove" => {
+            format!("The {} {} was deleted by {}.", or("what", "disk"), or("path", "(unnamed)"), or("user", "an administrator"))
+        }
         "policy.remove" => format!("The firewall rules of {guest} were removed."),
         // quarantine
         "quarantine.open" => format!(
