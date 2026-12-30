@@ -1148,6 +1148,8 @@ and its windows cannot do without them. Each guest has a color that goes by its 
 color of one that is trusted more. Two guests can have the same color: the name tells them apart.
 Not marked: a Windows app through `limbo launch` (xfreerdp3 is an X11 program), a guest opened with another viewer, and any window
 on a desktop without the protocol; `limbo` says the last on standard error.
+Tried on 2026-12-30 with the real waypipe and virt-viewer on Yggdrasil's compositor without a screen, in a sealed box: a program
+started through waypipe and virt-viewer's own message had the frame and the name. Not tried: a real guest, a real screen.
 
 Proof: `src/wine/wayland.rs`'s tests against a made-up compositor (the requests in order, the strings, the two descriptors,
 a listening socket the compositor's copy accepts on, cleanup, no manager, an error answer, no socket), the bind's swap in

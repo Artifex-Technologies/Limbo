@@ -1157,7 +1157,7 @@ fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
     if let Some(s) = say {
         let _ = writeln!(io.err, "{s}");
     }
-    open::view(name, &open::default_label(name, &g.os), socket.as_ref()).map_err(Fail::Msg)
+    open::view(name, socket.as_ref()).map_err(Fail::Msg)
 }
 
 /// `limbo instance shortcut NAME [--label TEXT] [--remove]` (LIM-45): the app list's entry that runs `limbo instance
