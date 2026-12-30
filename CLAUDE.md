@@ -82,8 +82,8 @@ full SHA: `gh run list --commit <sha>`.
   approval (`usb_standing`, same root file); PCI never. No socket route may choose a device or approve a window.
 - **CAD/GPU for desktop use is deferred.** Don't start it, and don't claim it works untested.
 - **Our own implementations.** The references are for ideas, not code (my decision, 2026-10-04). Limbo is MPL-2.0: copy
-  nothing from GPL sources (Bottles, Prism Launcher); ask before a dependency whose licence does not fit. The README's
-  references table lists what was taken from each; update it when adopting something.
+  nothing from GPL sources (Bottles, Prism Launcher); ask before a dependency whose licence does not fit. The table in
+  docs/REFERENCES.md lists what was taken from each; update it when adopting something.
 - Loopback-only APIs; fail closed on policy errors.
 
 ## 4. Contracts

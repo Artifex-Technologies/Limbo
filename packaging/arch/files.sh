@@ -4,6 +4,7 @@ limbo_files() {
 	install -Dm755 rust/target/release/limbo-rs "$pkgdir/usr/bin/limbo"
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 	install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+	install -Dm644 docs/COMMANDS.md "$pkgdir/usr/share/doc/$pkgname/COMMANDS.md"
 	install -Dm644 docs/QUARANTINE.md "$pkgdir/usr/share/doc/$pkgname/QUARANTINE.md"
 	install -Dm644 docs/EVENTS.md "$pkgdir/usr/share/doc/$pkgname/EVENTS.md"
 	install -Dm644 docs/HOST-FIREWALL.md "$pkgdir/usr/share/doc/$pkgname/HOST-FIREWALL.md"
