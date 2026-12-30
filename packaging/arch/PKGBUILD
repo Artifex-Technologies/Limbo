@@ -17,12 +17,15 @@ url="https://github.com/Artifex-Technologies/Limbo"
 license=('MPL-2.0')
 depends=('glibc' 'gcc-libs')
 makedepends=('git' 'rust')
+checkdepends=('curl' 'gnupg' 'libisoburn' 'openssh')
 optdepends=(
 	'libvirt: manages guests (installed by `limbo setup`)'
 	'qemu-base: the hypervisor (installed by `limbo setup`)'
 	'dnsmasq: DHCP/DNS on each guest network (installed by `limbo setup`)'
 	'nftables: each guest firewall (installed by `limbo setup`)'
-	'openssh: validation runs (installed by `limbo setup`)'
+	'openssh: validation runs, the keys of `limbo new` (installed by `limbo setup`)'
+	'gnupg: checks the signature of an image that `limbo new` fetches'
+	'polkit: the password window of `limbo new` and `limbo instance open`'
 	'libisoburn: builds the cloud-init seed disk (installed by `limbo setup`)'
 	'edk2-ovmf: the UEFI firmware of a new Windows guest (installed by `limbo setup`)'
 	'swtpm: the TPM 2.0 of a new Windows guest (installed by `limbo setup`)'

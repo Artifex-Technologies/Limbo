@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-const HOST_KEY_FILE: &str = "ssh_host_ed25519_key";
+pub(super) const HOST_KEY_FILE: &str = "ssh_host_ed25519_key";
 const WINDOWS_PASSWORD_FILE: &str = "windows-password";
 
 /// os.ReadFile with Go's error text.

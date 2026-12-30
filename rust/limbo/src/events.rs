@@ -20,6 +20,8 @@ pub const POLICY_APPLY: &str = "policy.apply";
 pub const POLICY_REMOVE: &str = "policy.remove";
 pub const IMAGE_VERIFIED: &str = "image.verified";
 pub const IMAGE_REJECTED: &str = "image.rejected";
+/// `limbo new` fetched a distribution's image, or refused what came (LIM-72)
+pub const IMAGE_FETCH: &str = "image.fetch";
 pub const GATE_BLOCKED: &str = "gate.blocked";
 pub const APP_LAUNCH: &str = "app.launch";
 pub const PASSTHROUGH_APPROVE: &str = "passthrough.approve";

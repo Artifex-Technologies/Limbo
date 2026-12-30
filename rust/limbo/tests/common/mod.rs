@@ -162,8 +162,9 @@ pub const INTENDED: &[(&str, &str)] = &[
         "| limbo wine-tools fetch [dxvk] [vkd3d-proton]\n",
         "| limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch\n",
     ),
-    // limbo's usage names limbo forget (LIM-34, 2026-12-22) and limbo disks (LIM-71, 2026-12-30)
+    // limbo's usage names limbo forget (LIM-34, 2026-12-22) limbo disks (LIM-71, 2026-12-30) and limbo new (LIM-72, the same day)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE"),
+    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo serve | limbo quarantine"),
     // limbo doctor reports pasta and nft (LIM-13, 2026-12-02): two lines after bubblewrap's, keyed on bubblewrap's line
     // and wine's after it (the CLI differential's doctor hosts have bubblewrap, pasta and nft, or none of the three)
     (

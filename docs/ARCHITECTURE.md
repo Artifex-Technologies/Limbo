@@ -1547,6 +1547,34 @@ as they do: root, on the state folder, with no socket route.
   gone already, they go. Its shared folder and whatever else lies beside the seed CD (`limbo seed` leaves the host key pair there) stay and are
   listed. Its lines in the event log and a license assigned to it stay as they are.
 
+### A Linux guest in one go: `limbo new` (2026-12-30, LIM-72)
+
+`limbo new` lists the distributions there are (Arch Linux, Debian 13, Fedora 45, Ubuntu 26.04 LTS), asks for one, a name, memory,
+processors, the disk's largest size and whether the guest may use the internet, each with a suggestion that Enter takes, and sets the
+guest up. `limbo new DISTRIBUTION NAME --memory-mb N --cpus N --disk-gb N --no-internet --yes` asks nothing. Windows is not among them
+and is never fetched.
+
+- **The image** is the distribution's own cloud image, fetched only now, from its own server, over HTTPS only (`distros.rs`). It is a new
+  one every few weeks, so its checksum is not pinned but read from the distribution's list, and what is pinned is the key that signs:
+  Fedora and Ubuntu sign the list, Arch the image, and `gpgv` checks that against the one key kept in Limbo. Debian signs neither, and
+  `limbo new` says that this rests on the connection alone. A list with a wrong signature fetches nothing. A wrong image is deleted, and
+  so is one that names another file as a part of itself. A download that broke off stays, and the same command goes on from there.
+- **What the person's account does:** the choice, the download (in `~/.cache/limbo/images`), a key pair to get into the guest, the
+  guest's own host key, the seed CD and the manifest, in `~/.local/share/limbo/guests/NAME`.
+- **What root does** is one step, `limbo new install FOLDER IMAGE`, which `limbo new` starts through `pkexec`: it copies the image to
+  `/var/lib/limbo/images` (and takes the checksum of what it copied) and the seed CD to `/var/lib/limbo/seeds` (root-only: the guest's
+  private host key is on it), and has the service register the instance for that account. It follows no link, takes no other places than
+  these two, and leaves nothing behind when the service refuses the guest. After that the person's copies of the image, the seed CD
+  and the guest's private key are deleted. Without the password everything stays ready, and the message names the command that finishes it.
+- **The guest** keeps its disk, has network mode `internet-only` (or `none`), the clipboard for text, and the account `limbo` with sudo inside. Its
+  first start installs waypipe, the terminal foot and a font; then `limbo launch NAME` opens the terminal. Without internet it can
+  install nothing, so there is no window from it.
+- **Debian's guest has a screen** (`"display": true`): its kernel resets the machine without a graphics adapter, over and over.
+- Two guests of one distribution share the image while it is the current one; a later one brings its own. `limbo disks` shows which can go.
+- `limbo instance remove NAME --delete-disk` deletes the seed CD with the disk, and `limbo forget NAME` as for every guest.
+- Tried on 2026-12-30: the four images, fetched and checked by `limbo new`, started with its seed CDs in a plain QEMU as a normal user;
+  each let ssh in with the pinned key within 20 seconds, installed its packages (36 to 145 seconds), and showed a terminal through waypipe.
+
 ### What Limbo keeps on the disk (2026-12-30, LIM-71)
 
 `sudo limbo disks` lists every qcow2 file and CD below `/var/lib/limbo` (and in the state folder), the largest first: its size on the

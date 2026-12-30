@@ -20,6 +20,14 @@ pub struct Pinned {
 
 pub const CURL_PATH: &str = "/usr/bin/curl";
 
+/// How curl is always run: its own settings file ignored (-q), only `proto` (redirects too), and no more than `most` bytes.
+pub fn curl_args(proto: &str, most: u64) -> Vec<String> {
+    let fixed = ["-q", "--fail", "--location", "--show-error", "--proto", proto, "--proto-redir", proto, "--tlsv1.2", "--max-redirs", "5"];
+    let mut args: Vec<String> = fixed.map(String::from).to_vec();
+    args.extend(["--connect-timeout".into(), "30".into(), "--max-filesize".into(), most.to_string()]);
+    args
+}
+
 /// What a fetch found or did.
 #[derive(Debug, PartialEq)]
 pub enum Fetched {
@@ -88,28 +96,8 @@ impl Pinned {
     pub fn curl(&self) -> impl Fn(&str, &File) -> Result<(), String> + '_ {
         move |url, out| {
             let out = out.try_clone().map_err(|e| sys::go_err(&e))?;
-            let args = [
-                "-q",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--max-redirs",
-                "5",
-                "--max-filesize",
-                &self.size.to_string(),
-                "--connect-timeout",
-                "30",
-                "--max-time",
-                &self.seconds().to_string(),
-                "--url",
-                url,
-            ];
+            let mut args = curl_args("=https", self.size);
+            args.extend(["--silent".into(), "--max-time".into(), self.seconds().to_string(), "--url".into(), url.into()]);
             let st = Command::new(CURL_PATH)
                 .args(args)
                 .env_clear()

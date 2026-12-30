@@ -16,6 +16,7 @@ pub mod goexec;
 pub mod image;
 pub mod local;
 pub mod net;
+pub mod new;
 pub mod open;
 pub mod passthrough;
 pub mod seed;

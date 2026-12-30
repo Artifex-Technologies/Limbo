@@ -30,6 +30,7 @@ backwards compatible; renaming or removing either is a contract change and needs
 | `app.launch` | before the display client starts | `app` |
 | `guest.stop` | before teardown | — |
 | `guest.forget` | `limbo forget` (LIM-34, since 2026-12-22): before what a guest started by hand left is deleted | `files` (each path in quotes, a space between), `user` (who ran sudo) |
+| `image.fetch` | `limbo new` (LIM-72, since 2026-12-30), in the log of the person who runs it: a distribution's image was fetched and is the right one, was there already, or what came was refused | `distribution`, `url`, `result` (`fetched`, `already_here` or `refused`), `sha256`, `signed` (the day of the signature, or `no`), `reason` (when refused) |
 | `disk.remove` | `limbo disks remove` (LIM-71, since 2026-12-30): before a disk or base image that nobody uses is deleted; the guest is the disk's by its name, empty for a base image | `path`, `what` (`base image`, `guest's disk` or `throwaway disk`), `bytes` (what that frees), `user` (who ran sudo) |
 | `policy.remove` | after the firewall table is removed | — |
 

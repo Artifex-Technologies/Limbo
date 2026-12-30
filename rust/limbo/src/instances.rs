@@ -1392,6 +1392,11 @@ impl Service {
         if delete_disk {
             let _ = std::fs::remove_file(&own);
             machine::remove_all(&own).map_err(internal)?;
+            // the seed CD that `limbo new` put there holds the guest's own key
+            let seed = seed_cd(&self.limbo_root, name);
+            if e.manifest.provision.seed_iso == seed {
+                let _ = std::fs::remove_file(&seed);
+            }
         }
         Ok(match (machine.is_empty(), delete_disk) {
             (true, _) => String::new(),
@@ -1399,6 +1404,11 @@ impl Service {
             (_, false) => format!("its own disk stays, with its firmware variables and its TPM's state: {}", machine.join(", ")),
         })
     }
+}
+
+/// Where `limbo new` puts the seed CD of the guest `name` (LIM-72).
+pub fn seed_cd(limbo_root: &str, name: &str) -> String {
+    sys::join(&[limbo_root, "seeds", &format!("{name}.iso")])
 }
 
 fn internal(e: String) -> Refusal {
