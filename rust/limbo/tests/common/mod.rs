@@ -71,6 +71,8 @@ pub struct Diffs {
 /// What Limbo changed on purpose after the Go build left (docs/RUST_PORT.md "Changed since the Go build left"): Go's
 /// text on the left is read as the right before comparing. Nothing else may differ.
 pub const INTENDED: &[(&str, &str)] = &[
+    // no guest has a channel for a guest agent (LIM-68, 2026-12-29)
+    ("    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"></target>\n    </channel>\n", ""),
     // network mode sinkhole (2026-11-18, docs/SINKHOLE.md)
     ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only or sinkhole"),
     ("none, internet-only, or allowlist with at least one", "none, internet-only, sinkhole, or allowlist with at least one"),

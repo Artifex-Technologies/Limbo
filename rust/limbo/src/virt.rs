@@ -398,7 +398,8 @@ pub fn domain_xml_on(
     if !m.console_log.is_empty() {
         dev = dev.kid(el("serial").at("type", "file").kid(el("source").ao("path", &m.console_log)).kid(el("target").at("port", "0")));
     }
-    dev = dev.kid(el("channel").at("type", "unix").kid(el("target").ao("type", "virtio").ao("name", "org.qemu.guest_agent.0")));
+    // no channel of any kind between the guest and the computer: libvirt's daemon, which is root, would read what a guest says on the
+    // guest agent's (LIM-68, docs/ARCHITECTURE.md section 6)
     if m.display {
         // SPICE with no listener: a viewer reaches it only through libvirt (virDomainOpenGraphicsFD), never a port or a
         // socket file; no spicevmc channel, so no clipboard, file drop or USB redirection
@@ -595,7 +596,7 @@ mod tests {
     fn no_screen_and_no_tools_cd_unless_asked() {
         for os in ["linux", "windows"] {
             let x = super::domain_xml(&guest(os, ""), "/s/o.qcow2").unwrap();
-            assert!(!x.contains("<graphics") && !x.contains("<input") && !x.contains("media"), "{x}");
+            assert!(!x.contains("<graphics") && !x.contains("<input") && !x.contains("media") && !x.contains("<channel"), "{x}");
         }
         assert!(super::domain_xml(&guest("linux", ""), "/s/o.qcow2").unwrap().contains("<model type=\"none\">"));
     }
@@ -607,7 +608,7 @@ mod tests {
             assert!(x.contains("<graphics type=\"spice\">\n      <listen type=\"none\"></listen>\n    </graphics>"), "{x}");
             assert!(x.contains("<input type=\"tablet\" bus=\"usb\"></input>"), "{x}");
             assert!(x.contains("<model type=\"vga\">"), "{x}");
-            for no in ["port=", "autoport", "\"socket", "socket=", "spicevmc", "redirdev", "<sound", "<audio"] {
+            for no in ["port=", "autoport", "\"socket", "socket=", "<channel", "spicevmc", "redirdev", "<sound", "<audio"] {
                 assert!(!x.contains(no), "{no} in {x}");
             }
         }

@@ -866,6 +866,12 @@ def normalise(rep, root, images, rust):
     # and whether its network was left behind (LIM-61, the same list): Go never asked
     if rust:
         out["tools"] = [l for l in out["tools"] if l != "virsh -c qemu:///system net-list --all --name"]
+    else:
+        # Go gave every guest a channel for a guest agent, which no guest has now (LIM-68, the same list)
+        channel = '    <channel type="unix">\n      <target type="virtio" name="org.qemu.guest_agent.0"></target>\n    </channel>\n'
+        for f in (f for p, f in out["files"].items() if p.endswith(".domain.xml")):
+            f["data"] = f["data"].replace(channel, "")
+    if rust:
         # and which UUID libvirt's own definition of a guest has, for one from before Limbo wrote it down (LIM-60, the same list)
         out["tools"] = [l for l in out["tools"] if not l.startswith("virsh -c qemu:///system dumpxml --inactive ")]
         # the UUID of a guest's disk (LIM-60): a file beside it, root's alone, and one line of the definition
@@ -874,6 +880,9 @@ def normalise(rep, root, images, rust):
         for path, f in out["files"].items():
             if path.endswith(".domain.xml"):
                 f["data"] = re.sub(r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", "", f["data"])
+                # QEMU gets a file in a folder of others as an open one, and is told that nothing lies below the image (LIM-61)
+                f["data"] = re.sub(r'(<source file="[^"]*") fdgroup="[a-z]+">', r"\1>", f["data"])
+                f["data"] = f["data"].replace("        <backingStore></backingStore>\n", "")
                 # a Windows guest's processors are the cores of one socket (LIM-69)
                 f["data"] = re.sub(r'(<cpu mode="host-passthrough">)\n    <topology sockets="1" cores="\d+" threads="1"></topology>\n  </cpu>',
                                    r"\1</cpu>", f["data"])
