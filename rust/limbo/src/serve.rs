@@ -65,7 +65,7 @@ impl Default for Flags {
             run_dir: "/run/limbo".into(),
             heimdall_group: "limbo-heimdall".into(),
             agent_group: "limbo-agent".into(),
-            profile_dir: "/etc/limbo/validation".into(),
+            profile_dir: crate::runs::DEFAULT_PROFILE_DIR.into(),
             inbox: "/var/lib/limbo/inbox".into(),
             contained: "/etc/heimdall/contained".into(),
             users_group: "limbo-users".into(),

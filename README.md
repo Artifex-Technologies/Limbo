@@ -62,6 +62,8 @@ limbo instance shortcut NAME [--label TEXT]  # put that in the app list ("Window
 sudo limbo settings password on|off          # that switch
 limbo exchange take GUEST FILE DEST          # a file out of a guest's outbox, scanned by ClamAV first
 sudo limbo net watch                         # guests' connections and refusals, live (serve logs them as net.* events)
+sudo limbo disks                             # the disks, base images and CDs that Limbo keeps: size, who uses each, what can go
+sudo limbo disks remove FILE                 # deletes one that nobody uses; asks first
 sudo limbo image list                        # base images proven by a full hash: a start skips the hash while unchanged
 sudo limbo image verify                      # hash each again (weekly by limbo-image-verify.timer); refuses any that changed
 limbo virtio-win fetch                       # the pinned CD of VirtIO drivers for Windows, checked by SHA-256; only when asked

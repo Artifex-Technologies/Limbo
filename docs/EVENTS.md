@@ -30,6 +30,7 @@ backwards compatible; renaming or removing either is a contract change and needs
 | `app.launch` | before the display client starts | `app` |
 | `guest.stop` | before teardown | — |
 | `guest.forget` | `limbo forget` (LIM-34, since 2026-12-22): before what a guest started by hand left is deleted | `files` (each path in quotes, a space between), `user` (who ran sudo) |
+| `disk.remove` | `limbo disks remove` (LIM-71, since 2026-12-30): before a disk or base image that nobody uses is deleted; the guest is the disk's by its name, empty for a base image | `path`, `what` (`base image`, `guest's disk` or `throwaway disk`), `bytes` (what that frees), `user` (who ran sudo) |
 | `policy.remove` | after the firewall table is removed | — |
 
 Events are written *before* the action they describe, so a crash mid-action

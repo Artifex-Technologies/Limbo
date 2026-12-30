@@ -73,7 +73,7 @@ fn pad20(s: &str) -> String {
 fn skipped_profiles(images: bool) -> Vec<runs::Skipped> {
     let ev: Arc<Recorder> = Arc::new(Recorder::default()); // Go's Manager here has no event log
     let eng = Arc::new(engine::Engine::new(Arc::new(engine::Exec), ev.clone(), ""));
-    let mut m = runs::Manager::new("/etc/limbo/validation", "", eng, Arc::new(runs::Ssh), ev);
+    let mut m = runs::Manager::new(runs::DEFAULT_PROFILE_DIR, "", eng, Arc::new(runs::Ssh), ev);
     m.images = Arc::new(Proofs::new(&sys::join(&[super::local::DAEMON_STATE_DIR, crate::image::PROOFS_FILE]), 0));
     m.read_images = images;
     m.skipped_all()
