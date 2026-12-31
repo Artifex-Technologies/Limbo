@@ -15,5 +15,6 @@ connection to a server behind the interface `wan0`, so what each firewall does t
 | `docker-mended.json` | the same, with the two rules of docs/HOST-FIREWALL.md in `DOCKER-USER` | yes | yes |
 | `by-hand.json` | a hand-written one, with sets, verdict maps, a concatenation, `goto` | no | yes |
 | `firewalld.json` | firewalld before a guest runs; libvirt then puts the bridge into its zone `libvirt` | yes | yes |
-| `ufw-deny-out.json` | ufw after `ufw default deny outgoing`, before a guest runs; Limbo's rules for a guest do not let the DHCP answer out | no | no (yes with Limbo's `ufw route allow`) |
+| `ufw-deny-out.json` | ufw after `ufw default deny outgoing`, before a guest runs; Limbo's rule `allow out` for a guest (LIM-79) lets the DHCP answer out | no | no (yes with Limbo's `ufw route allow`) |
+| `ufw-own-deny-out.json`, `ufw-own-deny-out-guest-runs.json` | ufw after a person's own `ufw deny out to any`, without and with Limbo's rules for a guest's address, which come after it | no | not tried |
 | `ufw.json`, `ufw-guest-runs.json` | ufw, without and with the one rule for DHCP of those Limbo adds for a guest | no, yes | no, no (yes with Limbo's `ufw route allow`) |

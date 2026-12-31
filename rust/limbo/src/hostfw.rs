@@ -28,10 +28,17 @@ pub fn ufw_enabled(path: &str) -> bool {
     false
 }
 
+/// The answer to a guest's DHCP request, which conntrack takes for a new connection: with `ufw default deny outgoing` no guest would
+/// get its address (LIM-79).
+fn address_answer(bridge: &str) -> Vec<String> {
+    ["allow", "out", "on", bridge, "to", "any", "port", "68", "proto", "udp"].map(String::from).to_vec()
+}
+
 fn rules(bridge: &str) -> Vec<Vec<String>> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     vec![
         v(&["allow", "in", "on", bridge, "to", "any", "port", "67", "proto", "udp"]),
+        address_answer(bridge),
         v(&["allow", "in", "on", bridge, "to", "any", "port", "53", "proto", "udp"]),
         v(&["allow", "in", "on", bridge, "to", "any", "port", "53", "proto", "tcp"]),
         v(&["route", "allow", "in", "on", bridge]),
@@ -46,6 +53,7 @@ fn sinkhole_rules(bridge: &str) -> Vec<Vec<String>> {
         (crate::sinkhole::DNS_PORT.to_string(), crate::sinkhole::UDP_PORT.to_string(), crate::sinkhole::TCP_PORT.to_string());
     vec![
         v(&["allow", "in", "on", bridge, "to", "any", "port", "67", "proto", "udp"]),
+        address_answer(bridge),
         v(&["allow", "in", "on", bridge, "to", "any", "port", &dns, "proto", "udp"]),
         v(&["allow", "in", "on", bridge, "to", "any", "port", &udp, "proto", "udp"]),
         v(&["allow", "in", "on", bridge, "to", "any", "port", &tcp, "proto", "tcp"]),
@@ -107,6 +115,7 @@ mod tests {
             lines,
             [
                 "allow in on lb-sh to any port 67 proto udp comment limbo",
+                "allow out on lb-sh to any port 68 proto udp comment limbo",
                 "allow in on lb-sh to any port 7253 proto udp comment limbo",
                 "allow in on lb-sh to any port 7281 proto udp comment limbo",
                 "allow in on lb-sh to any port 7280 proto tcp comment limbo",
@@ -114,5 +123,15 @@ mod tests {
         );
         assert!(super::ufw_close_mode("lb-sh", "sinkhole").iter().all(|r| r[1] == "delete"));
         assert_eq!(super::ufw_open_mode("lb-x", "none"), super::ufw_open("lb-x"));
+    }
+
+    /// Only the answer to a DHCP request, only to this guest's bridge, one rule a guest, and gone with the others.
+    #[test]
+    fn what_goes_out_is_the_address_alone() {
+        let lines = |rules: Vec<Vec<String>>| rules.iter().map(|r| r.join(" ")).filter(|l| l.contains(" out ")).collect::<Vec<_>>();
+        for mode in ["none", "allowlist", "internet-only", "sinkhole"] {
+            assert_eq!(lines(super::ufw_open_mode("lb-x", mode)), ["allow out on lb-x to any port 68 proto udp comment limbo"], "{mode}");
+            assert_eq!(lines(super::ufw_close_mode("lb-x", mode)), ["--force delete allow out on lb-x to any port 68 proto udp"], "{mode}");
+        }
     }
 }

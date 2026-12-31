@@ -78,7 +78,10 @@ fn manifests_virt_policy_provision_match_go() {
             }
             "hostfw" => {
                 let b = s(&c["in"]);
-                let j = |v: Vec<Vec<String>>| serde_json::to_string(&v).unwrap();
+                let j = |mut v: Vec<Vec<String>>| {
+                    v.retain(|r| !common::lets_the_address_out(&r.join(" ")));
+                    serde_json::to_string(&v).unwrap()
+                };
                 d.eq("ufw open", &j(hostfw::ufw_open(&b)), &serde_json::to_string(&c["out"]["open"]).unwrap());
                 d.eq("ufw close", &j(hostfw::ufw_close(&b)), &serde_json::to_string(&c["out"]["close"]).unwrap());
             }

@@ -34,7 +34,8 @@ pub enum Need {
 /// What is known of this computer besides its rules.
 #[derive(Clone, Copy, Default)]
 pub struct Host<'a> {
-    /// ufw is on. Its own chains are left out: Limbo opens each guest's bridge there, for all but what this computer sends.
+    /// ufw is on. Its own chains are left out: Limbo opens each guest's bridge there. But for what goes out a person's own rules count,
+    /// which come before Limbo's one.
     pub ufw: bool,
     /// libvirt opens iptables' INPUT, OUTPUT and FORWARD for each bridge ([`libvirt_by_iptables`]), so they are left out.
     pub by_iptables: bool,
@@ -68,11 +69,16 @@ pub fn blocks(ruleset: &[u8], host: Host) -> Result<Vec<Block>, String> {
     let mut out = vec![];
     for (name, hook, drops) in bases {
         let mut own = rules.get(&name).into_iter().flatten().flat_map(|r| r.iter());
-        if asleep.contains(&(name.0, name.1))
-            || (host.by_iptables && matches!(name, ("ip", "filter", "INPUT" | "OUTPUT" | "FORWARD")))
-            || (host.ufw && hook != "output" && own.any(|s| get(s, "jump").is_some_and(|j| text(j, "target").starts_with("ufw-"))))
-        {
+        if asleep.contains(&(name.0, name.1)) || (host.by_iptables && matches!(name, ("ip", "filter", "INPUT" | "OUTPUT" | "FORWARD"))) {
             continue;
+        }
+        let (mut from, mut drops) = (name, drops);
+        if host.ufw && own.any(|s| get(s, "jump").is_some_and(|j| text(j, "target").starts_with("ufw-"))) {
+            if hook != "output" {
+                continue;
+            }
+            // (it goes on to `ufw-user-output`; what ufw does by default comes after both, and after Limbo's rule)
+            (from, drops) = ((name.0, name.1, "ufw-before-output"), false);
         }
         // whether the chain takes the packet away: not (None), surely (false), or perhaps (true: it is unsure)
         let takes = |way: Way, named: bool| {
@@ -81,7 +87,7 @@ pub fn blocks(ruleset: &[u8], host: Host) -> Result<Vec<Block>, String> {
                 return None;
             }
             let mut walk = Walk { rules: &rules, packet, let_in: false, taken: false };
-            match walk.chain(name, true, 0) {
+            match walk.chain(from, true, 0) {
                 End::Accept => None,
                 End::Falls if !drops => walk.taken.then_some(true),
                 End::Drop | End::Falls => Some(walk.let_in),
@@ -721,8 +727,14 @@ mod tests {
     /// A firewall for what this computer itself sends: the answer with the address is not one to the request, as conntrack sees it.
     #[test]
     fn the_answer_with_the_address_has_to_go_out() {
-        let ufw = Host { ufw: true, ..PLAIN };
-        assert_eq!(chains(&read("ufw-deny-out"), ufw, Need::Answer), is("ip filter OUTPUT", true));
+        // (Limbo opens ufw for each guest, LIM-79: with it on, there is nothing to say)
+        assert_eq!(chains(&read("ufw-deny-out"), PLAIN, Need::Answer), is("ip filter OUTPUT", true));
+        assert_eq!(chains(&read("ufw-deny-out"), Host { ufw: true, ..PLAIN }, Need::Answer), []);
+        // but for a person's own `ufw deny out to any`, which comes before that rule
+        for name in ["ufw-own-deny-out", "ufw-own-deny-out-guest-runs"] {
+            assert_eq!(chains(&read(name), Host { ufw: true, ..PLAIN }, Need::Answer), is("ip filter OUTPUT", true), "{name}");
+            assert_eq!(chains(&read(name), Host { ufw: true, ..PLAIN }, Need::Address), [], "{name}");
+        }
         for name in ["ufw", "libvirt-alone", "arch", "arch-guest-runs", "iptables", "redhat", "docker", "by-hand", "firewalld"] {
             assert_eq!(chains(&read(name), Host { ufw: name == "ufw", ..PLAIN }, Need::Answer), [], "{name}");
         }
