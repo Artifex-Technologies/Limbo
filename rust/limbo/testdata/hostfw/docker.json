@@ -1,0 +1,11 @@
+{"nftables": [
+{"table": {"family": "ip", "name": "filter"}},
+{"chain": {"family": "ip", "table": "filter", "name": "FORWARD", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}},
+{"chain": {"family": "ip", "table": "filter", "name": "DOCKER-USER"}},
+{"chain": {"family": "ip", "table": "filter", "name": "DOCKER-FORWARD"}},
+{"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"jump": {"target": "DOCKER-USER"}}]}},
+{"rule": {"family": "ip", "table": "filter", "chain": "FORWARD", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"jump": {"target": "DOCKER-FORWARD"}}]}},
+{"rule": {"family": "ip", "table": "filter", "chain": "DOCKER-USER", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"return": null}]}},
+{"rule": {"family": "ip", "table": "filter", "chain": "DOCKER-FORWARD", "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "docker0"}}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]}},
+{"rule": {"family": "ip", "table": "filter", "chain": "DOCKER-FORWARD", "expr": [{"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "docker0"}}, {"xt": {"type": "match", "name": "conntrack"}}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]}}
+]}
