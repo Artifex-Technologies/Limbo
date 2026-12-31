@@ -18,6 +18,13 @@ limbo = { path = "../limbo" }
 members = ["."]
 
 [[bin]]
+name = "harmless"
+path = "fuzz_targets/harmless.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_request"
 path = "fuzz_targets/http_request.rs"
 test = false

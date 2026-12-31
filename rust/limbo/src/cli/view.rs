@@ -22,7 +22,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -81,44 +81,12 @@ fn view(file: &str, internet: bool, times: bool, seen: bool, shown: &mut bool, i
     })?;
     marks::closed(&socket)?;
     let keys = Keys::new(&(io.env)("XDG_RUNTIME_DIR"))?;
-    let public = keys.make()?;
     if !seen {
         open::notify(&format!("{name} opens in a throwaway guest"), "What you change in it is not kept, and it is gone when you close it.");
     } else {
         let _ = writeln!(io.err, "{name} opens in a throwaway guest: what you change in it is not kept, and it is gone when you close it.");
     }
-    // (the password can take its time, and a signal must end that too)
-    let (key, answer) = (public, tell.clone());
-    std::thread::spawn(move || {
-        let guest = if internet { Guest::with_password(&key) } else { Guest::ask(commands::USER_SOCK, &key, manifest::NET_NONE) };
-        let _ = answer.send(News::Guest(guest));
-    });
-    let guest = loop {
-        match news.recv() {
-            Ok(News::Guest(g)) => break g?,
-            Ok(News::Stop) | Err(_) => return Err(STOPPED.into()),
-            Ok(_) => {}
-        }
-    };
-    let (at, _held) = guest.listen(tell.clone())?;
-    step(io, "the guest was started");
-    keys.pin(&at)?;
-    answers(&at, &news)?;
-    step(io, "it answers");
-    let put = format!("umask 077 && cat > \"$HOME/\"{0} && chmod 400 \"$HOME/\"{0}", quoted(&name));
-    let mut ssh = Command::new("ssh");
-    ssh.args(keys.ssh(&at)).arg(put).stdin(content).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut ssh = Window::start(ssh)?;
-    let mut held = false;
-    let end = ssh.wait(&news, None, &mut |what| {
-        held |= matches!(what, News::Held(_));
-        !held
-    })?;
-    let end = end.ok_or(if held { HELD_BEFORE } else { STOPPED })?;
-    if !end.success() {
-        return Err(format!("the file could not be handed to the guest: {}", ssh.said()));
-    }
-    step(io, "it has the file");
+    let (at, _guest) = with_file(content, &name, &keys, internet, &tell, &news, &mut |what| step(io, what))?;
     let mut waypipe = Command::new("waypipe");
     marks::on_socket(&mut waypipe, Some(&socket));
     // (the guest has no graphics card, and nothing of it is to reach this one's driver)
@@ -152,8 +120,53 @@ fn view(file: &str, internet: bool, times: bool, seen: bool, shown: &mut bool, i
     }
 }
 
-const STOPPED: &str = "stopped";
-const HELD_BEFORE: &str = "the guest was held as dangerous before its window was there";
+/// Starts a guest that has the file: where it is, and what it lives by.
+pub(super) fn with_file(
+    content: File,
+    name: &str,
+    keys: &Keys,
+    internet: bool,
+    tell: &Sender<News>,
+    news: &Receiver<News>,
+    step: &mut dyn FnMut(&str),
+) -> Result<(At, Box<dyn Send>), String> {
+    // (the password can take its time, and a signal must end that too)
+    let (key, answer) = (keys.make()?, tell.clone());
+    std::thread::spawn(move || {
+        let guest = if internet { Guest::with_password(&key) } else { Guest::ask(commands::USER_SOCK, &key, manifest::NET_NONE) };
+        let _ = answer.send(News::Guest(guest));
+    });
+    let guest = loop {
+        match news.recv() {
+            Ok(News::Guest(g)) => break g?,
+            Ok(News::Stop) | Err(_) => return Err(STOPPED.into()),
+            Ok(_) => {}
+        }
+    };
+    let (at, held) = guest.listen(tell.clone())?;
+    step("the guest was started");
+    keys.pin(&at)?;
+    answers(&at, news)?;
+    step("it answers");
+    let put = format!("umask 077 && cat > \"$HOME/\"{0} && chmod 400 \"$HOME/\"{0}", quoted(name));
+    let mut ssh = Command::new("ssh");
+    ssh.args(keys.ssh(&at)).arg(put).stdin(content).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut ssh = Window::start(ssh)?;
+    let mut dangerous = false;
+    let end = ssh.wait(news, None, &mut |what| {
+        dangerous |= matches!(what, News::Held(_));
+        !dangerous
+    })?;
+    let end = end.ok_or(if dangerous { HELD_BEFORE } else { STOPPED })?;
+    if !end.success() {
+        return Err(format!("the file could not be handed to the guest: {}", ssh.said()));
+    }
+    step("it has the file");
+    Ok((at, held))
+}
+
+pub(super) const STOPPED: &str = "stopped";
+pub(super) const HELD_BEFORE: &str = "the guest was held as dangerous before it had shown anything";
 
 /// A guest that is held can still be looked at. One that is cut off altogether does not hear that its window was closed, so the person
 /// gets another way to end it. No level: it is free again.
@@ -242,7 +255,7 @@ fn asks_to_end(what: &str, state: &Mutex<Asked>) -> Option<bool> {
 }
 
 /// The file, open, and nothing that waits or never ends.
-fn whole_file(path: &str) -> Result<File, String> {
+pub(super) fn whole_file(path: &str) -> Result<File, String> {
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
     let f = f.map_err(|e| sys::go_path_error("open", path, &e))?;
     let m = f.metadata().map_err(|e| sys::go_path_error("stat", path, &e))?;
@@ -257,12 +270,11 @@ fn whole_file(path: &str) -> Result<File, String> {
 
 /// The file's name in the guest and in what is said: a stranger's too, so no control characters, no option, nothing hidden, not too long.
 /// Its end stays, by which some programs know it.
-fn plain_name(path: &str) -> String {
-    let base = clean(sys::base(path).as_bytes(), 1024).replace(['/', '\\'], "_");
-    let base = base.trim_start_matches(['-', '.', ' ']);
+pub(super) fn plain_name(path: &str) -> String {
+    let base = whole_name(path);
     let long = base.chars().count();
     let name: String =
-        if long <= 80 { base.into() } else { base.chars().take(50).chain("…".chars()).chain(base.chars().skip(long - 25)).collect() };
+        if long <= 80 { base } else { base.chars().take(50).chain("…".chars()).chain(base.chars().skip(long - 25)).collect() };
     if name.is_empty() {
         "file".into()
     } else {
@@ -270,14 +282,20 @@ fn plain_name(path: &str) -> String {
     }
 }
 
+/// The same, however long it is.
+pub(super) fn whole_name(path: &str) -> String {
+    let base = clean(sys::base(path).as_bytes(), 1024).replace(['/', '\\'], "_");
+    base.trim_start_matches(['-', '.', ' ']).into()
+}
+
 /// One word for the guest's shell.
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// Where the guest is, as the service says.
 #[derive(Debug, PartialEq)]
-struct At {
+pub(super) struct At {
     guest: String,
     address: Ipv4Addr,
     host_key: String,
@@ -303,7 +321,7 @@ fn at(line: &str) -> Result<At, String> {
 }
 
 /// What happens while the window is open.
-enum News {
+pub(super) enum News {
     /// A signal: this process is to end.
     Stop,
     /// The service's connection is closed: the guest is gone.
@@ -313,10 +331,12 @@ enum News {
     Shown,
     /// The service's answer.
     Guest(Result<Guest, String>),
+    /// What the guest sends is of no use (cli/harmless.rs).
+    Useless,
 }
 
 /// The connection that the guest lives by.
-struct Guest {
+pub(super) struct Guest {
     lines: Box<dyn BufRead + Send>,
     held: Box<dyn Send>,
 }
@@ -438,13 +458,13 @@ pub fn open_for(key: &str, io: &mut Io) -> Result<(), Fail> {
 }
 
 /// The key pair of this one guest, in memory and never on the disk, and gone with this.
-struct Keys {
+pub(super) struct Keys {
     dir: String,
     _lock: sys::FileLock,
 }
 
 impl Keys {
-    fn new(runtime: &str) -> Result<Keys, String> {
+    pub(super) fn new(runtime: &str) -> Result<Keys, String> {
         if !runtime.starts_with('/') || !std::path::Path::new(runtime).is_dir() {
             return Err("there is no XDG_RUNTIME_DIR, so there is no place in memory for the guest's key".into());
         }
@@ -488,7 +508,7 @@ impl Keys {
     }
 
     /// ssh's arguments up to the command. Nothing of the person's own ssh settings has a part in it.
-    fn ssh(&self, at: &At) -> Vec<String> {
+    pub(super) fn ssh(&self, at: &At) -> Vec<String> {
         let mut a = vec!["-F".into(), "/dev/null".into(), "-i".into(), self.path("key")];
         for o in [
             "BatchMode=yes",
@@ -556,7 +576,7 @@ fn own_signals(c: &mut Command) {
 }
 
 /// A program for the guest that ends with this process, however that ends, and so does all that it started.
-struct Window {
+pub(super) struct Window {
     child: Child,
     /// In the program's group: it kills the group when this process is gone and with it the other end of its input.
     guard: Child,
@@ -564,7 +584,7 @@ struct Window {
 }
 
 impl Window {
-    fn start(mut c: Command) -> Result<Window, String> {
+    pub(super) fn start(mut c: Command) -> Result<Window, String> {
         let name = c.get_program().to_string_lossy().to_string();
         own_signals(&mut c);
         let mut child = c.process_group(0).spawn().map_err(|e| format!("{name}: {}", sys::go_err(&e)))?;
@@ -582,19 +602,29 @@ impl Window {
                 let mut b = vec![];
                 let _ = (&mut e).take(8 << 10).read_to_end(&mut b);
                 let _ = std::io::copy(&mut e, &mut std::io::sink());
-                clean(&b, 500)
+                clean(String::from_utf8_lossy(&b).trim_end().replace('\n', "; ").as_bytes(), 500)
             })
         });
         Ok(Window { child, guard, said })
     }
 
+    /// What it prints, for whoever asks first.
+    pub(super) fn output(&mut self) -> Option<ChildStdout> {
+        self.child.stdout.take()
+    }
+
     /// What it printed as its error, once it has ended.
-    fn said(&mut self) -> String {
-        self.said.take().and_then(|t| t.join().ok()).filter(|s| !s.is_empty()).unwrap_or_else(|| "it said nothing".into())
+    pub(super) fn said(&mut self) -> String {
+        Some(self.errors()).filter(|s| !s.is_empty()).unwrap_or_else(|| "it said nothing".into())
+    }
+
+    /// The same, empty when there was none.
+    pub(super) fn errors(&mut self) -> String {
+        self.said.take().and_then(|t| t.join().ok()).unwrap_or_default()
     }
 
     /// Until it ends (how), or this is told to stop, by a signal or by `tell` (None). `shows`: it is a window's, which has to be there within that time.
-    fn wait(
+    pub(super) fn wait(
         &mut self,
         news: &Receiver<News>,
         shows: Option<Duration>,
@@ -667,14 +697,14 @@ fn has_picture(group: u32) -> bool {
 }
 
 /// The signals that would end this process; they are news instead, so that everything is taken away first.
-struct Signals(libc::sigset_t);
+pub(super) struct Signals(libc::sigset_t);
 
-fn signals() -> Signals {
+pub(super) fn signals() -> Signals {
     // SAFETY: plain calls on a local signal set
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
-        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
             libc::sigaddset(&mut set, s);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
@@ -683,7 +713,7 @@ fn signals() -> Signals {
 }
 
 impl Signals {
-    fn pass_on(self, tell: Sender<News>) {
+    pub(super) fn pass_on(self, tell: Sender<News>) {
         std::thread::spawn(move || {
             let mut signal = 0;
             // SAFETY: waits for one of the set, which every thread of this process has blocked

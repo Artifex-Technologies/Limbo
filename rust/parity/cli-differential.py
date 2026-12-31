@@ -2331,9 +2331,9 @@ INTENDED = [
     ("  -virtio-win string\n    \tseed: copy the VirtIO drivers for Windows onto the seed CD from this CD of virtio-win (limbo "
      "virtio-win fetch)\n  -virtio-win-sha256 string\n    \tseed: that CD's SHA-256, when it is another one than limbo "
      "virtio-win fetch keeps\n", ""),
-    # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md) limbo disks (LIM-71, 2026-12-30) and limbo new and limbo viewer (LIM-72 and LIM-73, the same day)
+    # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md) limbo disks (LIM-71, 2026-12-30) and limbo new and limbo viewer (LIM-72 and LIM-73, the same day) and limbo harmless (LIM-75, 2026-12-31)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE"),
-    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo view [--internet] FILE | limbo serve | limbo quarantine"),
+    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo view [--internet] FILE | limbo harmless FILE | limbo serve | limbo quarantine"),
 ]
 # An answer file without a license has an empty key, and limbo seed says what Setup then installs and that only root can look
 # for a license; the first-logon script begins with the end of the automatic sign-in, which Go's text does not have, so it is

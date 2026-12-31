@@ -49,6 +49,15 @@ pub fn nflog(data: &[u8]) {
     let _ = flows::ack_error(data);
 }
 
+/// Any bytes as the pages that a guest drew: no panic, and what is taken for whole becomes a whole PDF.
+pub fn harmless(data: &[u8]) {
+    let mut pdf = vec![];
+    if let Ok(pages) = crate::harmless::copy(&mut &data[..], &mut pdf, &|_| Ok(()), &false.into()) {
+        assert!((1..=crate::harmless::PAGES).contains(&pages));
+        assert!(pdf.starts_with(b"%PDF-") && pdf.ends_with(b"%%EOF\n"));
+    }
+}
+
 /// Any bytes as what a guest in network mode sinkhole sends (a DNS question, a TCP connection's first bytes) and as a
 /// line the responder writes: no panic; whatever is logged is printable ASCII.
 pub fn sinkhole(data: &[u8]) {

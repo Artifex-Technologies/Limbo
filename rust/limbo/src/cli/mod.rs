@@ -14,6 +14,7 @@ pub mod end_throwaway;
 pub mod flags;
 pub mod forget;
 pub mod goexec;
+pub mod harmless;
 pub mod image;
 pub mod local;
 pub mod net;

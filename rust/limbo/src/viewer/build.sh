@@ -8,9 +8,10 @@ for d in /var/cache/apt/archives /var/lib/apt/lists; do mkdir -p $d; mount -t tm
 # (without it a part of the archive that does not answer is no error, and its updates would be missing for a month)
 apt-get -q update --error-on=any >/dev/null
 apt-get -qy full-upgrade >/dev/null
-# (evince PDF, PostScript, DjVu; ristretto pictures; mpv films; LibreOffice documents; mousepad text)
+# (evince PDF, PostScript, DjVu; ristretto pictures; mpv films; LibreOffice documents; mousepad text; poppler-utils draws a PDF's pages for a harmless copy, poppler-data has
+# the letters of East Asian ones)
 apt-get -qy install --no-install-recommends waypipe file shared-mime-info dbus-user-session adwaita-icon-theme \
-	evince ristretto webp-pixbuf-loader heif-gdk-pixbuf librsvg2-common mpv mousepad \
+	evince poppler-utils poppler-data ristretto webp-pixbuf-loader heif-gdk-pixbuf librsvg2-common mpv mousepad \
 	libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 \
 	fonts-dejavu-core fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-noto-core \
 	fonts-noto-color-emoji fonts-noto-cjk >/dev/null

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Each page of a PDF as plain pixels on the output, for the harmless copy (src/harmless.rs): first how many there are, then what pdftoppm
+# draws. $1: dots per inch, $2: the most pixels of a page, $3: the PDF.
+export LC_ALL=C
+if ! info=$(pdfinfo -f 1 -l 1000000 "$3" 2>&1); then
+	printf '%s\n' "$info" >&2
+	case $info in *'Incorrect password'*) exit 3 ;; esac
+	exit 4
+fi
+# (pdftoppm fails at neither: it draws a white dot for a page that is too large, and the one before again for one that is not there)
+printf '%s\n' "$info" | awk -v dpi="$1" -v most="$2" '
+	$1 == "Page" && $3 == "size:" && !why {
+		if ($4 * $6 == 0) why = "page " $2 " is missing"
+		else if ($4 * $6 * dpi * dpi / 72 / 72 > most) why = "page " $2 " is too large"
+	}
+	END { if (why) { print why; exit 1 } }' >&2 || exit 5
+printf 'pages %s\n' "$(printf '%s\n' "$info" | sed -n 's/^Pages: *//p')"
+pdftoppm -r "$1" -cropbox "$3" 2>"$HOME/.said"
+end=$?
+# (warnings are about how the PDF is written, the rest about what may not be on a page)
+grep -v 'Syntax Warning' "$HOME/.said" >&2
+exit $end
