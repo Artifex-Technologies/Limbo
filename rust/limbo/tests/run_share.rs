@@ -115,6 +115,7 @@ fn host() -> Host {
     profile("root", "", r#","share_dirs":["/"]"#);
     profile("unclean", "", r#","share_dirs":["/srv/repos/"]"#);
     profile("both", r#","exchange_dir":"/srv/x""#, r#","share_dirs":["/srv/repos"]"#);
+    profile("nothing-stays", r#","one_time_key":true"#, r#","share_dirs":["/srv/repos"]"#);
 
     let runner = Arc::new(FakeRunner::default());
     let events = Arc::new(Recorder::default());
@@ -236,7 +237,7 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
         assert_eq!(e.message, format!("share_dir, or a folder above it, {why}, so it is not shared"), "{share}");
     }
     // a profile whose list is broken is refused whole, as its other errors are
-    for profile in ["relative", "root", "unclean", "both"] {
+    for profile in ["relative", "root", "unclean", "both", "nothing-stays"] {
         let e = refused(profile, "/srv/repos");
         assert_eq!(e.code, "profile_invalid", "{profile}: {e:?}");
     }

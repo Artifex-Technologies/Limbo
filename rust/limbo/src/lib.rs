@@ -31,6 +31,7 @@ pub mod hostpolicy;
 pub mod image;
 pub mod instances;
 pub mod launch;
+pub mod layer;
 pub mod license;
 pub mod marks;
 pub mod netcap;

@@ -67,7 +67,7 @@ fields are the evidence of who used them.
 | `policy.restrict` | the guest's firewall was replaced with deny-all | `table` |
 | `policy.release` | the manifest's firewall was restored (a `safe` verdict) | `table` |
 | `link.down` / `link.up` | the guest's virtual link was cut / restored | `interface` |
-| `run.start` | a validation run began (guest name is the run id) | `profile`, `command_sha256`, `command` (first 200 bytes); `share_dir` when the guest shares a host folder read-only (LIM-28) |
+| `run.start` | a validation run began (guest name is the run id) | `profile`, `command_sha256`, `command` (first 200 bytes); `share_dir` when the guest shares a host folder read-only (LIM-28). Only `profile` for a guest with `one_time_key` (LIM-73): a command or a hash can say which file it was |
 | `run.end` | a validation run finished | `status`, `exit_code`, `code` (when not a plain result), `teardown` (`failed` if cleanup did not finish), `suggested` (a sample run that ran: the ATT&CK technique IDs that names in its output are typical of, comma-separated, from Limbo's own table and never the output's text; not verified) |
 | `run.error` | a run was refused, failed, timed out, or an orphan was reaped at startup (guest is the run id, or the profile name for a refusal) | `code` (a stable code from docs/INTEGRATION-FAILURES.md), `during` (`startup reap` only) |
 
@@ -123,7 +123,7 @@ the key is absent. A key with nothing to say is left out.
 | --- | --- | --- |
 | `sinkhole.start` | before the guest's responder starts (after its network exists, before its table loads and the guest starts; again at a daemon start for a sinkhole guest still running) | `addr` (the gateway address it binds), `dns_port`, `tcp_port`, `udp_port`, `account` (`limbo-sinkhole`) |
 | `sinkhole.dns` | the first time a guest asks for a name and type | `proto` (`udp`/`tcp`), `name`, `type` (`A`, `AAAA`, `TXT`, ..., or `TYPEn`), `answer` (the gateway address, for A and ANY; absent otherwise) |
-| `sinkhole.connect` | each TCP connection, and the first UDP datagram to each port | `proto` (`tcp`/`udp`), `dst` (TCP only: the address the guest connected to), `dport`, `bytes` (read: at most 4,096 for TCP; a datagram's full length), `first` (its first bytes), `sni` (a TLS ClientHello's server name), `http` (an HTTP request line), `host` (its Host header), `reply` (TCP: `http-200` or `none`), `ms_first` (TCP: milliseconds until its first byte), `ms` (TCP: how long it was open) |
+| `sinkhole.connect` | each TCP connection, and the first UDP datagram to each port | `proto` (`tcp`/`udp`), `dst` (TCP only: the address the guest connected to), `dport`, `bytes` (read: at most 4,096 for TCP; a datagram's full length), `first` (its first bytes), `sni` (a TLS ClientHello's server name), `http` (an HTTP request line), `host` (its Host header), `reply` (TCP: `http-200` or `none`), `ms_first` (TCP: milliseconds until its first byte), `ms` (TCP: how long it was open). Without `first` and `http` for a guest with `one_time_key` (LIM-73) |
 | `sinkhole.capped` | the guest used its budget of 256 `sinkhole.dns`/`sinkhole.connect` records; the rest are counted in `sinkhole.stop`, not written | `limit` |
 | `sinkhole.stop` | after the responder ended (the guest's teardown) | `addr`, `dns`, `tcp`, `udp` (everything seen), `recorded`, `unrecorded` (over the budget, or connections refused while 32 were open) |
 

@@ -12,6 +12,15 @@ limbo_files() {
 	install -Dm644 packaging/arch/limbo.service "$pkgdir/usr/lib/systemd/system/limbo.service"
 	install -Dm644 packaging/arch/limbo-after-update.hook "$pkgdir/usr/share/libalpm/hooks/80-limbo-after-update.hook"
 	install -Dm644 packaging/arch/limbo.sysusers "$pkgdir/usr/lib/sysusers.d/limbo.conf"
+	# Throwaway guests with a key for one start only (docs/ARCHITECTURE.md): ended before the memory is written to the disk, and what
+	# they write to theirs is looked at by nothing on this computer.
+	install -Dm644 packaging/arch/limbo-end-throwaway.service "$pkgdir/usr/lib/systemd/system/limbo-end-throwaway.service"
+	install -Dm644 packaging/arch/limbo-throwaway.service "$pkgdir/usr/lib/systemd/system/limbo-throwaway.service"
+	install -Dm644 packaging/arch/limbo-layer.rules "$pkgdir/usr/lib/udev/rules.d/11-dm-limbo-layer.rules"
+	for sleep in hibernate hybrid-sleep suspend-then-hibernate; do
+		install -dm755 "$pkgdir/usr/lib/systemd/system/systemd-$sleep.service.wants"
+		ln -s ../limbo-end-throwaway.service "$pkgdir/usr/lib/systemd/system/systemd-$sleep.service.wants/limbo-end-throwaway.service"
+	done
 	# The weekly full re-check of base images proven by a full hash (limbo image verify; docs/ARCHITECTURE.md
 	# "Base images: hashed once, proven after"). Enabled here; it does nothing until a start has proven an image.
 	# The drop-in lets Yggdrasil's game time hold it during a game, and runs it as usual where game time is absent.

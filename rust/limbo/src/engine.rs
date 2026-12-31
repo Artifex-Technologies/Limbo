@@ -8,7 +8,7 @@ use crate::image::{CheckErr, Proofs};
 use crate::manifest::{self, Manifest};
 use crate::quarantine::{self, Holder};
 use crate::virt::{self, Subnets};
-use crate::{detail, disk, exchange, gotext, hostfw, license, machine, netcap, policy, sinkhole, sys, Detail};
+use crate::{detail, disk, exchange, gotext, hostfw, layer, license, machine, netcap, policy, sinkhole, sys, Detail};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -157,7 +157,8 @@ const GIVE: &str = "dom-fd-associate";
 fn limit(name: &str, args: &[String]) -> Option<Duration> {
     match (name, args.first().map(String::as_str), args.get(2).and_then(|a| a.split(' ').next())) {
         ("virsh", _, Some("start" | GIVE)) | ("qemu-img", Some("create" | "resize"), _) => Some(FILES_OPEN),
-        ("virsh", ..) => Some(LIBVIRT_ANSWERS),
+        // (cryptsetup and dmsetup wait for udev, which can be broken)
+        ("virsh" | "cryptsetup" | "dmsetup" | "systemctl", ..) => Some(LIBVIRT_ANSWERS),
         _ => None,
     }
 }
@@ -287,9 +288,11 @@ impl Exec {
         }
         let mut child = c.spawn().map_err(could_not)?;
         let feed = child.stdin.take().map(|mut w| {
-            let s = stdin.to_string();
+            let mut s = stdin.as_bytes().to_vec();
             std::thread::Builder::new().spawn(move || {
-                let _ = w.write_all(s.as_bytes());
+                let _ = w.write_all(&s);
+                // (it can be a key)
+                sys::wipe(&mut s);
             })
         });
         let threads = feed.transpose().and_then(|_| Ok((reads(child.stdout.take())?, reads(child.stderr.take())?)));
@@ -404,6 +407,8 @@ pub struct Engine {
     pub netcap: Option<Arc<netcap::Service>>,
     /// What a Windows guest with UEFI and a TPM needs to know of this computer (LIM-54).
     pub uefi: machine::Host,
+    /// [`layer::KERNEL`]
+    pub kernel: String,
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -520,6 +525,7 @@ impl Engine {
             sinkhole: None,
             netcap: None,
             uefi: machine::Host::default(),
+            kernel: layer::KERNEL.into(),
         }
     }
 
@@ -643,7 +649,9 @@ impl Engine {
         let net = virt::network_name(m);
         let left = self.networks(ctx)?.contains(&net);
         // (one that keeps its UUID would be defined anew over what libvirt saved, and libvirt goes on with that)
-        if (left || !m.disposable) && self.saved(ctx, m)? {
+        // (nor does one whose disk went with its key: what libvirt saved of it is of no use)
+        let keyless = m.one_time_key && load_guest(&self.state_dir, &g).is_ok_and(|was| was.one_time_key);
+        if (left || !m.disposable) && !keyless && self.saved(ctx, m)? {
             return self.go_on(ctx, m, &files).map(|()| false);
         }
         let installs = match self.machine_fits(ctx, m) {
@@ -915,6 +923,11 @@ impl Engine {
             let old = |e: CmdErr| CmdErr { text: e.text.replace("unknown command:", "libvirt 9.0 or newer is needed for"), ..e };
             self.runner.run_with(ctx, "virsh", &s(&["-c", CONNECT, &all]), &open).map_err(|e| EngineErr::Cmd(old(e)))?;
         }
+        if m.one_time_key {
+            return layer::close_with_its_guest(&*self.runner, &m.name).map_err(|e| {
+                EngineErr::Cmd(CmdErr { text: format!("engine: the key of {}'s disk would outlive the guest: {}", m.name, e.text), ..e })
+            });
+        }
         let Some(folder) = files.shown else { return Ok(()) };
         let why = match (self.uefi.shows)(&dom) {
             Ok(shown) if shown == folder => return self.virsh(ctx, &["resume", &dom]),
@@ -1025,6 +1038,9 @@ impl Engine {
         if m.uefi() && !machine::exists(&machine::dir(overlay)) {
             machine::make(&machine::dir(overlay))?;
         }
+        if m.one_time_key {
+            return self.prepare_layer(ctx, m, overlay, files.size);
+        }
         if fresh {
             self.runner
                 .run(
@@ -1045,6 +1061,18 @@ impl Engine {
             })?;
         }
         Ok(())
+    }
+
+    /// The disk of a guest with a key for this start only: a device over the file, and the layer on it, in its whole size at once.
+    fn prepare_layer(&self, ctx: &Ctx, m: &Manifest, file: &str, image: i64) -> Result<(), EngineErr> {
+        let size = if m.disk_gb > 0 { m.disk_gb << 30 } else { image };
+        if size < image {
+            return Err(EngineErr::Other(format!("engine: disk_gb {} is less than the image has (a disk can only grow)", m.disk_gb)));
+        }
+        let failed = |e: CmdErr| EngineErr::Cmd(CmdErr { text: format!("engine: creating the guest's encrypted layer: {}", e.text), ..e });
+        let device = layer::open(&*self.runner, ctx, &self.kernel, file, &m.name, size as u64).map_err(failed)?;
+        let create = ["create", "-u", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", &device, &size.to_string()];
+        self.runner.run(ctx, "", "qemu-img", &s(&create)).map_err(failed)
     }
 
     /// Stops the guest and removes everything Up made; every step runs, failures joined. A guest that already stopped
@@ -1131,6 +1159,10 @@ impl Engine {
             sh.stop(&m.name);
         }
         disks.iter().for_each(|d| machine::remove_log(d));
+        // (by its device and not by the manifest, whose record can be gone)
+        if let Err(e) = layer::close(&*self.runner, &self.kernel, &m.name) {
+            errs.push(format!("engine: the key of {}'s disk is still in memory: {}", m.name, e.text));
+        }
         if m.disposable {
             for r in [self.discard_overlay(m), self.discard_machine(m)] {
                 errs.extend(r.err());
@@ -1446,6 +1478,10 @@ impl Engine {
     /// Where the disk of a disposable guest that is held as dangerous goes; None for every other one's. An error, and so it
     /// stays, when nobody can tell which it is ([`quarantine::OnDisk`]).
     fn evidence(&self, m: &Manifest) -> Result<Option<String>, String> {
+        if m.one_time_key {
+            // nobody can read it any more, and that it goes was promised
+            return Ok(None);
+        }
         let Some(rec) = self.holds.as_ref().and_then(|h| h.holding(&m.name)) else { return Ok(None) };
         match rec.status.as_str() {
             quarantine::STATUS_DANGEROUS => {}

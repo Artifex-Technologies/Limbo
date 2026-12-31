@@ -1153,7 +1153,8 @@ fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
             return Err(format!("{} did not start within 60 seconds (limbo instance show {name})", quote(name)).into());
         }
     }
-    let (socket, say) = crate::marks::socket(name, crate::marks::color(name, &g.color), io.env);
+    // (a screen has no clipboard and takes no drag, whichever guest's it is)
+    let (socket, say) = crate::marks::socket(name, crate::marks::color(name, &g.color), false, io.env);
     if let Some(s) = say {
         let _ = writeln!(io.err, "{s}");
     }

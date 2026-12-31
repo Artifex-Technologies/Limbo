@@ -220,6 +220,12 @@ pub fn rand_hex(n: usize) -> String {
     hex(&b)
 }
 
+/// Overwrites what must not stay in memory once it was used.
+pub fn wipe(b: &mut [u8]) {
+    b.fill(0);
+    std::hint::black_box(b);
+}
+
 pub fn hex(b: &[u8]) -> String {
     const H: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(b.len() * 2);

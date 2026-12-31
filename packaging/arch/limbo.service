@@ -1,7 +1,8 @@
 [Unit]
 Description=Limbo control API (quarantine, verdicts, validation runs)
 Documentation=https://github.com/Artifex-Technologies/Limbo
-After=libvirtd.service virtqemud.socket virtnetworkd.socket nftables.service
+# (after limbo-throwaway.service: at a shutdown it stops before that ends the throwaway guests, and so starts no other)
+After=libvirtd.service virtqemud.socket virtnetworkd.socket nftables.service limbo-throwaway.service
 Wants=virtqemud.socket virtnetworkd.socket
 
 [Service]
@@ -22,6 +23,9 @@ ProtectControlGroups=yes
 ProtectClock=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+# The key of a throwaway guest's disk and what is carried into the guest pass through it: neither goes to a swap or into a dump.
+MemorySwapMax=0
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

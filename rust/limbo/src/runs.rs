@@ -155,6 +155,12 @@ fn check_limits(p: &Profile, q: &str) -> Result<(), Refusal> {
             format!("profile {q}: share_dirs and the manifest's exchange_dir do not go together (a guest has one shared folder)"),
         ));
     }
+    if !dirs.is_empty() && p.manifest.one_time_key {
+        return Err(bad_profile(
+            "the profile has share_dirs and a guest of which nothing is to stay",
+            format!("profile {q}: share_dirs and the manifest's one_time_key do not go together (a shared folder is not encrypted)"),
+        ));
+    }
     Ok(())
 }
 
@@ -555,6 +561,13 @@ impl Manager {
                     "samples are not supported here".into(),
                 ));
             }
+            if capture && mf.one_time_key {
+                return Err(new_err(
+                    CODE_BAD_REQUEST,
+                    "start the run without capture",
+                    format!("profile {q} is for guests of which nothing stays (one_time_key), and a recording would"),
+                ));
+            }
             if capture && self.engine.netcap.is_none() {
                 return Err(new_err(
                     CODE_BAD_REQUEST,
@@ -754,6 +767,10 @@ impl Manager {
             }
             None => {}
         }
+        if mf.one_time_key {
+            // (a hash is enough to say which known file it was)
+            start.retain(|k, _| k == "profile");
+        }
         if shared(&mf) {
             start.insert("share_dir".into(), mf.exchange_dir.clone());
         }
@@ -859,6 +876,9 @@ impl Manager {
             ("done", None)
         };
         let sample = matches!(stdin, Some((_, true)));
+        if let Some((mut b, _)) = stdin {
+            sys::wipe(&mut b);
+        }
         let d = end_detail(status, &out, note.as_ref().map(|n| n.code.as_str()), leaked, sample);
         let _ = self.events.emit(events::RUN_END, id, d);
         if let Some(n) = &note {
@@ -1289,10 +1309,11 @@ impl Ssh {
                 )
             }
         };
-        if let (Some(data), Some(mut w)) = (stdin.map(|d| d.to_vec()), child.stdin.take()) {
+        if let (Some(mut data), Some(mut w)) = (stdin.map(|d| d.to_vec()), child.stdin.take()) {
             let _ = std::thread::Builder::new().spawn(move || {
                 use std::io::Write;
                 let _ = w.write_all(&data);
+                sys::wipe(&mut data);
             });
         }
         let cap = |r: Option<Box<dyn Read + Send>>| {

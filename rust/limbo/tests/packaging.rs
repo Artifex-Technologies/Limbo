@@ -77,3 +77,32 @@ fn the_service_starts_anew_after_an_update() {
     let line = "limbo-after-update.hook \"$pkgdir/usr/share/libalpm/hooks/80-limbo-after-update.hook\"";
     assert!(files.contains(line), "the package does not hold it");
 }
+
+/// LIM-73: nothing on this computer looks at what a throwaway guest wrote, and such guests end before the memory goes to the disk.
+#[test]
+fn throwaway_guests_end_before_the_memory_is_written_to_the_disk() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/arch");
+    let read = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+    let list = read("files.sh");
+    assert!(list.contains("for sleep in hibernate hybrid-sleep suspend-then-hibernate; do"));
+    // (udev must read it after 10-dm.rules, which says whose device it is, and before 13-dm-disk.rules, which looks into it)
+    assert!(list.contains("limbo-layer.rules \"$pkgdir/usr/lib/udev/rules.d/11-dm-limbo-layer.rules\""));
+    assert!(read("limbo-layer.rules").contains(&format!("\"CRYPT-PLAIN-{}*\"", limbo::layer::PREFIX)));
+    let unit = read("limbo-end-throwaway.service");
+    assert!(unit.contains("Before=systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service\n"));
+    // (no such guest starts while the folder is there, which is as long as the sleep)
+    let folder = limbo::layer::SLEEPS.strip_prefix("/run/").unwrap();
+    assert!(unit.contains(&format!("\nRuntimeDirectory={folder}\n")));
+    assert!(unit.contains("\nRemainAfterExit=yes\n") && unit.contains("\nStopWhenUnneeded=yes\n"));
+    // (a unit that failed would lose the folder at once, and the computer goes to sleep all the same)
+    assert!(unit.contains("\nExecStart=-/usr/bin/limbo end-throwaway --wait\n"));
+    assert!(read("limbo.install").contains("pre_remove() {"));
+    let at_shutdown = read("limbo-throwaway.service");
+    assert!(at_shutdown.contains("After=libvirt-guests.service ") && at_shutdown.contains(" virtqemud.service virtnetworkd.service "));
+    assert!(at_shutdown.contains("\nExecStop=/usr/bin/limbo end-throwaway\nTimeoutStopSec=150\n"));
+    assert!(list.contains("systemd/system/limbo-throwaway.service"));
+    // (a restart of the daemon, after an update for one, ends no guest that a person started)
+    let service = read("limbo.service");
+    assert!(!service.contains("ExecStop") && service.contains(" limbo-throwaway.service\n"));
+    assert!(service.contains("\nMemorySwapMax=0\nLimitCORE=0\n"));
+}

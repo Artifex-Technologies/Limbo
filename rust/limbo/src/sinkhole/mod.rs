@@ -61,6 +61,8 @@ fn ipv4(v: &str) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct Log {
     pub addr: String,
+    /// The events say where the guest turned to, and not what it sent (LIM-73).
+    pub names_only: bool,
     pub dns: u64,
     pub tcp: u64,
     pub udp: u64,
@@ -151,7 +153,8 @@ impl Log {
             self.seen.insert(k);
         }
         self.recorded.push((kind.to_string(), d.clone()));
-        vec![(kind, d)]
+        let written = d.into_iter().filter(|(k, _)| !self.names_only || !matches!(k.as_str(), "first" | "http"));
+        vec![(kind, written.collect())]
     }
 
     /// The totals, as `sinkhole.stop` and the run's result carry them.
@@ -326,7 +329,7 @@ impl Service {
         }
         let mut child = c.spawn().map_err(|e| format!("sinkhole: starting the responder: {}", crate::sys::go_err(&e)))?;
         let out = child.stdout.take().ok_or("sinkhole: the responder has no output")?;
-        let log = Arc::new(Mutex::new(Log { addr: gw.clone(), ..Log::default() }));
+        let log = Arc::new(Mutex::new(Log { addr: gw.clone(), names_only: m.one_time_key, ..Log::default() }));
         let (tx, rx) = mpsc::channel();
         let (log2, ev, guest) = (log.clone(), self.events.clone(), m.name.clone());
         let reader = std::thread::Builder::new()
@@ -398,6 +401,19 @@ mod tests {
 
     fn take(l: &mut Log, line: &str) -> Vec<(&'static str, Detail)> {
         l.take(line.as_bytes())
+    }
+
+    #[test]
+    fn what_a_guest_sends_is_not_written_when_nothing_of_it_is_to_stay() {
+        let mut l = Log { names_only: true, ..Log::default() };
+        let e = take(
+            &mut l,
+            r#"{"kind":"tcp","dport":"80","first":"GET /a letter","http":"GET /a letter","host":"a.example","sni":"b.example"}"#,
+        );
+        let want = [("proto", "tcp"), ("dport", "80"), ("sni", "b.example"), ("host", "a.example"), ("reply", "none")];
+        assert_eq!(e[0].1, detail(want));
+        // (whoever asked for the run gets it all)
+        assert_eq!(l.recorded[0].1["first"], "GET /a letter");
     }
 
     #[test]

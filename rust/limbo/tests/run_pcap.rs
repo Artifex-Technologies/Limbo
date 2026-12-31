@@ -156,6 +156,21 @@ fn what_the_guest_sent_is_in_the_file() {
     assert!(r.capture.is_none() && !r.json().contains("capture") && h.files().len() == 1);
 }
 
+/// LIM-73: nothing of such a guest is to stay here, so its traffic is not recorded, and the log does not say what was opened in it.
+#[test]
+fn a_guest_with_a_one_time_key_is_neither_recorded_nor_described() {
+    let h = host(netcap::LIMIT);
+    let profile = format!("{}/profiles/sealed.json", h.dir);
+    let text = std::fs::read_to_string(&profile).unwrap().replace(r#""disposable":true"#, r#""disposable":true,"one_time_key":true"#);
+    std::fs::write(&profile, text).unwrap();
+    let e = h.m.start_sample("sealed", "true", "s.bin", 30, true).unwrap_err();
+    assert!(e.message.contains("one_time_key") && e.remedy.contains("without capture"), "{e:?}");
+    h.run(false);
+    let start = h.event("run.start").pop().unwrap();
+    assert_eq!(start.keys().map(|k| k.to_string()).collect::<Vec<_>>(), ["profile"]);
+    assert!(h.files().is_empty());
+}
+
 #[test]
 fn a_full_file_ends_whole_and_says_so() {
     let h = host(1000);

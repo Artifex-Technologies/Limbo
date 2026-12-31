@@ -1603,3 +1603,41 @@ disk with what belongs to it (a machine's folders), what it is, how many snapsho
 - `remove` names what it deletes and what that frees, asks for `yes`, looks at everything again after the answer, writes `disk.remove`
   to the log and deletes the disk last, reached without following a link (as `limbo forget`).
 - Not seen: a manifest in somebody's own folder. The question says so for a base image.
+
+### A throwaway guest that leaves nothing to read (2026-12-30, LIM-73)
+
+What a disposable guest writes to its disk is deleted when it goes, but a deleted file can still be read from the disk, and after a
+power cut nothing has deleted it. With `"one_time_key": true` in its manifest (a disposable Linux guest without a shared folder, a
+console log or a recording of its traffic) nobody can read it afterwards:
+
+- **Its layer is encrypted by the kernel** (`layer.rs`: dm-crypt over a sparse file, AES-XTS with 512 bits). The key is made for this
+  start, goes to `cryptsetup` on its input, and is then only in the kernel's memory. As soon as the guest runs, the kernel is told to
+  take the device away when its last user closes it. So the key goes with QEMU, also when the guest powers itself off or QEMU
+  crashes, and the file is deleted when the guest is taken down. After a power cut the key is gone at once, and the file goes when `limbo serve` next starts (a run's) or
+  with the next start or stop of that guest.
+- **Libvirt gets no key.** A disk that libvirt decrypts can be opened afterwards: its master key lies in
+  `/var/lib/libvirt/qemu/domain-*/master-key.aes`, and the disk's key, encrypted with that one, in the guest's log. Tried with libvirt
+  12.10: these two and the layer were enough. So libvirt knows a block device.
+- **Its memory** is locked, so it goes to no swap; a crash dump of QEMU leaves it out. All of it is taken at the start for that.
+- **Hibernation writes the memory to the disk**, the key too. `limbo-end-throwaway.service` ends these guests before
+  (suspend-then-hibernate ends them when the computer goes to sleep). If one cannot be ended, the computer hibernates all the same,
+  and the journal says so. No other such guest starts until it is awake again. Plain suspend changes nothing: guest and key stay in
+  memory. What a run printed is not covered: `limbo serve` keeps the last 50 results in its memory for whoever asked for the run, and
+  hibernation writes that memory to the disk too.
+- **A shutdown:** `libvirt-guests` can save running guests with their memory. `limbo-throwaway.service`, which every start of such a
+  guest starts too, stops before that and ends them. A restart or an update of `limbo.service` ends none.
+- **Which guests those are** is asked of the kernel as well as of Limbo's records, so one whose record is gone or damaged is ended too.
+- **What the guest wrote is the guest's:** a udev rule keeps udev, systemd and file managers from looking into the device.
+- **No evidence:** when such a guest is held as dangerous and taken down, its disk goes as promised and is not kept. While it is held
+  and still there, it can be looked at.
+- What stays: that a guest of that name was started and when (`events.jsonl`, libvirt's log), how large its layer was, and, when it had
+  a network, the addresses it reached (`net.flow`) and what the sinkhole saw of names, addresses, ports and sizes, without what was sent. Of a
+  run stay its status and exit code, and the techniques that a sample's output named; of its command and of the file that was sent in,
+  neither text nor hash is logged.
+
+Tried on 2026-12-30 in a VM with the real libvirt and kernel, and a guest that writes one text to its disk and memory over and over. After
+a power cut with the memory under pressure, a hibernation and a shutdown, neither the text nor the key was on the raw disks. The same guest
+without the key left its text after each of the three. With a udev
+that does not answer the start fails after two minutes, and neither device nor file is left. A full disk keeps no guest from being
+ended: the event that cannot be written is said in the journal.
+`limbo disks` does not list such a layer.
