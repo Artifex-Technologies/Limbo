@@ -7,7 +7,7 @@
 const VARS: [&str; 10] =
     ["SUDO_USER", "USER", "PKEXEC_UID", "SUDO_UID", "SUDO_GID", "HOME", "LIMBO_STATE_DIR", "TMPDIR", "WAYLAND_DISPLAY", "XDG_DATA_HOME"];
 
-/// Every command but `serve`, `after-update` and `rs-version` (src/cli/commands.rs, src/cli/local.rs), with its exit status.
+/// Every command but `serve`, `after-update`, `end-throwaway` and `rs-version` (src/cli/commands.rs, src/cli/local.rs), with its exit status.
 fn cli_command(cmd: Option<&str>, rest: &[String]) -> i32 {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let stdin_is_char_device = rustix::fs::fstat(std::io::stdin())
@@ -69,6 +69,8 @@ fn main() {
         Some("sinkhole-responder") => std::process::exit(limbo::sinkhole::responder::run(&args[2..])),
         // run by pacman once an update is in place (LIM-44)
         Some("after-update") => return limbo::cli::after_update::run(&mut std::io::stdout().lock()),
+        // run by systemd before the computer hibernates or shuts down (LIM-73)
+        Some("end-throwaway") => std::process::exit(limbo::cli::end_throwaway::run(&args[2..])),
         Some("rs-version") => {
             println!("limbo-rs {} (every command in Rust)", limbo::api::VERSION);
             return;

@@ -1,0 +1,15 @@
+[Unit]
+Description=End Limbo's throwaway guests at a shutdown
+Documentation=https://github.com/Artifex-Technologies/Limbo
+# Started with each such guest. What is started later stops first, so these guests end while libvirt still answers, and before
+# libvirt-guests saves the guests that run with their memory on the disk.
+After=libvirt-guests.service libvirtd.service virtqemud.socket virtnetworkd.socket virtqemud.service virtnetworkd.service nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/limbo end-throwaway
+TimeoutStopSec=150
+MemorySwapMax=0
+LimitCORE=0

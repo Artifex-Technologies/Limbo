@@ -12,7 +12,7 @@ use crate::gotext::quote;
 use crate::manifest::{name_ok, Manifest};
 use crate::quarantine::Store;
 use crate::virt::{self, Subnets};
-use crate::{detail, gojson, instances, machine, runs, sys};
+use crate::{detail, gojson, instances, layer, machine, runs, sys};
 use rustix::fd::{AsRawFd, OwnedFd};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
 
@@ -28,6 +28,8 @@ struct Places<'a> {
     state: &'a str,
     limbo_root: &'a str,
     instances: &'a str,
+    /// [`layer::KERNEL`]
+    kernel: &'a str,
 }
 
 /// A plain file beneath one of Limbo's folders, or the folder of a guest's machine, as it was when it was found.
@@ -308,7 +310,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
     let state = sys::clean(&fs.str("state-dir"));
     check_root_state_dir(io, &state, fs.is_true("i-know"))?;
-    let p = Places { state: &state, limbo_root: instances::DEFAULT_LIMBO_ROOT, instances: instances::DEFAULT_DIR };
+    let p = Places { state: &state, limbo_root: instances::DEFAULT_LIMBO_ROOT, instances: instances::DEFAULT_DIR, kernel: layer::KERNEL };
     forget(name, fs.is_true("delete-disk"), fs.is_true("yes"), &p, &engine::Exec, io)
 }
 
@@ -334,7 +336,8 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
     not_held(p, name)?;
     gone_from_libvirt(runner, &m, &record)?;
     // (LIM-63: whether its card came back is looked at last)
-    if machine::exists(&crate::hostpolicy::Policy::note_path(p.state, name)) {
+    // (and the key of its disk is still in memory while the kernel has the device)
+    if machine::exists(&crate::hostpolicy::Policy::note_path(p.state, name)) || layer::is_open(p.kernel, name) {
         return Err(format!("forget: {name} was not taken down to the end; nothing is deleted. First: sudo limbo down {record}").into());
     }
     let plan = plan(p, &m, delete_disk)?;
@@ -461,7 +464,7 @@ mod tests {
         /// (the result, what it printed)
         fn forget(&self, name: &str, delete_disk: bool, answer: Option<&str>) -> (Result<(), String>, String) {
             let (state, instances) = (format!("{}/state", self.root), format!("{}/instances", self.root));
-            let p = Places { state: &state, limbo_root: &self.root, instances: &instances };
+            let p = Places { state: &state, limbo_root: &self.root, instances: &instances, kernel: &format!("{}/block", self.root) };
             let (mut out, mut err) = (vec![], vec![]);
             let mut io = Io {
                 env: &|k| if k == "SUDO_USER" { "ada".into() } else { String::new() },
@@ -730,6 +733,10 @@ mod tests {
         h.write("state/lab.drivers", "x");
         h.refused("lab", None, "was not taken down to the end");
         std::fs::remove_file(format!("{}/state/lab.drivers", h.root)).unwrap();
+        std::fs::create_dir_all(format!("{}/block/dm-3/dm", h.root)).unwrap();
+        h.write("block/dm-3/dm/name", "limbo-layer-lab\n");
+        h.refused("lab", None, "was not taken down to the end");
+        std::fs::remove_dir_all(format!("{}/block", h.root)).unwrap();
         // held while the question waited, and before it
         h.held_meanwhile.store(true, Ordering::Relaxed);
         h.refused("lab", Some("yes\n"), "is held");

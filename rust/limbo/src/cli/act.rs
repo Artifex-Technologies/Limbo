@@ -58,7 +58,8 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
     log.emit(events::APP_LAUNCH, &m.name, detail([("app", &m.app.name)])).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
     let _ = io.out.flush();
     // (a Windows app's window comes through xfreerdp3, an X11 program: nothing can mark that one yet)
-    let (socket, say) = if m.os == manifest::OS_LINUX { crate::marks::socket(&m.name, &color, io.env) } else { (None, None) };
+    let (socket, say) =
+        if m.os == manifest::OS_LINUX { crate::marks::socket(&m.name, &color, m.one_time_key, io.env) } else { (None, None) };
     if let Some(s) = say {
         let _ = writeln!(io.err, "{s}");
     }

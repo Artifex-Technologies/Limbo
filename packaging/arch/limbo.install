@@ -40,3 +40,10 @@ start_image_timer() {
 		systemctl --no-block start limbo-image-verify.timer >/dev/null 2>&1 || true
 	fi
 }
+
+# A throwaway guest runs on without Limbo, and then nothing would end it before its memory is written to the disk.
+pre_remove() {
+	if [ -d /run/systemd/system ]; then
+		systemctl stop limbo-throwaway.service || echo "==> A throwaway guest may still run: sudo virsh -c qemu:///system list"
+	fi
+}

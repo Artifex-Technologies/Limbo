@@ -533,6 +533,9 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-30, `limbo disks [--json]` and `limbo disks remove FILE [--yes]` (LIM-71, docs/ARCHITECTURE.md "What Limbo keeps on the
   disk") and the event `disk.remove`: Go has neither, so the differentials have no case of them, and limbo's usage is read with the
   new command in it. `cli/disks.rs`'s tests check it on temporary folders with a stand-in for libvirt.
+- 2026-12-30, the manifest key `one_time_key` (LIM-73, docs/ARCHITECTURE.md "A throwaway guest that leaves nothing to read"), which Go's
+  did not have. Without it a manifest, a definition, the commands and the state folder are as before. `limbo end-throwaway` is run by
+  systemd only and stands in no usage.
 - 2026-12-30, `limbo new [DISTRIBUTION [NAME]]` (LIM-72, docs/ARCHITECTURE.md "A Linux guest in one go"), the event `image.fetch`,
   `limbo launch NAME` for a guest of it, and `limbo instance remove --delete-disk`, which deletes the seed CD that it made: Go has none
   of them, so the differentials have no case of them, and limbo's usage is read with the new command in it.

@@ -10,6 +10,7 @@ pub mod capture;
 pub mod client;
 pub mod commands;
 pub mod disks;
+pub mod end_throwaway;
 pub mod flags;
 pub mod forget;
 pub mod goexec;

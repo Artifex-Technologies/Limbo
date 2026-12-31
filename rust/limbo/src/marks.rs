@@ -26,9 +26,10 @@ pub fn color(name: &str, chosen: &str) -> &'static str {
     COLORS[((h >> 32) % COLORS.len() as u64) as usize]
 }
 
-/// The app id that says whose socket it is.
-pub fn app_id(name: &str, color: &str) -> String {
-    format!("guest/{name}/{color}")
+/// The app id that says whose socket it is. `throwaway`: nothing is to come out of the guest or go into it by the clipboard or a drag,
+/// which waypipe passes on and cannot be told to leave: the compositor gives such a socket neither (LIM-73).
+pub fn app_id(name: &str, color: &str, throwaway: bool) -> String {
+    format!("guest/{name}/{color}{}", if throwaway { "/throwaway" } else { "" })
 }
 
 /// The compositor's socket, as Wayland programs find it.
@@ -41,7 +42,7 @@ fn compositor(env: &dyn Fn(&str) -> String) -> Option<String> {
 }
 
 /// The socket for a guest's windows, open while it lives; None where the desktop has none to give, and then the sentence to say, if any.
-pub fn socket(name: &str, color: &str, env: &dyn Fn(&str) -> String) -> (Option<Context>, Option<String>) {
+pub fn socket(name: &str, color: &str, throwaway: bool, env: &dyn Fn(&str) -> String) -> (Option<Context>, Option<String>) {
     // (no Wayland session: the program itself says that it has no display, or uses X11)
     let Some(from) = compositor(env) else { return (None, None) };
     let runtime = env("XDG_RUNTIME_DIR");
@@ -54,7 +55,7 @@ pub fn socket(name: &str, color: &str, env: &dyn Fn(&str) -> String) -> (Option<
     let _ = std::fs::remove_file(dir.join("wayland-0"));
     let _ = std::fs::remove_dir(&dir);
     let unmarked = |why: &str| format!("limbo: {why}, so nothing on the desktop marks {name}'s windows as a guest's");
-    match wayland::make(Path::new(&from), &dir, &app_id(name, color), &id) {
+    match wayland::make(Path::new(&from), &dir, &app_id(name, color, throwaway), &id) {
         Outcome::Made(c) => (Some(c), None),
         Outcome::NoManager => (None, Some(unmarked("this desktop offers no Wayland security context"))),
         Outcome::Unreachable(why) if why.starts_with("connect:") => (None, None),
@@ -84,6 +85,11 @@ mod tests {
         assert_eq!(some.len(), COLORS.len(), "{some:?}");
         // told once and kept: a guest does not change its colour with a new limbo
         assert_eq!([color("lab", ""), color("win11", ""), color("arch", "")], ["pink", "blue", "red"]);
+    }
+
+    #[test]
+    fn a_throwaway_guest_is_told_apart() {
+        assert_eq!([app_id("lab", "red", false), app_id("lab", "red", true)], ["guest/lab/red", "guest/lab/red/throwaway"]);
     }
 
     #[test]

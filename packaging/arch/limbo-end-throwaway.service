@@ -1,0 +1,20 @@
+[Unit]
+Description=End Limbo's throwaway guests before the memory is written to the disk
+Documentation=https://github.com/Artifex-Technologies/Limbo
+# Hibernation would write their memory, and the key of their disks, where both could be read afterwards.
+Before=systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service
+DefaultDependencies=no
+ConditionPathExists=/var/lib/limbo/state
+# It lasts as long as the sleep that wants it.
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# (while this folder is there, no such guest starts)
+RuntimeDirectory=limbo-sleeps
+# (-: it stays there too when a guest could not be ended, which the journal says)
+ExecStart=-/usr/bin/limbo end-throwaway --wait
+TimeoutStartSec=180
+MemorySwapMax=0
+LimitCORE=0

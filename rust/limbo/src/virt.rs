@@ -208,13 +208,16 @@ struct Disk<'a> {
     readonly: bool,
     /// Windows' own disk on VirtIO ([`Manifest::virtio`])
     windows_virtio: bool,
+    /// `file` is a device ([`crate::layer`])
+    block: bool,
     /// the name under which QEMU is given what the manifest names here (below the guest's own disk: the image) as an open file
     given: Option<&'a str>,
 }
 
 fn disk_el(d: &Disk) -> El {
     let as_it_is = || el("seclabel").at("model", "dac").at("relabel", "no");
-    let mut from = el("source").ao("file", d.file);
+    let (kind, at) = if d.block { ("block", "dev") } else { ("file", "file") };
+    let mut from = el("source").ao(at, d.file);
     if let Some(name) = d.given.filter(|_| d.backing.is_none()) {
         from = from.at("fdgroup", name).kid(as_it_is());
     }
@@ -224,7 +227,7 @@ fn disk_el(d: &Disk) -> El {
         // can tell Windows that such a write is on the disk (its issue 1755).
         driver = driver.at("discard", "unmap").at("error_policy", "stop").at("rerror_policy", "report");
     }
-    let mut e = el("disk").at("type", "file").at("device", d.device).kid(driver).kid(from);
+    let mut e = el("disk").at("type", kind).at("device", d.device).kid(driver).kid(from);
     if d.windows_virtio {
         // A cluster of the file. With QEMU's own 4 KiB, a cluster of NTFS, Windows 11 since May 2026 gives up (its issue 1574).
         e = e.kid(el("blockio").at("discard_granularity", "65536"));
@@ -284,8 +287,16 @@ pub fn domain_xml_on(
     if let Some(uuid) = uuid {
         d = d.kid(el("uuid").text(uuid));
     }
-    d = d.kid(el("memory").at("unit", "MiB").text(m.memory_mb.to_string()));
+    let mut memory = el("memory").at("unit", "MiB");
+    if m.one_time_key {
+        memory = memory.at("dumpCore", "off");
+    }
+    d = d.kid(memory.text(m.memory_mb.to_string()));
     d = d.kid(el("vcpu").text(m.cpus.to_string()));
+    if m.one_time_key {
+        // what the guest has in memory goes to no swap, and into no dump of a QEMU that crashed
+        d = d.kid(el("memoryBacking").kid(el("locked")));
+    }
     if !m.exchange_dir.is_empty() {
         d = d.kid(el("memoryBacking").kid(el("source").ao("type", "memfd")).kid(el("access").ao("mode", "shared")));
     }
@@ -316,11 +327,12 @@ pub fn domain_xml_on(
     d = d.kid(el("on_poweroff").text("destroy")).kid(el("on_reboot").text("restart")).kid(el("on_crash").text("destroy"));
 
     let mut dev = el("devices");
+    let layer = m.one_time_key.then(|| crate::layer::device(&m.name));
     let win_iso = win && !m.windows.iso.is_empty();
     dev = dev.kid(disk_el(&Disk {
         device: "disk",
         driver_type: "qcow2",
-        file: root_disk,
+        file: layer.as_deref().unwrap_or(root_disk),
         backing: Some(&m.image.path),
         ends: alone,
         dev: root_dev,
@@ -328,6 +340,7 @@ pub fn domain_xml_on(
         boot: win_iso.then_some(1),
         readonly: false,
         windows_virtio: win && m.virtio,
+        block: layer.is_some(),
         given: image,
     }));
     if !m.provision.seed_iso.is_empty() {
@@ -342,6 +355,7 @@ pub fn domain_xml_on(
             boot: None,
             readonly: true,
             windows_virtio: false,
+            block: false,
             given: seed,
         }));
     }
@@ -357,6 +371,7 @@ pub fn domain_xml_on(
             boot: Some(2),
             readonly: true,
             windows_virtio: false,
+            block: false,
             given: windows,
         }));
     }
@@ -372,6 +387,7 @@ pub fn domain_xml_on(
             boot: None,
             readonly: true,
             windows_virtio: false,
+            block: false,
             given: media,
         }));
     }

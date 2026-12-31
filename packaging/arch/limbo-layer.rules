@@ -1,0 +1,8 @@
+# What lies on the device of a throwaway guest's disk is the guest's: nothing here looks for file systems, volumes or a name in it,
+# and no file manager offers it (LIM-73). Read between 10-dm.rules and 13-dm-disk.rules, which go by these marks.
+ACTION=="remove", GOTO="limbo_layer_end"
+SUBSYSTEM!="block", GOTO="limbo_layer_end"
+ENV{DM_UUID}!="CRYPT-PLAIN-limbo-layer-*", GOTO="limbo_layer_end"
+ENV{DM_UDEV_DISABLE_SUBSYSTEM_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1"
+ENV{UDISKS_IGNORE}="1", ENV{SYSTEMD_READY}="0"
+LABEL="limbo_layer_end"

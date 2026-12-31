@@ -111,6 +111,15 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **Who:** every libvirt guest of the computer, on Labyrinth OS and LykanOS too.
 - **Where:** `packaging/arch/limbo-qemu-io-uring.conf`.
 
+## A throwaway guest's disk (udev is told to leave it alone)
+
+- **What:** since 2026-12-30 (LIM-73) the kernel's device of an encrypted layer is `/dev/mapper/limbo-layer-NAME` (DM UUID
+  `CRYPT-PLAIN-limbo-layer-NAME`). Limbo's rule marks it so that udev, systemd and udisks neither look into it nor offer it.
+  `limbo-end-throwaway.service` ends these guests before the computer hibernates, `limbo-throwaway.service` at a shutdown.
+- **Who:** whatever lists disks (Yggdrasil's file manager and disk tools, Labyrinth OS's tools): leave out `limbo-layer-*`.
+- **Where:** `rust/limbo/src/layer.rs`, `packaging/arch/limbo-layer.rules`, `packaging/arch/limbo-end-throwaway.service`,
+  `packaging/arch/limbo-throwaway.service`.
+
 ## Containment (Limbo reads Heimdall's lock)
 
 - **What:** while Heimdall's lock `/etc/heimdall/contained` exists, Limbo stops the runs Sarina's agents started and refuses
@@ -133,6 +142,9 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   such a socket, too, with the same engine. The app id is `guest/NAME/COLOR`: the guest's name (`^[a-z][a-z0-9-]{0,11}$`) and
   `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink` or `purple`. The compositor draws a frame in that color and the
   name on every window from there, whatever the program behind the socket says of itself.
+- **A throwaway guest** (`one_time_key`, LIM-73) has the app id `guest/NAME/COLOR/throwaway`. Beside the frame, the compositor
+  passes nothing between such a socket and any other program: no clipboard, no primary selection, no drag, in neither direction.
+  A compositor that does not know the fourth part still draws the frame.
 - **Who:** provided by the compositor; Yggdrasil's in its docs/CONTRACTS.md, "A guest's windows". Without the protocol the
   window opens as before, and limbo says on standard error that nothing marks it.
 - **Where:** `rust/limbo/src/marks.rs`.
