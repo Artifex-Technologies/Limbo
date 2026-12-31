@@ -1021,7 +1021,16 @@ def setup_cases():
     }
     groups = "limbo-heimdall limbo-agent limbo-users"
 
-    def windows_check(files):
+    def firewall_check(said, stdout):
+        """LIM-76: what doctor says of this computer's firewall, given what the fake nft `said`: nothing at all, an empty ruleset, or one
+        that drops all."""
+        here = [l for l in stdout.splitlines() if l.startswith("  NOTE     host firewall ")]
+        want = ["could not be read"] if said is None else ["inet t in keeps guests"] if "drop" in said else []
+        if len(here) != len(want) or any(w not in l for w, l in zip(want, here)):
+            return [f"about the firewall: {here}, not {want}"]
+        return []
+
+    def windows_check(files, env):
         """LIM-54, LIM-73: a line a package among the dependencies, and what setup has pacman install. Go knows neither, so both are
         left out of the comparison."""
         here = dict(parts, **{"edk2-ovmf": "share/edk2~" not in files})
@@ -1035,6 +1044,8 @@ def setup_cases():
                         bad.append(f"no line for {p}")
                 if "\n  NOTE     viewer-image " not in stdout.split("\nSystem:")[0]:
                     bad.append("no line for viewer-image")
+                if "bin/nft*" in files:
+                    bad += firewall_check((env or {}).get("FAKE_SAY_nft"), stdout)
             log = os.path.join(work, "calls.log")
             for line in open(log).read().splitlines() if os.path.exists(log) else []:
                 if line.startswith("pacman ") and [p for p in only_ours if p in line.split()] != lacks:
@@ -1044,6 +1055,8 @@ def setup_cases():
 
     ours = "|".join(only_ours + ("viewer-image",))
     windows_norm = [(rf"  (ok  |NOTE)     ({ours}) [^\n]*\n", ""), (rf" ({ours})\b", ""),
+                    # the firewall of this computer (LIM-76), which Go's doctor does not look at
+                    (r"  NOTE     host firewall [^\n]*\n", ""), (r"nft -j -t list ruleset\n", ""),
                     # doctor's flag --images (LIM-59), which Go's does not have
                     (r"  -images\n    \t[^\n]*\n", "")]
 
@@ -1054,9 +1067,13 @@ def setup_cases():
         cs.append({"name": name, "cmd": cmd, "args": list(args), "answers": [], "env": e, "stdin": stdin,
                    "rs_args": list(args if rs_args is None else rs_args),
                    "files": {k: v for k, v in dict(base, **files).items() if v is not None}, "nsrun": ns, "norm": windows_norm,
-                   "rs_check": windows_check(files)})
+                   "rs_check": windows_check(files, env)})
 
     D("doctor all present", "doctor", [], full)
+    none = '{"nftables": [{"metainfo": {"json_schema_version": 1}}%s]}'
+    chain = ', {"chain": {"family": "inet", "table": "t", "name": "in", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}'
+    D("doctor no firewall", "doctor", [], full, {"FAKE_SAY_nft": none % ""})
+    D("doctor a firewall that drops", "doctor", [], full, {"FAKE_SAY_nft": none % chain})
     D("doctor some missing", "doctor", [], some)
     D("doctor nothing", "doctor", [], {"bin/": ""})
     D("doctor no groups", "doctor", [], full, {"FAKE_GROUPS": "limbo-agent limbo-users"})

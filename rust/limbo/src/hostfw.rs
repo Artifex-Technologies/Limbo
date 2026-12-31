@@ -1,6 +1,8 @@
 //! Room for a guest's bridge in UFW, when UFW is on (Go: internal/hostfw). Limbo's own table, which runs first and whose
 //! drops are final, does the restricting; opening the bridge widens nothing.
 
+pub mod foreign;
+
 /// UFW is installed and `ENABLED=yes` in its config.
 pub fn ufw_active() -> bool {
     if std::fs::metadata("/usr/bin/ufw").is_err() && std::fs::metadata("/usr/sbin/ufw").is_err() {

@@ -7,6 +7,7 @@ use super::commands::{trim_space, Fail, Io};
 use super::flags::{parse_interspersed, FlagSet};
 use super::goexec;
 use crate::events::Recorder;
+use crate::hostfw::{self, foreign};
 use crate::image::Proofs;
 use crate::viewer::{self, Viewer};
 use crate::{engine, machine, runs, sys};
@@ -105,6 +106,39 @@ fn skipped_profiles(images: bool) -> Vec<runs::Skipped> {
     m.images = Arc::new(Proofs::new(&sys::join(&[super::local::DAEMON_STATE_DIR, crate::image::PROOFS_FILE]), 0));
     m.read_images = images;
     m.skipped_all()
+}
+
+/// The lines for a firewall of this computer that keeps guests from getting an address (LIM-76); none when there is no such.
+fn firewall_lines(root: bool) -> String {
+    let ufw = hostfw::ufw_active();
+    // without nft no guest starts, which is said above; ufw is opened for each guest
+    if goexec::look_path("nft").is_err() || (ufw && !root) {
+        return String::new();
+    }
+    let note = |text: &str| optional_line(false, "", &format!("{} {text}", pad20("host firewall")));
+    if !root {
+        return note("not looked at: only root can read its rules (sudo limbo doctor)");
+    }
+    let args = ["-j", "-t", "list", "ruleset"].map(String::from);
+    let (out, r) = goexec::output("nft", &args);
+    let conf = std::fs::read_to_string("/etc/libvirt/network.conf").unwrap_or_default();
+    match r.and_then(|()| foreign::blocks(&out, ufw, foreign::libvirt_by_iptables(&conf))) {
+        Ok(found) => found.iter().map(|b| note(&blocked(b))).collect(),
+        Err(e) => note(&format!("its rules could not be read: nft {}: {e}", args.join(" "))),
+    }
+}
+
+fn blocked(b: &foreign::Block) -> String {
+    let (does, but) = match b.unsure {
+        true => ("seems to keep", " (not every rule of it can be read)"),
+        false => ("keeps", ""),
+    };
+    // a chain for bridges sees the frames of a guest's tap
+    let from = if b.chain.starts_with("bridge ") { "vl-*" } else { "lb-*" };
+    format!(
+        "{} {does} guests from getting an address{but}: let udp 67 and 53 in from {from}, and forward from there (docs/HOST-FIREWALL.md)",
+        crate::wine::record::clean(b.chain.as_bytes(), 200)
+    )
 }
 
 /// The lines for the validation profiles: those not offered, and those whose base image was not read (LIM-59).
@@ -267,6 +301,7 @@ pub fn doctor(io: &mut Io, images: bool) -> bool {
         "groups limbo-heimdall, limbo-agent and limbo-users exist",
         "groups limbo-heimdall / limbo-agent / limbo-users: run `sudo limbo setup` (or install the package so sysusers creates them)",
     );
+    let _ = io.out.write_all(firewall_lines(io.euid == 0).as_bytes());
     let _ = io.out.write_all(profile_lines(&skipped_profiles(images), io.euid == 0).as_bytes());
     doctor_wine(io);
     if !miss.is_empty() {
@@ -445,6 +480,18 @@ mod tests {
         std::fs::write(&file, word("/nowhere/x.qcow2")).unwrap();
         assert!(viewer_line(&file).contains("NOTE") && viewer_line(&file).contains("/nowhere/x.qcow2 is gone"));
         std::fs::remove_file(&file).unwrap();
+    }
+
+    /// LIM-76
+    #[test]
+    fn doctor_names_a_firewall_that_keeps_guests_from_their_address() {
+        let line = |unsure| blocked(&foreign::Block { chain: "inet a\u{1b} input".into(), unsure });
+        let todo = "let udp 67 and 53 in from lb-*, and forward from there (docs/HOST-FIREWALL.md)";
+        assert_eq!(line(false), format!("inet a? input keeps guests from getting an address: {todo}"));
+        assert_eq!(
+            line(true),
+            format!("inet a? input seems to keep guests from getting an address (not every rule of it can be read): {todo}")
+        );
     }
 
     /// LIM-59: a base image that nobody read is named, with how to have it checked, apart from the profiles that are not offered.

@@ -546,6 +546,9 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-30, `limbo view [--internet] FILE` (LIM-73, docs/ARCHITECTURE.md "A stranger's file in a guest of its own"), the events
   `view.open` and `view.close`, and the route `POST /v1/views` on user.sock and admin.sock, whose connection stays open: Go has none of
   them. `limbo viewer open` is started by `limbo view --internet` behind the password window and stands in no usage.
+- 2026-12-30, `limbo doctor` names a firewall that keeps guests from getting an address (LIM-76, docs/HOST-FIREWALL.md "Other
+  firewalls"), for which root's doctor runs `nft -j -t list ruleset`: Go's says nothing of it. The doctor and setup cases leave the line
+  and that call out of the comparison and check them on the Rust side.
 
 ## The switch: why not a week of shadow mode
 
