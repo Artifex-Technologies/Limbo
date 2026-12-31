@@ -69,6 +69,7 @@ fields are the evidence of who used them.
 | `quarantine.verdict` | a human's decision, or closing a dangerous record | `id`, `verdict` (`safe`/`dangerous`/`closed`), `by`, `note` |
 | `policy.restrict` | the guest's firewall was replaced with deny-all | `table` |
 | `policy.release` | the manifest's firewall was restored (a `safe` verdict) | `table` |
+| `policy.restore` | somebody else took away the firewall table of a guest that runs, as with `nft flush ruleset` (LIM-77, docs/HOST-FIREWALL.md "Limbo's own tables") | `table`, `rules` (`manifest`, or `hold` for a guest that is held), `result`: `loaded` (it is back), or `failed` with a `reason` (it is tried again every 5 seconds, and `link.down` follows: the guest has no network until then) |
 | `link.down` / `link.up` | the guest's virtual link was cut / restored | `interface` |
 | `run.start` | a validation run began (guest name is the run id) | `profile`, `command_sha256`, `command` (first 200 bytes); `share_dir` when the guest shares a host folder read-only (LIM-28). Only `profile` for a guest with `one_time_key` (LIM-73): a command or a hash can say which file it was |
 | `run.end` | a validation run finished | `status`, `exit_code`, `code` (when not a plain result), `teardown` (`failed` if cleanup did not finish), `suggested` (a sample run that ran: the ATT&CK technique IDs that names in its output are typical of, comma-separated, from Limbo's own table and never the output's text; not verified) |
@@ -78,6 +79,8 @@ fields are the evidence of who used them.
 particular `policy.release` after a `safe` verdict is not a "policy applied
 twice" anomaly. A `quarantine.verdict` is written *before* it takes effect and a
 verdict that cannot be logged does not happen.
+`policy.restore` is different: between the flush and `loaded` the guest was held to nothing, neither its manifest nor a hold. That is worth
+an alert. While `limbo serve` runs that is some milliseconds; if the table went while the service was off, it is the time until it started.
 
 ## Guest network (package flows)
 

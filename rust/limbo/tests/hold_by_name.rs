@@ -58,7 +58,7 @@ fn a_guest_without_its_manifest_copy_is_held_by_name() {
     let c = calls(&runner);
     assert_eq!(c, ["nft -f - <stdin>", "virsh -c qemu:///system domif-setlink limbo-lab vl-lab down"]);
     let rules = runner.calls.lock().unwrap()[0].2.clone();
-    assert!(rules.starts_with("table inet limbo_lab\ndelete table inet limbo_lab\n"), "{rules}");
+    assert!(rules.starts_with("destroy table inet limbo_lab\ntable inet limbo_lab {\n"), "{rules}");
     assert!(rules.contains("iifname \"lb-lab\" goto blocked"), "{rules}");
     assert!(!rules.contains("iifname \"lb-lab\" accept"), "{rules}");
     let _ = std::fs::remove_dir_all(&dir);

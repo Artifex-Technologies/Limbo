@@ -49,6 +49,15 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **Who:** Heimdall (`limbo-guest`, `limbo-network`, `limbo-exchange` detectors; its responder).
 - **Where:** `rust/limbo/src/events.rs`.
 
+## A guest's firewall table
+
+- **What:** `inet limbo_<guest>` (each `-` as `_`) belongs to `limbo serve` while it runs (flags `owner,persist`): nobody else can change,
+  flush or delete it. Another process of root's that must asks with `POST /v1/guests/<guest>/table/let-go` on `admin.sock`
+  (since 2026-12-30, LIM-77; `limbo up` and `limbo down` do). The service then leaves the table alone for 10 seconds, or until it was
+  replaced or removed; it answers 404 for a table that it does not have. The event `policy.restore` says that a table was taken away and what came of it.
+- **Who:** Heimdall (the event), Labyrinth OS (a saved ruleset must not contain these tables).
+- **Where:** `rust/limbo/src/tables.rs`, [HOST-FIREWALL.md](HOST-FIREWALL.md).
+
 ## Guest network names
 
 - **What:** a guest's tap is `vl-<guest>` on its bridge `lb-<guest>`. Heimdall's remote-access watch treats exactly that pair

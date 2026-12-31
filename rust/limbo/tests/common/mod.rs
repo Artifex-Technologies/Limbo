@@ -30,8 +30,10 @@ pub fn as_go_had_it(text: &str) -> String {
     // (libvirt is told that nothing lies below the image)
     let text = text.replace("        <backingStore></backingStore>\n", "");
     let text = in_sockets(&text);
+    // (its tables did not last, LIM-77)
+    let text = text.replace("  flags persist;\n", "");
     // (a guest that keeps its disk keeps its UUID, LIM-60: Go's had another one at each start, which libvirt made up)
-    let lines = text.split('\n').filter(|line| !line.starts_with("  <uuid>")).map(|line| {
+    let lines = text.split('\n').filter(|line| !line.starts_with("  <uuid>") && !line.starts_with("destroy table inet ")).map(|line| {
         let line = line.replace("qemu-img create -u -f qcow2 -b", "qemu-img create -f qcow2 -b").replace(".qcow2 10737418240", ".qcow2");
         let Some((before, disk)) =
             line.split_once("qemu-img resize json:{\"driver\":\"qcow2\",\"file\":{\"driver\":\"file\",\"filename\":\"")
@@ -41,6 +43,15 @@ pub fn as_go_had_it(text: &str) -> String {
         format!("{before}qemu-img resize -f qcow2 {}", disk.replacen("\"},\"backing\":null}", "", 1))
     });
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Go's own calls without the way in which it replaced a table: Limbo makes it anew with `destroy` (LIM-77).
+#[allow(dead_code)] // (not every test needs it)
+pub fn tables_made_anew(calls: &str) -> String {
+    let lines: Vec<&str> = calls.split('\n').collect();
+    let replaced = |i: usize| lines.get(i + 1).is_some_and(|l| l.strip_prefix("delete ") == Some(lines[i]));
+    let kept = (0..lines.len()).filter(|&i| !replaced(i) && !(i > 0 && replaced(i - 1)));
+    kept.map(|i| lines[i]).collect::<Vec<_>>().join("\n")
 }
 
 /// A Windows guest's definition as Go wrote it: its processors were not the cores of one socket (LIM-69).

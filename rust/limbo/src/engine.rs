@@ -7,6 +7,7 @@ use crate::hostpolicy::{Policy, Refused};
 use crate::image::{CheckErr, Proofs};
 use crate::manifest::{self, Manifest};
 use crate::quarantine::{self, Holder};
+use crate::tables::{self, Keeper};
 use crate::virt::{self, Subnets};
 use crate::{detail, disk, exchange, gotext, hostfw, layer, license, machine, netcap, policy, sinkhole, sys, Detail};
 use std::collections::BTreeMap;
@@ -409,6 +410,10 @@ pub struct Engine {
     pub uefi: machine::Host,
     /// [`layer::KERNEL`]
     pub kernel: String,
+    /// Who keeps the guests' tables: `limbo serve`.
+    pub tables: Option<Arc<Keeper>>,
+    /// The socket of the service that may keep them, for any other process of root's (none: "").
+    pub service: String,
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -526,11 +531,55 @@ impl Engine {
             netcap: None,
             uefi: machine::Host::default(),
             kernel: layer::KERNEL.into(),
+            tables: None,
+            service: String::new(),
         }
     }
 
     fn emit(&self, kind: &str, guest: &str, d: Detail) -> Result<(), EngineErr> {
         self.events.emit(kind, guest, d).map_err(io_other)
+    }
+
+    /// Runs what changes the guest's table, whose owner lets go of it for that.
+    fn with_table(&self, m: &Manifest, run: impl Fn() -> Result<(), CmdErr>) -> Result<(), CmdErr> {
+        if let Some(keeper) = &self.tables {
+            return keeper.changing(&policy::table_name(m), || {
+                // (a program that another thread starts at this moment still has a copy of the owner's socket, until it runs)
+                for _ in 0..5 {
+                    match run() {
+                        Err(e) if tables::has_owner(&e.text) => std::thread::sleep(Duration::from_millis(20)),
+                        r => return r,
+                    }
+                }
+                run()
+            });
+        }
+        // (more than once: the service itself may have changed the table meanwhile, for a hold, and has it again then)
+        for _ in 0..5 {
+            match run() {
+                Err(e) if tables::has_owner(&e.text) && !self.service.is_empty() => tables::ask_to_let_go(&self.service, &m.name)
+                    .map_err(|why| CmdErr { text: format!("{}; {why}", e.text.trim_end()), ..e })?,
+                r => return r,
+            }
+        }
+        run()
+    }
+
+    /// Loads the guest's table from a script of [`policy`].
+    fn load_table(&self, ctx: &Ctx, m: &Manifest, rules: &str) -> Result<(), CmdErr> {
+        self.with_table(m, || self.run_table(ctx, m, rules))
+    }
+
+    /// Has nft load the table: as one that lasts, where this computer has such tables.
+    pub(crate) fn run_table(&self, ctx: &Ctx, m: &Manifest, rules: &str) -> Result<(), CmdErr> {
+        let load = |rules: &str| self.runner.run(ctx, rules, "nft", &s(&["-f", "-"]));
+        if tables::plain() {
+            return load(rules);
+        }
+        match load(&policy::nft_lasting(m, rules)) {
+            Err(e) if tables::not_known(&e.text) => load(rules).inspect(|()| tables::set_plain()),
+            r => r,
+        }
     }
 
     fn virsh(&self, ctx: &Ctx, args: &[&str]) -> Result<(), EngineErr> {
@@ -721,7 +770,7 @@ impl Engine {
             }
             self.emit(events::POLICY_APPLY, &g, detail([("table", &policy::table_name(m))]))?;
             let rules = policy::nft_release(m).map_err(other)?;
-            self.runner.run(ctx, &rules, "nft", &s(&["-f", "-"])).map_err(EngineErr::Cmd)?;
+            self.load_table(ctx, m, &rules).map_err(EngineErr::Cmd)?;
             self.open_host_firewall(ctx, m)?;
             if m.uefi() {
                 self.let_in(ctx, &sys::join(&[&self.state_dir, &virt::disk_name(m)]))?;
@@ -789,8 +838,7 @@ impl Engine {
                 }
             }
             self.emit(events::POLICY_APPLY, g, detail([("table", &policy::table_name(m))]))?;
-            self.runner
-                .run(ctx, &rules, "nft", &s(&["-f", "-"]))
+            self.load_table(ctx, m, &rules)
                 .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: loading firewall rules: {}", e.text), ..e }))?;
             self.open_host_firewall(ctx, m)?;
             self.virsh(ctx, &["define", &dom_path])?;
@@ -1189,8 +1237,10 @@ impl Engine {
         if let Err(e) = self.close_host_firewall(ctx, m) {
             errs.push(e);
         }
-        if let Err(e) = self.runner.run(ctx, "", "nft", &s(&["delete", "table", "inet", &policy::table_name(m)])) {
-            if !no_such_table(&e) {
+        if let Err(e) = self.with_table(m, || self.runner.run(ctx, "", "nft", &s(&["delete", "table", "inet", &policy::table_name(m)]))) {
+            if tables::has_owner(&e.text) {
+                errs.push(format!("engine: {} is off, and its firewall table stays until its next start or stop: {}", m.name, e.text));
+            } else if !no_such_table(&e) {
                 errs.push(e.text);
             }
         }
@@ -1405,21 +1455,32 @@ impl Engine {
 
     /// The deny-all ruleset in place of the guest's, atomically; attempted even if the event cannot be written.
     pub fn restrict(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        // the guest is not left with what its manifest allows
+        match self.close_firewall(ctx, m) {
+            Err(EngineErr::Cmd(e)) => {
+                let text = match self.link_down(ctx, m) {
+                    Ok(()) => format!("{}; its network link is down instead", e.text),
+                    Err(also) => format!("{}; {also}", e.text),
+                };
+                Err(EngineErr::Cmd(CmdErr { text, ..e }))
+            }
+            r => r,
+        }
+    }
+
+    fn close_firewall(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         let rules = policy::nft_restrict(m).map_err(other)?;
         let log_err = self.events.emit(events::POLICY_RESTRICT, &m.name, detail([("table", &policy::table_name(m))]));
-        self.runner
-            .run(ctx, &rules, "nft", &s(&["-f", "-"]))
+        self.load_table(ctx, m, &rules)
             .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: restricting {}: {}", m.name, e.text), ..e }))?;
         log_err.map_err(|e| no_event(&format!("the firewall of {} is closed", m.name), &e))
     }
 
     /// Closes the firewall around the guest and takes its network down: the one is done although the other, or its event, failed.
     pub fn isolate(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
-        let closed = self.restrict(ctx, m);
+        let closed = self.close_firewall(ctx, m);
         let logged = self.events.emit(events::LINK_DOWN, &m.name, detail([("interface", &virt::tap_name(m))]));
-        let down = self
-            .virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "down"])
-            .map_err(|e| EngineErr::Other(format!("engine: taking link down for {}: {e}", m.name)));
+        let down = self.set_link_down(ctx, m);
         let mut errs: Vec<EngineErr> =
             [closed, down, logged.map_err(|e| no_event(&format!("the network link of {} was told to go down", m.name), &e))]
                 .into_iter()
@@ -1429,6 +1490,17 @@ impl Engine {
             0 | 1 => errs.pop().map_or(Ok(()), Err),
             _ => Err(other(errs.iter().map(EngineErr::to_string).collect::<Vec<_>>().join("; "))),
         }
+    }
+
+    pub(crate) fn set_link_down(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        self.virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "down"])
+            .map_err(|e| EngineErr::Other(format!("engine: taking link down for {}: {e}", m.name)))
+    }
+
+    /// Takes the guest's network down, also when that cannot be written down.
+    pub(crate) fn link_down(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        let _ = self.events.emit(events::LINK_DOWN, &m.name, detail([("interface", &virt::tap_name(m))]));
+        self.set_link_down(ctx, m)
     }
 
     pub fn hold(&self, ctx: &Ctx, m: &Manifest, level: &str) -> Result<(), EngineErr> {
@@ -1443,8 +1515,7 @@ impl Engine {
     pub fn release(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         let rules = policy::nft_release(m).map_err(other)?;
         self.emit(events::POLICY_RELEASE, &m.name, detail([("table", &policy::table_name(m))]))?;
-        self.runner
-            .run(ctx, &rules, "nft", &s(&["-f", "-"]))
+        self.load_table(ctx, m, &rules)
             .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: releasing {}: {}", m.name, e.text), ..e }))?;
         self.emit(events::LINK_UP, &m.name, detail([("interface", &virt::tap_name(m))]))?;
         self.virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "up"])
@@ -1453,21 +1524,24 @@ impl Engine {
     /// A guest that was saved while it was isolated comes back with its link down, also when the verdict was safe: of a guest that
     /// is saved, a release changes the definition alone, which is not what goes on (LIM-65). It has the firewall of its manifest now, so its link goes up as at a release. A hold that comes
     /// meanwhile wins: it is written down before it takes the link down, so whichever of the two came last here, the link is down.
-    fn link_again(&self, ctx: &Ctx, m: &Manifest) {
+    /// False when nobody could tell, or it could not be done.
+    pub(crate) fn link_again(&self, ctx: &Ctx, m: &Manifest) -> bool {
         let (dom, tap) = (virt::domain_name(m), virt::tap_name(m));
         let free = || self.holds.as_ref().is_none_or(|h| h.holding(&m.name).is_none());
         let asked = self.runner.output(ctx, "virsh", &s(&["-c", CONNECT, "domif-getlink", &dom, &tap]));
-        if !asked.is_ok_and(|said| said.trim().ends_with(" down")) || !free() {
-            return;
+        let Ok(said) = asked else { return false };
+        if !said.trim().ends_with(" down") || !free() {
+            return true;
         }
         // (loosens, so not without its event)
         if self.emit(events::LINK_UP, &m.name, detail([("interface", &tap)])).is_err() {
-            return;
+            return false;
         }
-        let _ = self.virsh(ctx, &["domif-setlink", &dom, &tap, "up"]);
+        let up = self.virsh(ctx, &["domif-setlink", &dom, &tap, "up"]).is_ok();
         if !free() {
-            let _ = self.isolate(ctx, m);
+            let _ = self.isolate(&Ctx::background(), m);
         }
+        up
     }
 
     fn discard_overlay(&self, m: &Manifest) -> Result<(), String> {
@@ -1576,7 +1650,7 @@ impl Engine {
     }
 
     /// [`Engine::changing`], without waiting: None while someone else has it, or when that cannot be told.
-    fn changing_now(&self, guest: &str) -> Option<sys::FileLock> {
+    pub(crate) fn changing_now(&self, guest: &str) -> Option<sys::FileLock> {
         let lock = sys::open_lock_file(&sys::join(&[&self.state_dir, STARTS_LOCK])).ok()?;
         lock.byte(place(guest) + 1, false).ok()?.then_some(lock)
     }

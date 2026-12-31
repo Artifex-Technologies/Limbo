@@ -37,6 +37,8 @@ pub const QUARANTINE_ADVISORY: &str = "quarantine.advisory";
 pub const QUARANTINE_VERDICT: &str = "quarantine.verdict";
 pub const POLICY_RESTRICT: &str = "policy.restrict";
 pub const POLICY_RELEASE: &str = "policy.release";
+/// Someone else took the guest's table away (LIM-77).
+pub const POLICY_RESTORE: &str = "policy.restore";
 pub const LINK_DOWN: &str = "link.down";
 pub const LINK_UP: &str = "link.up";
 pub const RUN_START: &str = "run.start";

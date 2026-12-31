@@ -1057,6 +1057,8 @@ def setup_cases():
     windows_norm = [(rf"  (ok  |NOTE)     ({ours}) [^\n]*\n", ""), (rf" ({ours})\b", ""),
                     # the firewall of this computer (LIM-76), which Go's doctor does not look at
                     (r"  NOTE     host firewall [^\n]*\n", ""), (r"nft -j -t list ruleset\n", ""),
+                    # nor at what happens to a guest's table (LIM-77)
+                    (r"nft -c add table inet limbo_doctor [^\n]*\n", ""),
                     # doctor's flag --images (LIM-59), which Go's does not have
                     (r"  -images\n    \t[^\n]*\n", "")]
 
@@ -1153,7 +1155,9 @@ def act_cases():
     progs = {f"bin/{d}*": fake2(d) for d in deps}
     progs["bin/virsh*"] = fake2("virsh", 'case "$3" in screenshot) echo "P6 fake" > "$5";; esac\n')
     progs["bin/qemu-img*"] = fake2("qemu-img", '[ "$1" = convert ] && [ -z "$FAKE_NOOUT" ] && { f=${4#*\'"filename":"\'}; echo "converted ${f%%\'"\'*}" > "$5"; }\n')
-    progs["bin/nft*"] = fake2("nft", '[ "$1" = -f ] && /usr/bin/cat >> "$FAKE_LOG"\n')
+    # (without what makes a table one that lasts, LIM-77: tables.rs's tests check that)
+    lasting = "-e '^destroy table inet ' -e '^  flags persist;$'"
+    progs["bin/nft*"] = fake2("nft", f'[ "$1" = -f ] && /usr/bin/grep -v {lasting} >> "$FAKE_LOG"\n')
     progs["bin/ssh*"] = fake2("ssh", '[ -n "$FAKE_SLEEP_ssh" ] && exec /usr/bin/sleep "$FAKE_SLEEP_ssh"\n')
     for p in ("ufw", "waypipe", "xfreerdp3"):
         progs[f"bin/{p}*"] = fake2(p)

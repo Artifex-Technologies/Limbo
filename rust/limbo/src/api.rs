@@ -54,6 +54,7 @@ pub enum R {
     QVerdict,
     QClose,
     GuestDown,
+    LetGo,
     SampleRun,
     RunGet,
     RunStop,
@@ -118,6 +119,8 @@ pub fn routes(p: Principal, s: Present) -> Vec<Route<R>> {
         v.push(rt("POST", "/v1/quarantine/{id}/verdict", R::QVerdict));
         v.push(rt("POST", "/v1/quarantine/{id}/close", R::QClose));
         v.push(rt("POST", "/v1/guests/{name}/down", R::GuestDown));
+        // for `limbo up` and `limbo down` in a terminal, which change the table themselves (LIM-77)
+        v.push(rt("POST", "/v1/guests/{name}/table/let-go", R::LetGo));
         if s.runs && s.samples {
             v.push(rt("POST", "/v1/sample-runs", R::SampleRun));
             v.push(rt("GET", "/v1/runs/{id}", R::RunGet));
@@ -230,6 +233,11 @@ pub trait Actions: Send + Sync {
     fn hold(&self, m: &Manifest, level: &str) -> Result<(), String>;
     fn release(&self, m: &Manifest) -> Result<(), String>;
     fn down(&self, m: &Manifest) -> Result<(), String>;
+    /// Lets another process of root's change the guest's firewall table ([`crate::tables`]).
+    /// False when it is none of this service's.
+    fn let_go(&self, _m: &Manifest) -> bool {
+        false
+    }
 }
 
 /// The validation-run backend (Go: api.RunService, BundleRunService, SampleRunService).
@@ -283,6 +291,9 @@ impl Actions for EngineActions {
     }
     fn down(&self, m: &Manifest) -> Result<(), String> {
         self.0.down(&crate::engine::Ctx::background(), m).map_err(|e| e.to_string())
+    }
+    fn let_go(&self, m: &Manifest) -> bool {
+        self.0.tables.as_ref().is_some_and(|keeper| keeper.let_go(&crate::policy::table_name(m)))
     }
 }
 
@@ -766,6 +777,7 @@ impl Server {
             R::QVerdict => self.verdict(&cx),
             R::QClose => self.close(&cx),
             R::GuestDown => self.down(&cx),
+            R::LetGo => self.let_go(&cx),
             R::SampleRun => self.start_sample(&cx),
             R::RunGet => self.get_run(&cx),
             R::RunStop => self.stop_run(&cx),
@@ -1003,6 +1015,16 @@ impl Server {
         let _ = self.audit(cx, events::GUEST_STOP, &m.name, detail([("via", "api")]));
         self.actions.down(&m).map_err(|e| plain(500, e))?;
         Ok((200, Obj::new().str("status", "down").end()))
+    }
+
+    fn let_go(&self, cx: &Ctx) -> Out {
+        // (by its name alone: a stop goes on to the table when the guest's record can be gone)
+        let m = Manifest { name: cx.val("name"), ..Manifest::default() };
+        m.validate_name().map_err(|e| plain(404, e))?;
+        if !self.actions.let_go(&m) {
+            return Err(plain(404, format!("this service does not have the firewall table of {}", m.name)));
+        }
+        Ok((200, Obj::new().str("status", "let go").end()))
     }
 
     fn profiles(&self) -> (u16, String) {

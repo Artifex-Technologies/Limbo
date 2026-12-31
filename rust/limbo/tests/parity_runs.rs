@@ -490,7 +490,11 @@ fn runs_match_go() {
             }
             let want: BTreeMap<String, Vec<String>> = o["calls"]
                 .as_object()
-                .map(|g| g.iter().map(|(k, v)| (k.clone(), v.as_array().unwrap().iter().map(s).collect())).collect())
+                .map(|g| {
+                    g.iter()
+                        .map(|(k, v)| (k.clone(), v.as_array().unwrap().iter().map(|c| common::tables_made_anew(&s(c))).collect()))
+                        .collect()
+                })
                 .unwrap_or_default();
             groups(&mut d, &format!("{name}: calls of"), &calls, &want);
 

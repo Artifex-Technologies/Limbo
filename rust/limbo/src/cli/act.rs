@@ -31,6 +31,7 @@ fn preflight() -> Result<(), String> {
 /// The engine of a command that root runs beside `limbo serve`.
 pub(super) fn engine(log: Arc<events::Logger>, state: &str) -> Engine {
     let mut e = Engine::new(Arc::new(engine::Exec), log, state);
+    e.service = crate::tables::service();
     e.holds = Some(Arc::new(OnDisk(sys::join(&[state, "quarantine"]))));
     e.hardware = Some(Arc::new(Policy::new(state, "")));
     e.ufw_active = Some(crate::hostfw::ufw_active);

@@ -115,6 +115,7 @@ free -m
 Leftover guests (should be none; the next `limbo serve` start reaps them):
 
 ```sh
+sudo systemctl stop limbo                                   # it has the guest's firewall table; start it again afterwards
 sudo virsh -c qemu:///system list --all | grep limbo-r      # leftover run guests
 sudo virsh -c qemu:///system destroy limbo-r1a2b3c4d
 sudo virsh -c qemu:///system undefine limbo-r1a2b3c4d

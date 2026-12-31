@@ -62,12 +62,40 @@ rate 5/second counter reject ...` (after it, a guest's DNS is refused), the last
 The third is for guests in mode `sinkhole`, whose packets arrive at the responder's ports. As with UFW the rules widen nothing:
 Limbo's table runs first, and its drops are final.
 
-**Load a file that begins with `flush ruleset` only while no guest runs**, and the same goes for `nft flush ruleset` by hand. It takes
-away every table, also the ones that hold a running guest to its manifest, and Limbo does not notice. libvirt's table goes too, and
-libvirt does not make it again: a guest then fails to start (`insert rule ip libvirt_network guest_output`, `No such file or
-directory`) until `sudo systemctl restart virtnetworkd`. Arch's own file replaces only its own table.
+A file that begins with `flush ruleset`, and `nft flush ruleset` by hand, leave Limbo's tables as they are (see the end of this page).
+libvirt's own table goes, though, and libvirt does not make it again: a guest that may reach the internet does not until
+`sudo systemctl restart virtnetworkd`, and no guest starts (`insert rule ip libvirt_network guest_output`, `No such file or
+directory`). Arch's own file replaces only its own table.
 
 Docker lets the request in, but where it switched IP forwarding on itself, it also sets the policy of iptables' chain `FORWARD` to
 drop ([Docker's documentation](https://docs.docker.com/engine/network/firewall-iptables/)): a guest then has its address and no way
 out, and doctor does not say so. It is let through with `iptables -I DOCKER-USER -i lb-+ -j ACCEPT` and
 `iptables -I DOCKER-USER -o lb-+ -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`.
+
+## Limbo's own tables
+
+The table that holds a guest to its manifest is `inet limbo_NAME` (each `-` of the name as `_`). While `limbo serve` runs, each has an
+owner, the service, and the kernel lets nobody else change or remove it, root's `nft` included:
+
+- `nft flush ruleset` removes everything else and leaves it. `nft delete table inet limbo_NAME` answers `Operation not permitted`.
+  `nft list ruleset` shows it, with `flags owner,persist`.
+- A file that names such a table, as one saved with `nft list ruleset > FILE` while a guest ran, is refused as a whole while that guest
+  runs. Take Limbo's tables out of it.
+- When the service stops, is updated or crashes, the tables stay, without an owner. The service takes them again when it starts, before
+  it does anything else, and those that a version before this one had loaded as well.
+- `limbo up` and `limbo down` in a terminal ask the service to let go of the one table that they change. A service that hangs does not
+  keep a guest running: `limbo down` ends the guest first, waits 5 seconds for the service, and then says that the table stayed. For a
+  service that was started with `--run-dir DIR` they need `LIMBO_RUN_DIR=DIR`.
+
+A table without an owner can still be taken away: while the service is off, or in the few milliseconds in which Limbo replaces one. The
+service hears that from the kernel, or finds it when it starts, and loads the table of a guest that runs again, as it was last: a guest
+that is held stays held. In the tests that took about 10 milliseconds. The event `policy.restore` ([EVENTS.md](EVENTS.md)) says so. If
+the table cannot be loaded, the guest's network link goes down until it can (or, if the service ends before that, until the guest's next
+start). When the rules of a hold cannot be loaded, the link goes down as well, and stays down until the guest is released.
+
+This needs Linux 6.9 or later and an `nft` that knows `persist`: Arch's 1.1.7 and Debian 13's 1.1.3 do, Debian 12's 1.0.6 and Ubuntu
+24.04's 1.0.9 do not. Without them the tables have no owner, a flush takes them away, and the service loads them again as above. `sudo limbo doctor` has a line about it then:
+
+    NOTE     guests' firewall     can be taken away here, as by nft flush ruleset; Limbo loads it again at once, ...
+
+`sh scripts/netns-tables.sh` tries all this with the real kernel, in a namespace of its own.

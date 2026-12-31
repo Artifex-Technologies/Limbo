@@ -3,9 +3,9 @@
 # the real `heimdalld` run as an unprivileged user, and Sarina's real service
 # (backed by a fake model that records what it was asked).
 #
-# The one synthetic piece is the trigger: Limbo does not itself emit
-# "firewall removed under a running guest", so the test deletes the guest's
-# firewall table for real and appends the matching event to the log. Everything
+# The one synthetic piece is the trigger: the guest's firewall table belongs to
+# `limbo serve`, so nobody can delete it (LIM-77, which this tries), and the test
+# appends the event that Heimdall acts on to the log. Everything
 # after that, Heimdall's detection, the quarantine, the repair, the advisory, the
 # human verdict, is the real code path.
 #
@@ -15,7 +15,7 @@
 # Its own services use ports of their own (Sarina 18899, the fake model 18998, the host service 18000), never the
 # installed sarina-service's 8899; heimdalld's every state path is in the test folder, never /var/lib/heimdall. When
 # UFW is active, a temporary UFW rule lets the guest's bridge reach the host service, so that Limbo's own table is the
-# one thing between them (as the tamper check needs); it is removed at exit.
+# one thing between them; it is removed at exit.
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,6 +31,7 @@ WORK="${LIMBO_IT_DIR:-/var/lib/limbo/itc}"
 BASE="${LIMBO_IT_IMAGE:-/var/lib/limbo/images/arch-cloudimg.qcow2}"
 export LIMBO_STATE_DIR="$WORK/state"
 RUN=/run/limbo-itc
+export LIMBO_RUN_DIR="$RUN" # up and down ask this service for the guest's firewall table
 GUEST=itc
 PASS=0; FAIL=0
 ok()  { echo "  PASS  $1"; PASS=$((PASS+1)); }
@@ -100,14 +101,14 @@ gtcp() { gssh "timeout 4 bash -c '</dev/tcp/$1/$2'"; }
 
 # A host service the guest must never reach.
 python3 -m http.server $HPORT --bind 0.0.0.0 --directory "$WORK/bin" >/dev/null 2>&1 & PIDS="$PIDS $!"
-# UFW drops a guest's packets to the host by default: then the tamper check below could never see the guest get
+# UFW drops a guest's packets to the host by default: then the checks below could never see the guest get
 # through, whatever Limbo did. A rule for this bridge and port only leaves Limbo's own table as the one barrier.
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
   UFW_RULE="allow in on lb-$GUEST to any port $HPORT proto tcp comment limbo-integration-chain"
   if ufw insert 1 $UFW_RULE >/dev/null 2>&1 || ufw $UFW_RULE >/dev/null 2>&1; then
     echo "== UFW is active: a temporary rule lets lb-$GUEST reach port $HPORT (removed at exit)"
   else
-    echo "== UFW is active and the temporary rule could not be added: the UNFILTERED check will fail"; UFW_RULE=""
+    echo "== UFW is active and the temporary rule could not be added: UFW itself keeps the guest from the host service"; UFW_RULE=""
   fi
 fi
 
@@ -173,15 +174,17 @@ FA=$(false_alerts)
 "$LIMBO" quarantine --socket "$RUN/admin.sock" list | grep -q "$GUEST" && bad "a healthy guest was quarantined" || ok "no quarantine was opened"
 
 echo "== tamper: the firewall is removed under the running guest"
-nft delete table inet "limbo_$GUEST" && ok "firewall table deleted (real)" || bad "could not delete table"
-expect pass "now UNFILTERED: guest can reach the host service" gtcp "$GW" $HPORT
+expect fail "nobody else can delete the firewall table" nft delete table inet "limbo_$GUEST"
+curl -s --unix-socket "$RUN/admin.sock" -X POST "http://l/v1/guests/$GUEST/table/let-go" >/dev/null
+nft delete table inet "limbo_$GUEST" && ok "let go of, it is deleted (real)" || bad "could not delete table"
+waitfor 5 grep -q '"kind":"policy.restore".*"result":"loaded"' "$LIMBO_STATE_DIR/events.jsonl" && ok "Limbo loaded it again" || bad "no policy.restore"
+expect fail "the guest still cannot reach the host service" gtcp "$GW" $HPORT
 printf '{"time":"%s","kind":"policy.remove","guest":"%s","detail":{"note":"integration-chain: synthetic trigger event"}}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GUEST" >>"$LIMBO_STATE_DIR/events.jsonl"
 
-waitfor 40 sh -c "! timeout 4 ssh -i $WORK/key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 analyst@$GIP \"timeout 3 bash -c '</dev/tcp/$GW/$HPORT'\"" \
-  && ok "Heimdall restricted the guest: the host service is unreachable again" || bad "guest still reaches the host service"
+waitfor 40 grep -q "quarantined (" "$WORK/heimdall.err" && ok "Heimdall restricted the guest" || bad "no quarantine: $(tail -3 "$WORK/heimdall.err")"
 expect fail "restricted: guest cannot reach the internet" gtcp 1.1.1.1 443
 expect pass "restricted: host can still reach the guest to investigate" gssh true
-nft list table inet "limbo_$GUEST" >/dev/null 2>&1 && ok "the missing firewall table was recreated (deny-all)" || bad "no firewall table after the response"
+nft list table inet "limbo_$GUEST" >/dev/null 2>&1 && ok "its firewall table is there (deny-all)" || bad "no firewall table after the response"
 
 echo "== the record"
 LIST=$("$LIMBO" quarantine --socket "$RUN/admin.sock" list)

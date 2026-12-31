@@ -25,6 +25,7 @@ WORK="${LIMBO_IT_DIR:-/var/lib/limbo/its}"
 BASE="${LIMBO_IT_IMAGE:-/var/lib/limbo/images/arch-cloudimg.qcow2}"
 export LIMBO_STATE_DIR="$WORK/state"
 RUN=/run/limbo-its
+export LIMBO_RUN_DIR="$RUN" # up and down ask this service for the guest's firewall table
 PASS=0; FAIL=0
 ok()  { echo "  PASS  $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL+1)); }
