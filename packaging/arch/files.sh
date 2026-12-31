@@ -34,6 +34,14 @@ limbo_files() {
 	done
 	install -dm755 "$pkgdir/usr/lib/systemd/system/timers.target.wants"
 	ln -s ../limbo-image-verify.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/limbo-image-verify.timer"
+	# The image that limbo view opens files in is made anew when it is 30 days old: no start of that during a game, and its guest is in a
+	# slice of its own that comes after everything else. Nothing runs before somebody has set it up.
+	install -Dm644 packaging/arch/limbochores.slice "$pkgdir/usr/lib/systemd/system/limbochores.slice"
+	install -Dm644 packaging/arch/limbo-viewer-renew.service "$pkgdir/usr/lib/systemd/system/limbo-viewer-renew.service"
+	install -Dm644 packaging/arch/limbo-viewer-renew.timer "$pkgdir/usr/lib/systemd/system/limbo-viewer-renew.timer"
+	install -Dm644 packaging/arch/limbo-image-verify-gametime.conf \
+		"$pkgdir/usr/lib/systemd/system/limbo-viewer-renew.service.d/gametime.conf"
+	ln -s ../limbo-viewer-renew.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/limbo-viewer-renew.timer"
 	install -Dm644 examples/validation-profile.json "$pkgdir/usr/share/doc/$pkgname/examples/validation-profile.json"
 	install -Dm644 examples/analysis-linux.json "$pkgdir/usr/share/doc/$pkgname/examples/analysis-linux.json"
 	install -Dm644 examples/wine-profile.json "$pkgdir/usr/share/doc/$pkgname/examples/wine-profile.json"

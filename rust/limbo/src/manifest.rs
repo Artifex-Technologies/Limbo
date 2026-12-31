@@ -139,6 +139,10 @@ pub struct Manifest {
     /// What a disposable guest writes to its disk is encrypted with a key that is made for this start and is nowhere but in memory, so
     /// that nobody can read it once the guest is gone, also after a power cut (LIM-73, [`crate::layer`]).
     pub one_time_key: bool,
+    /// What the guest deletes leaves its disk's file as well (a Linux guest that becomes an image, [`crate::viewer`]).
+    pub trim: bool,
+    /// The guest works for nobody who waits for it: in [`crate::virt::BACKGROUND`], what else runs goes first.
+    pub background: bool,
 }
 go_struct!(Manifest as "manifest.Manifest" {
     name: "name" => "string", os: "os" => "string", image: "image" => "manifest.Image", cpus: "cpus" => "int",
@@ -148,7 +152,8 @@ go_struct!(Manifest as "manifest.Manifest" {
     access: "access" => "manifest.Access", app: "app" => "manifest.App", provision: "provision" => "manifest.Provision",
     windows: "windows" => "manifest.Windows", devices: "devices" => "manifest.Devices", display: "display" => "bool",
     media_iso: "media_iso" => "string", machine: "machine" => "string",
-    virtio: "virtio" => "bool", one_time_key: "one_time_key" => "bool",
+    virtio: "virtio" => "bool", one_time_key: "one_time_key" => "bool", trim: "trim" => "bool",
+    background: "background" => "bool",
 });
 
 fn opt_strs(v: &Option<Vec<String>>) -> String {
@@ -205,6 +210,8 @@ impl Manifest {
             .str_omit("machine", &self.machine)
             .bool_omit("virtio", self.virtio)
             .bool_omit("one_time_key", self.one_time_key)
+            .bool_omit("trim", self.trim)
+            .bool_omit("background", self.background)
             .end()
     }
 
@@ -291,6 +298,9 @@ impl Manifest {
         }
         if self.virtio && self.os != OS_WINDOWS {
             return Err("manifest: virtio is for Windows guests only (a Linux guest has a VirtIO disk and network card always)".into());
+        }
+        if self.trim && self.os != OS_LINUX {
+            return Err("manifest: trim is for Linux guests".into());
         }
         // (a machine with UEFI and a TPM keeps their state in files of its own, a shared folder and a log are files here as well)
         if self.one_time_key && (!self.disposable || self.os != OS_LINUX || !self.exchange_dir.is_empty() || !self.console_log.is_empty()) {

@@ -49,6 +49,7 @@ pub mod attackhints;
 pub mod cli;
 pub mod http;
 pub mod serve;
+pub mod viewer;
 pub mod words;
 
 pub mod fuzzing;

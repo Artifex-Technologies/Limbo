@@ -22,6 +22,8 @@ pub const IMAGE_VERIFIED: &str = "image.verified";
 pub const IMAGE_REJECTED: &str = "image.rejected";
 /// `limbo new` fetched a distribution's image, or refused what came (LIM-72)
 pub const IMAGE_FETCH: &str = "image.fetch";
+/// `limbo viewer` made the image that files are opened in, or could not (LIM-73)
+pub const VIEWER_IMAGE: &str = "viewer.image";
 pub const GATE_BLOCKED: &str = "gate.blocked";
 pub const APP_LAUNCH: &str = "app.launch";
 pub const PASSTHROUGH_APPROVE: &str = "passthrough.approve";

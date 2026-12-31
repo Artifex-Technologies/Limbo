@@ -1568,7 +1568,8 @@ and is never fetched.
 - **The image** is the distribution's own cloud image, fetched only now, from its own server, over HTTPS only (`distros.rs`). It is a new
   one every few weeks, so its checksum is not pinned but read from the distribution's list, and what is pinned is the key that signs:
   Fedora and Ubuntu sign the list, Arch the image, and `gpgv` checks that against the one key kept in Limbo. Debian signs neither, and
-  `limbo new` says that this rests on the connection alone. A list with a wrong signature fetches nothing. A wrong image is deleted, and
+  `limbo new` says that this rests on the connection alone; it remembers the build that it used last, and refuses one with another
+  checksum and no newer build number. A list with a wrong signature fetches nothing. A wrong image is deleted, and
   so is one that names another file as a part of itself. A download that broke off stays, and the same command goes on from there.
 - **What the person's account does:** the choice, the download (in `~/.cache/limbo/images`), a key pair to get into the guest, the
   guest's own host key, the seed CD and the manifest, in `~/.local/share/limbo/guests/NAME`.
@@ -1585,6 +1586,31 @@ and is never fetched.
 - `limbo instance remove NAME --delete-disk` deletes the seed CD with the disk, and `limbo forget NAME` as for every guest.
 - Tried on 2026-12-30: the four images, fetched and checked by `limbo new`, started with its seed CDs in a plain QEMU as a normal user;
   each let ssh in with the pinned key within 20 seconds, installed its packages (36 to 145 seconds), and showed a terminal through waypipe.
+
+### The image that files are opened in: `limbo viewer` (2026-12-30, LIM-73)
+
+`limbo viewer setup` makes, on this computer, a small Debian 13 with one viewer per kind of file: evince (PDF, PostScript, DjVu),
+ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mousepad (text). `limbo viewer` says what there is,
+`sudo limbo viewer remove` takes it away.
+
+- **How it is made** (`viewer.rs`, `cli/viewer.rs`): Debian's cloud image is fetched and checked as for `limbo new`. After the
+  password, a throwaway guest starts from it with a key pair made for this one start. Over ssh it is told to install all of Debian's
+  updates first and then the viewers, and to forget what is its own (host keys, the machine's id, logs, cloud-init). It switches
+  itself off, and its disk becomes `/var/lib/limbo/images/viewer-CHECKSUM.qcow2`.
+- **What it rests on:** Debian's image comes over HTTPS alone, since Debian signs neither the image nor its list. What the guest
+  installs is checked by its own `apt` against the archive's signature. All updates are in the image before a file is opened in it.
+- **A changed image under the same name:** Limbo keeps the build number and the checksum of the Debian image that it used last
+  (`debian.seen` in the person's cache). When a later one has another checksum and no newer build, nothing is fetched, and the message
+  says so. `limbo new debian` does the same.
+- **Every 30 days it is made anew** by `limbo-viewer-renew.timer`, from the image itself: the guest installs the updates, and nothing
+  is fetched on the host. It does not start during a game or on battery, and its guest runs in `limbochores.slice`, after everything else
+  that wants the processor or the disk. When it fails, also when a part of the archive does not answer, the old image stays in use and
+  the next day tries again.
+- **What it says to others:** `/var/lib/limbo/viewer.json` (docs/CONTRACTS.md). Without the image there is no such file.
+- **What goes wrong leaves nothing:** Ctrl-C, a stop and a failure take the guest down and delete what was written. After a kill or a
+  power cut the next try does, or `limbo serve` when it starts (the guest). One try at a time: a second one, and `remove` meanwhile, are
+  refused.
+- The guest that the image is made in has the network mode `internet-only` and no password, and only this start's key opens it.
 
 ### What Limbo keeps on the disk (2026-12-30, LIM-71)
 

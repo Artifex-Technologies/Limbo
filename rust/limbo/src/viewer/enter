@@ -1,0 +1,15 @@
+#!/bin/sh
+# What only this start has, from the CD that Limbo made for it: who may come in, and the guest's own key.
+set -eu
+cd=/run/limbo-seed
+mkdir -p $cd
+mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/cidata $cd
+install -d -m 700 -o limbo -g limbo /home/limbo/.ssh
+install -m 600 -o limbo -g limbo $cd/authorized_keys /home/limbo/.ssh/authorized_keys
+install -m 600 $cd/host_key /etc/ssh/ssh_host_ed25519_key
+# (when the image is renewed)
+if [ -e $cd/root_key ]; then
+	install -d -m 700 /root/.ssh
+	install -m 600 $cd/root_key /root/.ssh/authorized_keys
+fi
+umount $cd

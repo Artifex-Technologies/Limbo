@@ -30,6 +30,10 @@ pub fn sentence(e: &Event) -> Option<String> {
             format!("The image of {} was not used: {}.", or("distribution", "a distribution"), or("reason", "no reason given"))
         }
         "image.fetch" => format!("The image of {} was fetched from {}.", or("distribution", "a distribution"), or("url", "its server")),
+        "viewer.image" if d("result") == "failed" => {
+            format!("The image that files are opened in could not be made: {}.", or("reason", "no reason given"))
+        }
+        "viewer.image" => format!("The image that files are opened in was made from {}.", or("base", "a distribution's")),
         "gate.blocked" => format!("{} was not started: {}.", cap(&guest), or("reason", "a gate refused it")),
         "guest.define" => {
             format!("{} was set up ({}, network {}).", cap(&guest), or("os", "its system"), or("network", "as its manifest says"))

@@ -1,0 +1,19 @@
+[Unit]
+Description=Limbo: make the image that files are opened in anew, with Debian's updates
+Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
+# Only where somebody has set it up (limbo viewer setup). It does nothing while the image is younger than 30 days.
+ConditionPathExists=/var/lib/limbo/viewer.json
+ConditionACPower=true
+Wants=network-online.target
+After=network-online.target libvirtd.service virtqemud.socket virtnetworkd.socket nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/limbo viewer renew
+TimeoutStartSec=2h
+# A background chore: last in line for the processor and the disk. (Its guest is libvirt's, in limbochores.slice.)
+Nice=19
+CPUSchedulingPolicy=idle
+CPUWeight=idle
+IOSchedulingClass=idle
+IOWeight=1

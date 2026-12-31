@@ -1,0 +1,12 @@
+[Unit]
+Description=Limbo: once a day, see whether the image that files are opened in is too old
+Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=6h
+AccuracySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

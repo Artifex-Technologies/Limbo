@@ -98,8 +98,8 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 
 ## Game time (Limbo asks Yggdrasil)
 
-- **What:** `limbo-image-verify.service` (the weekly base-image check) waits while a game runs, through its drop-in
-  `limbo-image-verify-gametime.conf`, which asks `/usr/bin/yggdrasil-gametime` only when it exists.
+- **What:** `limbo-image-verify.service` (the weekly base-image check) and `limbo-viewer-renew.service` (LIM-73) wait while a game
+  runs, through the drop-in `limbo-image-verify-gametime.conf`, which asks `/usr/bin/yggdrasil-gametime` only when it exists.
 - **Who:** provided by Yggdrasil.
 - **Where:** `packaging/arch/limbo-image-verify-gametime.conf`.
 
@@ -119,6 +119,15 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **Who:** whatever lists disks (Yggdrasil's file manager and disk tools, Labyrinth OS's tools): leave out `limbo-layer-*`.
 - **Where:** `rust/limbo/src/layer.rs`, `packaging/arch/limbo-layer.rules`, `packaging/arch/limbo-end-throwaway.service`,
   `packaging/arch/limbo-throwaway.service`.
+
+## Which files can be opened in a throwaway guest (Limbo says it)
+
+- **What:** `/var/lib/limbo/viewer.json`, for everybody to read: `{"format": 1, "types": ["application/pdf", ...], "image": {"path",
+  "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. `types` are the MIME types that the image has a viewer for; capitals
+  make no difference (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the image does. A
+  reader that finds another `format` offers nothing.
+- **Who:** Yggdrasil's file manager offers to open a file this way when the file exists and names the type.
+- **Where:** `rust/limbo/src/viewer.rs`.
 
 ## Containment (Limbo reads Heimdall's lock)
 

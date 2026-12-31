@@ -1,0 +1,14 @@
+[Unit]
+Description=Take this start's keys from Limbo's CD
+DefaultDependencies=no
+Requires=dev-disk-by\x2dlabel-cidata.device
+After=local-fs.target dev-disk-by\x2dlabel-cidata.device
+Before=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/limbo/enter
+
+[Install]
+WantedBy=multi-user.target

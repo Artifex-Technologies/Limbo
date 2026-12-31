@@ -1,0 +1,9 @@
+[Unit]
+Description=Limbo's guests that nobody waits for
+Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
+
+[Slice]
+# Beside everything else on this computer, a game too: they get the processor and the disk when nobody else wants them. (Without a dash in
+# the name, which would put it below another slice whose weight counts instead.)
+CPUWeight=idle
+IOWeight=1

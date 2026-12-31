@@ -6,6 +6,7 @@
 //! distribution's own list, and the list (Arch: the image) has to be signed with the key kept here. Debian signs neither, and what
 //! uses the image says so. A download that breaks off is kept and goes on the next time; one that is wrong is deleted.
 
+use crate::gojson::{self, Value};
 use crate::{disk, image, pinned, sys};
 use sha2::{Digest, Sha512};
 use std::fs::File;
@@ -36,8 +37,9 @@ pub enum Signed {
     Inside(Key),
     /// the image itself, in a file of its own
     Image(&'static str, Key),
-    /// nothing: only the connection says who sent it
-    Nothing,
+    /// Nothing: only the connection says who sent it. A file beside the image, in the list of checksums like it, says which build of
+    /// the image this is.
+    Nothing(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,7 +127,7 @@ pub const DISTROS: [Distro; 4] = [
         file: "debian-13-genericcloud-amd64.qcow2",
         list: "SHA512SUMS",
         sum: Sum::Sha512,
-        signed: Signed::Nothing,
+        signed: Signed::Nothing("debian-13-genericcloud-amd64.json"),
         packages: ["waypipe", "foot", "fonts-dejavu-core"],
         display: true,
     },
@@ -175,6 +177,8 @@ pub struct Image {
     pub fetched: bool,
     /// the day of the signature (YYYY-MM-DD); None: nobody signs it
     pub signed: Option<String>,
+    /// which build it is, for an image that nobody signs
+    pub build: Option<String>,
 }
 
 /// How files come from a server.
@@ -232,6 +236,38 @@ fn new_file(path: &str) -> Result<File, String> {
     let _ = std::fs::remove_file(path);
     let made = std::fs::OpenOptions::new().append(true).read(true).create_new(true).mode(0o600).open(path);
     made.map_err(|e| sys::go_path_error("open", path, &e))
+}
+
+/// What a distribution's list of checksums says.
+struct Listed {
+    want: String,
+    /// the day the list was signed
+    day: Option<String>,
+    /// which build of the image it is, where nobody signs it (`20261217-2695`)
+    build: Option<String>,
+}
+
+/// Debian's word on an image: `{"items": [{"data": {"info": {"version": "20261217-2695", ...` with the first item for the build itself.
+fn build_of(text: &[u8]) -> Option<String> {
+    let mut v = gojson::parse(text).ok()?;
+    for step in ["items", "data", "info", "version"] {
+        let Value::Object(members) = v else { return None };
+        v = members.into_iter().find(|(k, _)| k == step)?.1;
+        if let Value::Array(items) = v {
+            v = items.into_iter().next()?;
+        }
+    }
+    match v {
+        Value::String(s) if build_no(&s).is_some() => Some(s),
+        _ => None,
+    }
+}
+
+/// A build's day and number.
+fn build_no(s: &str) -> Option<(u32, u32)> {
+    let (day, no) = s.split_once('-')?;
+    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    (day.len() == 8 && digits(day) && digits(no)).then(|| Some((day.parse().ok()?, no.parse().ok()?)))?
 }
 
 /// The files of one fetch, gone when it ends.
@@ -302,6 +338,19 @@ fn listed(list: &str, file: &str, sum: Sum) -> Option<String> {
     found
 }
 
+/// An image that nobody signs: its checksum may only change with its build. `seen` has those of the last one that was used here.
+fn unchanged(seen: &str, build: &str, want: &str) -> Result<(), String> {
+    let before = std::fs::read_to_string(seen).unwrap_or_default();
+    let Some((b, sum)) = before.trim_end().split_once(' ') else { return Ok(()) };
+    if sum == want || build_no(build) > build_no(b) {
+        return Ok(());
+    }
+    Err(format!(
+        "the image is another one than on the last fetch, and its build is not a newer one ({b} then, {build} now). Nobody signs these images, so \
+         this can be a mistake there or somebody else's image, and nothing was fetched. If the distribution explains it, delete {seen} and try again"
+    ))
+}
+
 impl Distro {
     pub fn find(id: &str) -> Option<&'static Distro> {
         DISTROS.iter().find(|d| d.id == id)
@@ -317,13 +366,24 @@ impl Distro {
             .map_err(|e| sys::go_path_error("open", &lock, &e))?
             .ok_or_else(|| not("another limbo is fetching an image".into()))?;
         let notes = Notes::new(cache)?;
-        let (want, mut signed) = self.checksum(&notes, web).map_err(not)?;
+        let Listed { want, day: mut signed, build } = self.checksum(&notes, web).map_err(not)?;
+        let seen = sys::join(&[cache, &format!("{}.seen", self.id)]);
+        if let Some(build) = &build {
+            unchanged(&seen, build, &want).map_err(not)?;
+        }
+        let remember = || match &build {
+            Some(b) => crate::wine::prefix::write_file_atomic(&seen, format!("{b} {want}\n").as_bytes()),
+            None => Ok(()),
+        };
         let name = format!("{}-{}", self.id, &want[..12]);
         for dir in [kept, cache] {
             let path = sys::join(&[dir, &format!("{name}.qcow2")]);
             if std::fs::symlink_metadata(&path).is_ok() {
                 match self.check(&path, &want, &notes) {
-                    Ok((sha256, day)) => return Ok(Image { path, sha256, fetched: false, signed: day.or(signed) }),
+                    Ok((sha256, day)) => {
+                        remember()?;
+                        return Ok(Image { path, sha256, fetched: false, signed: day.or(signed), build });
+                    }
                     Err(e) => say(&format!("{path} is not used: {e}")),
                 }
             }
@@ -344,11 +404,11 @@ impl Distro {
         signed = day.or(signed);
         let path = sys::join(&[cache, &format!("{name}.qcow2")]);
         std::fs::rename(&part, &path).map_err(|e| sys::go_path_error("rename", &part, &e))?;
-        Ok(Image { path, sha256, fetched: true, signed })
+        remember()?;
+        Ok(Image { path, sha256, fetched: true, signed, build })
     }
 
-    /// What the image's checksum has to be, and the day the list that says so was signed.
-    fn checksum(&self, notes: &Notes, web: &Web) -> Result<(String, Option<String>), String> {
+    fn checksum(&self, notes: &Notes, web: &Web) -> Result<Listed, String> {
         let mut list = notes.at("list");
         web.small(&format!("{}{}", self.folder, self.list), &list)?;
         let bad = |e: String| format!("the list of checksums cannot be trusted: {e}. Nothing was fetched");
@@ -369,11 +429,29 @@ impl Distro {
                 web.small(&format!("{}{sig}", self.folder), &notes.at("image.sig"))?;
                 None
             }
-            Signed::Nothing => None,
+            Signed::Nothing(about) => {
+                web.small(&format!("{}{about}", self.folder), &notes.at("about"))?;
+                None
+            }
         };
         let text = std::fs::read(&list).map_err(|e| sys::go_path_error("read", &list, &e))?;
-        let want = listed(&String::from_utf8_lossy(&text), self.file, self.sum);
-        Ok((want.ok_or_else(|| format!("the list of checksums {}{} does not name {}", self.folder, self.list, self.file))?, day))
+        let text = String::from_utf8_lossy(&text);
+        let named = |file: &str| {
+            listed(&text, file, self.sum).ok_or_else(|| format!("the list of checksums {}{} does not name {file}", self.folder, self.list))
+        };
+        let build = match &self.signed {
+            Signed::Nothing(about) => {
+                let at = notes.at("about");
+                let f = File::open(&at).map_err(|e| sys::go_path_error("open", &at, &e))?;
+                if self.sum.of(&f).map_err(|e| sys::go_path_error("read", &at, &e))? != named(about)? {
+                    return Err(bad(format!("{}{about} is not the one that it names", self.folder)));
+                }
+                let text = std::fs::read(&at).map_err(|e| sys::go_path_error("read", &at, &e))?;
+                Some(build_of(&text).ok_or_else(|| bad(format!("{}{about} does not say which build the image is", self.folder)))?)
+            }
+            _ => None,
+        };
+        Ok(Listed { want: named(self.file)?, day, build })
     }
 
     /// The whole image into `part`, going on where an earlier download broke off.
@@ -453,6 +531,7 @@ pub mod fake {
         fingerprint: "D98C0F2DFFDCEF527E54D3904F69D556EA53F345",
         ring: include_bytes!("../../../testdata/distros/test.pgp"),
     };
+    pub const UNSIGNED: Signed = Signed::Nothing("about");
     pub const SHA256: &str = "9f678eb676265fde34d220d5f204b35d5788f402dab2e5eb1c646effdf56863b";
     pub const LIST: &[u8] = include_bytes!("../../../testdata/distros/list");
     pub const TAGGED: &[u8] = include_bytes!("../../../testdata/distros/tagged.asc");
@@ -502,7 +581,17 @@ pub mod fake {
                     let _ = answer(c, &of);
                 }
             });
-            Server { files, folder }
+            let s = Server { files, folder };
+            s.unsigned("20261201-7", SHA256);
+            s
+        }
+
+        /// A distribution that signs nothing gives out this build now.
+        pub fn unsigned(&self, build: &str, sha256: &str) {
+            let about = format!(r#"{{"items":[{{"data":{{"info":{{"version":"{build}"}}}}}},{{"data":{{}}}}]}}"#);
+            let sum = sys::hex(&sha2::Sha256::digest(about.as_bytes()));
+            self.put("plain", format!("{sum}  about\n{sha256}  image.img\n").as_bytes());
+            self.put("about", about.as_bytes());
         }
 
         pub fn distro(&self, signed: Signed) -> Distro {
@@ -512,7 +601,11 @@ pub mod fake {
                 about: "",
                 folder: self.folder,
                 file: "image.img",
-                list: if matches!(signed, Signed::Inside(_)) { "tagged" } else { "list" },
+                list: match signed {
+                    Signed::Inside(_) => "tagged",
+                    Signed::Nothing(_) => "plain",
+                    _ => "list",
+                },
                 sum: Sum::Sha256,
                 signed,
                 packages: ["waypipe", "foot", "a-font"],
@@ -590,7 +683,7 @@ mod tests {
         /// What is left in the person's cache.
         fn left(&self) -> Vec<String> {
             let names = sys::read_dir_sorted(&format!("{}/cache", self.dir)).unwrap().into_iter().map(|(n, _)| n);
-            names.filter(|n| n != ".lock").collect()
+            names.filter(|n| n != ".lock" && n != "arch.seen").collect()
         }
     }
 
@@ -610,7 +703,7 @@ mod tests {
             (LIST_SIGNED, Some("2026-12-30")),
             (Signed::Inside(KEY), Some("2026-12-30")),
             (Signed::Image("image.sig", KEY), Some("2026-12-30")),
-            (Signed::Nothing, None),
+            (UNSIGNED, None),
         ] {
             let t = Try::new("ways");
             let i = t.go(signed).unwrap();
@@ -684,10 +777,37 @@ mod tests {
         data[79] = 1 << 2;
         for (b, why) in [(b, "names another file"), (data, "names another file"), (b"no disk at all".to_vec(), "not a disk image")] {
             t.s.put("image.img", &b);
-            t.s.put("list", format!("{}  image.img\n", sys::hex(&sha2::Sha256::digest(&b))).as_bytes());
-            let e = t.go(Signed::Nothing).unwrap_err();
+            t.s.unsigned("20261201-7", &sys::hex(&sha2::Sha256::digest(&b)));
+            let e = t.go(UNSIGNED).unwrap_err();
             assert!(e.contains(why), "{e}");
             assert!(t.left().is_empty());
+        }
+    }
+
+    /// Nobody signs it, so what the last fetch brought is all there is to compare with.
+    #[test]
+    fn an_unsigned_image_changes_with_its_build_only() {
+        let t = Try::new("seen");
+        let seen = format!("{}/cache/arch.seen", t.dir);
+        assert_eq!(t.go(UNSIGNED).unwrap().build.as_deref(), Some("20261201-7"));
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), format!("20261201-7 {SHA256}\n"));
+        let other = [image(), b"other".to_vec()].concat();
+        let sum = sys::hex(&sha2::Sha256::digest(&other));
+        t.s.put("image.img", &other);
+        t.s.asked();
+        for build in ["20261201-7", "20261201-6", "20261130-99"] {
+            t.s.unsigned(build, &sum);
+            let e = t.go(UNSIGNED).unwrap_err();
+            assert!(e.contains("not a newer one (20261201-7 then") && e.contains(&seen) && t.s.asked().is_empty(), "{e}");
+        }
+        t.s.unsigned("20261201-10", &sum);
+        assert_eq!(t.go(UNSIGNED).unwrap().sha256, sum);
+        // the word on the build is in the list too, and has to be there
+        t.s.put("about", br#"{"items":[{"data":{"info":{"version":"20270101-1"}}}]}"#);
+        assert!(t.go(UNSIGNED).unwrap_err().contains("is not the one that it names"));
+        for none in ["latest", "20261201", "2026120-1", ""] {
+            t.s.unsigned(none, &sum);
+            assert!(t.go(UNSIGNED).unwrap_err().contains("does not say which build"), "{none}");
         }
     }
 

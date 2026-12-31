@@ -9,7 +9,7 @@ use super::commands::{self, trim_space, Fail, Io};
 use super::flags::{self, FlagSet};
 use super::local::default_state_dir;
 use super::{client, goexec, seed, setup, tabw, text};
-use crate::distros::{Distro, Web, DISTROS};
+use crate::distros::{Distro, Image, Web, DISTROS};
 use crate::events::{self, Emitter};
 use crate::gojson::{self, Obj};
 use crate::gotext::{self, quote};
@@ -100,7 +100,11 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
         install: &with_password,
         limits: instances::host_limits(),
     };
-    let missing = setup::missing();
+    let mut missing = setup::missing();
+    // (the kernel of its image starts only with a graphics adapter: crate::distros)
+    if pos.first().is_some_and(|d| d == "debian") {
+        missing.extend(setup::screen_missing());
+    }
     if !pos.is_empty() && !missing.is_empty() {
         let names: Vec<&str> = missing.iter().map(|(c, _, _)| *c).collect();
         return Err(format!("new: Limbo needs more on this computer first ({}). Run: sudo limbo setup", names.join(", ")).into());
@@ -166,6 +170,45 @@ fn yes(io: &mut Io, what: &str) -> Result<bool, Fail> {
 fn choices(distros: &[Distro]) -> Vec<u8> {
     let rows: String = distros.iter().enumerate().map(|(i, d)| format!("  {}\t{}\t{}\t{}\n", i + 1, d.id, d.title, d.about)).collect();
     tabw::format(rows.as_bytes())
+}
+
+/// Where a person's own copies of distributions' images are.
+pub(super) fn image_cache(state: &str, io: &Io) -> String {
+    let cache = crate::wine::Dirs::default_dirs(io.env, &(io.env)("HOME"), state).cache;
+    sys::join(&[&sys::dir(&cache), "images"])
+}
+
+/// The distribution's image, fetched and checked for the command `who`, with its line in the event log.
+pub(super) fn fetch(who: &str, distro: &Distro, cache: &str, kept: &str, web: &Web, state: &str, io: &mut Io) -> Result<Image, Fail> {
+    let log = events::Logger::open_go(&sys::join(&[state, "events.jsonl"]))
+        .map_err(|e| format!("{who}: the event log could not be opened, so nothing was fetched: {e}"))?;
+    let url = format!("{}{}", distro.folder, distro.file);
+    let got = distro.image(cache, kept, web, &mut |s| {
+        let _ = writeln!(io.err, "{s}");
+    });
+    let mut d = detail([("distribution", distro.title), ("url", &url)]);
+    match &got {
+        Ok(i) => {
+            d.extend(detail([
+                ("sha256", &i.sha256),
+                ("signed", i.signed.as_deref().unwrap_or("no")),
+                ("result", if i.fetched { "fetched" } else { "already_here" }),
+            ]));
+            d.extend(i.build.iter().map(|b| ("build".into(), b.clone())));
+        }
+        Err(e) => d.extend(detail([("result", "refused"), ("reason", &crate::wine::record::clean(e.as_bytes(), 300))])),
+    }
+    log.emit(events::IMAGE_FETCH, "", d).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
+    let image = got.map_err(|e| format!("{who}: {e}"))?;
+    let _ = match &image.signed {
+        Some(day) => writeln!(io.out, "The image is the one {} lists, and its signature is right (signed on {day}).", distro.title),
+        None => writeln!(
+            io.out,
+            "The image is the one {} lists. {} does not sign that list, so this rests on the secure connection to its server alone.",
+            distro.title, distro.title
+        ),
+    };
+    Ok(image)
 }
 
 fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Result<(), Fail> {
@@ -242,35 +285,9 @@ fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Resu
     }
     let _ = io.out.flush();
 
-    let home = (io.env)("HOME");
-    let cache = crate::wine::Dirs::default_dirs(io.env, &home, state).cache;
-    let cache = sys::join(&[&sys::dir(&cache), "images"]);
+    let cache = image_cache(state, io);
     let kept = sys::join(&[host.limbo_root, "images"]);
-    let log = events::Logger::open_go(&sys::join(&[state, "events.jsonl"]))
-        .map_err(|e| format!("new: the event log could not be opened, so nothing was fetched: {e}"))?;
-    let url = format!("{}{}", distro.folder, distro.file);
-    let got = distro.image(&cache, &kept, &host.web, &mut |s| {
-        let _ = writeln!(io.err, "{s}");
-    });
-    let mut d = detail([("distribution", distro.title), ("url", &url)]);
-    match &got {
-        Ok(i) => d.extend(detail([
-            ("sha256", &i.sha256),
-            ("signed", i.signed.as_deref().unwrap_or("no")),
-            ("result", if i.fetched { "fetched" } else { "already_here" }),
-        ])),
-        Err(e) => d.extend(detail([("result", "refused"), ("reason", &crate::wine::record::clean(e.as_bytes(), 300))])),
-    }
-    log.emit(events::IMAGE_FETCH, "", d).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
-    let image = got.map_err(|e| format!("new: {e}"))?;
-    let _ = match &image.signed {
-        Some(day) => writeln!(io.out, "The image is the one {} lists, and its signature is right (signed on {day}).", distro.title),
-        None => writeln!(
-            io.out,
-            "The image is the one {} lists. {} does not sign that list, so this rests on the secure connection to its server alone.",
-            distro.title, distro.title
-        ),
-    };
+    let image = fetch("new", distro, &cache, &kept, &host.web, state, io)?;
 
     let folder = sys::join(&[&all, &name]);
     let m = Manifest {
@@ -367,8 +384,12 @@ fn exists(sock: &str, name: &str) -> Result<bool, String> {
 
 /// The last step through the desktop's own password window, by this same program.
 fn with_password(folder: &str, image: &str) -> Result<(), String> {
+    as_root(&["new", "install", folder, image])
+}
+
+pub(super) fn as_root(args: &[&str]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
-    let st = Command::new("pkexec").arg(exe).args(["new", "install", folder, image]).stdin(Stdio::null()).status();
+    let st = Command::new("pkexec").arg(exe).args(args).stdin(Stdio::null()).status();
     match st {
         Ok(s) if s.success() => Ok(()),
         Ok(s) if matches!(s.code(), Some(126) | Some(127)) => Err("no password was given".into()),
@@ -411,7 +432,7 @@ fn install(folder: &str, image: &str, owner: &str, limbo_root: &str, sock: &str,
     }
     let _ = writeln!(io.out, "Copying the image to {}", m.image.path);
     let _ = io.out.flush();
-    let new_image = put_image(image, &m).map_err(not)?;
+    let new_image = put_image(image, &m.image).map_err(not)?;
     let r = put_seed(&sys::join(&[folder, "seed.iso"]), &seed_at).and_then(|()| {
         let body = Obj::new().raw("manifest", &m.json()).str("owner", owner).end();
         commands::do_json(sock, "POST", "/v1/instances", Some(body)).map(drop)
@@ -437,11 +458,11 @@ fn read_plain(path: &str, most: u64) -> Result<Vec<u8>, String> {
 }
 
 /// The image at its place; false when it is there already.
-fn put_image(from: &str, m: &Manifest) -> Result<bool, String> {
-    let to = &m.image.path;
+pub(super) fn put_image(from: &str, image: &manifest::Image) -> Result<bool, String> {
+    let to = &image.path;
     if std::fs::symlink_metadata(to).is_ok() {
         let there = sys::open_plain(to, false).and_then(|f| crate::image::hash_open(&f)).map_err(|e| sys::go_path_error("read", to, &e))?;
-        if there == m.image.sha256 {
+        if there == image.sha256 {
             return Ok(false);
         }
         return Err(format!("{to} is another image than this guest is for, and other guests may use it"));
@@ -457,8 +478,8 @@ fn put_image(from: &str, m: &Manifest) -> Result<bool, String> {
     }
     let (out, tmp) = sys::create_temp(&dir, ".new-*").map_err(|e| sys::go_path_error("open", &dir, &e))?;
     let r = copy(&src, size, &out).map_err(|e| sys::go_path_error("write", &tmp, &e)).and_then(|sum| {
-        if sum != m.image.sha256 {
-            return Err(format!("{from} has SHA-256 {sum}, not {}: nothing was installed", m.image.sha256));
+        if sum != image.sha256 {
+            return Err(format!("{from} has SHA-256 {sum}, not {}: nothing was installed", image.sha256));
         }
         sys::chmod(&tmp, 0o644).and_then(|()| std::fs::rename(&tmp, to)).map_err(|e| sys::go_path_error("rename", &tmp, &e))
     });

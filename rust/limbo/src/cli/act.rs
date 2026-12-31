@@ -28,6 +28,18 @@ fn preflight() -> Result<(), String> {
     Err(format!("Limbo's runtime dependencies are not installed: {}. Run: sudo limbo setup", parts.join(", ")))
 }
 
+/// The engine of a command that root runs beside `limbo serve`.
+pub(super) fn engine(log: Arc<events::Logger>, state: &str) -> Engine {
+    let mut e = Engine::new(Arc::new(engine::Exec), log, state);
+    e.holds = Some(Arc::new(OnDisk(sys::join(&[state, "quarantine"]))));
+    e.hardware = Some(Arc::new(Policy::new(state, "")));
+    e.ufw_active = Some(crate::hostfw::ufw_active);
+    e.exchange_root = crate::instances::DEFAULT_EXCHANGE_ROOT.into();
+    e.subnets = Some(Subnets { path: sys::join(&[state, "subnets.json"]), in_use: None });
+    e.images = Some(Arc::new(Proofs::new(&sys::join(&[state, image::PROOFS_FILE]), 0)));
+    e
+}
+
 /// act: up, down and launch (the state folder already checked).
 pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str, io: &mut Io) -> Result<(), Fail> {
     if cmd == "up" || cmd == "down" {
@@ -36,13 +48,7 @@ pub fn act(cmd: &str, mut m: Manifest, state: &str, check: bool, identity: &str,
     let log = Arc::new(events::Logger::open_go(&sys::join(&[state, "events.jsonl"]))?);
     let holds = sys::join(&[state, "quarantine"]);
     let store = Store::open(&holds)?;
-    let mut e = Engine::new(Arc::new(engine::Exec), log.clone(), state);
-    e.holds = Some(Arc::new(OnDisk(holds)));
-    e.hardware = Some(Arc::new(Policy::new(state, "")));
-    e.ufw_active = Some(crate::hostfw::ufw_active);
-    e.exchange_root = crate::instances::DEFAULT_EXCHANGE_ROOT.into();
-    e.subnets = Some(Subnets { path: sys::join(&[state, "subnets.json"]), in_use: None });
-    e.images = Some(Arc::new(Proofs::new(&sys::join(&[state, image::PROOFS_FILE]), 0)));
+    let e = engine(log.clone(), state);
     let ctx = Ctx::background();
     match cmd {
         "up" => return up(&e, &mut m, state, io),
@@ -297,6 +303,13 @@ fn own_disk(m: &Manifest, state: &str) -> Result<(String, std::fs::File), Fail> 
     Ok((disk::source(&[&disk, &format!("/dev/fd/{}", image.as_raw_fd())], true), image))
 }
 
+/// A stopped guest's disk and what lies below it as the one image `out`.
+pub(crate) fn flatten(m: &Manifest, state: &str, out: &str, how: &[&str]) -> Result<(), Fail> {
+    let (disk, _open) = own_disk(m, state)?;
+    let (b, r) = goexec::combined_output("qemu-img", &strs(&[&["convert"], how, &["-O", "qcow2", &disk, out]].concat()));
+    r.map_err(|e| Fail::Msg(format!("qemu-img convert: {e}: {}", gotext::lossy(&b))))
+}
+
 /// export: a stopped guest's disk as one standalone image at `out`, with its SHA-256 for a manifest.
 pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), Fail> {
     if !out.starts_with('/') {
@@ -313,11 +326,7 @@ pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), F
             gotext::lossy(commands::trim_space(&st))
         )));
     }
-    let (disk, _open) = own_disk(m, state)?;
-    let (b, r) = goexec::combined_output("qemu-img", &strs(&["convert", "-O", "qcow2", &disk, out]));
-    if let Err(e) = r {
-        return Err(Fail::Msg(format!("qemu-img convert: {e}: {}", gotext::lossy(&b))));
-    }
+    flatten(m, state, out, &[])?;
     give_to_sudo_user(io, out);
     let f = std::fs::File::open(out).map_err(|e| sys::go_path_error("open", out, &e))?;
     let sum = image::hash_open(&f).map_err(|e| sys::go_path_error("read", out, &e))?;

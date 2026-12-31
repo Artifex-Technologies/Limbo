@@ -539,6 +539,10 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-30, `limbo new [DISTRIBUTION [NAME]]` (LIM-72, docs/ARCHITECTURE.md "A Linux guest in one go"), the event `image.fetch`,
   `limbo launch NAME` for a guest of it, and `limbo instance remove --delete-disk`, which deletes the seed CD that it made: Go has none
   of them, so the differentials have no case of them, and limbo's usage is read with the new command in it.
+- 2026-12-30, `limbo viewer [setup|remove|renew]` (LIM-73, docs/ARCHITECTURE.md "The image that files are opened in"), the event
+  `viewer.image`, `/var/lib/limbo/viewer.json` and the manifest keys `trim` (a Linux guest's deleted blocks leave its disk's
+  file) and `background` (the guest runs in limbochores.slice): Go has none of them. A manifest without the keys is as before. `limbo doctor` has a line each for `qemu-ui-spice-core`, `qemu-audio-spice`,
+  `waypipe` and `cryptsetup`, and `limbo setup` installs them; the doctor and setup cases check that on the Rust side, as with `edk2-ovmf`.
 
 ## The switch: why not a week of shadow mode
 
