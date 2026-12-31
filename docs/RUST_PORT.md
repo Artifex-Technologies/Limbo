@@ -555,6 +555,10 @@ an answer) needs no entry when no fixture or case reaches it.
   about a kernel or an nft that is too old. A hold at the level `restrict` whose rules cannot be loaded takes the network link down, as one at `isolate` does since LIM-61.
   The comparisons read the two ways of loading a table as one.
 
+- 2026-12-31, `limbo doctor` names a firewall that keeps guests from getting out as well, and one that does not let the DHCP answer go
+  to them (LIM-78, docs/HOST-FIREWALL.md "Other firewalls"), with a line for each: Go's says nothing of it. The
+  comparison treats them as LIM-76's line.
+
 ## The switch: why not a week of shadow mode
 
 Heimdall's port ran a week beside the Go daemon, reading the same sources and writing its own alert log. Two Limbo

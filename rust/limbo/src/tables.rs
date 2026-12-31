@@ -478,7 +478,7 @@ fn change(kind: u16, attrs: &[(u16, &[u8])]) -> Vec<u8> {
 }
 
 /// The messages of one read: their kinds and what comes after the header.
-fn messages(mut b: &[u8]) -> Vec<(u16, &[u8])> {
+pub(crate) fn messages(mut b: &[u8]) -> Vec<(u16, &[u8])> {
     let mut out = vec![];
     while b.len() >= 16 {
         let len = ne32(&b[0..4]) as usize;

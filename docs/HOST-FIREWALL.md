@@ -31,6 +31,9 @@ is killed mid-run the rules stay; list them with `ufw status numbered` (they car
 
 Verified on Labyrinth OS (UFW enabled) with real guests: `scripts/integration-linux-guest.sh`, 43 of 43.
 
+Where UFW denies what goes out as well (`ufw default deny outgoing`), the answer with the guest's address does not get to it, and
+`sudo limbo doctor` says so (see below). This lets it out to every guest: `ufw allow out on lb-+ to any port 68 proto udp`.
+
 ## firewalld (nothing to do)
 
 libvirt puts the bridge of every network it starts into firewalld's zone `libvirt`, which lets DHCP and DNS in and the guest's
@@ -39,15 +42,28 @@ connections out. Limbo's guests are on such networks, so they get their address 
 ## Other firewalls
 
 A hand-written nftables or iptables policy that drops what comes in, such as Arch's own `/etc/nftables.conf`, keeps every guest
-from getting an address: `limbo up` still succeeds, and the guest just never answers. `sudo limbo doctor` names the chain that does
-it:
+from getting an address: `limbo up` still succeeds, and the guest just never answers. One that drops what is forwarded leaves a guest
+with an address and no way out. `sudo limbo doctor` names the chains that do one or the other:
 
-    NOTE     host firewall        inet filter input keeps guests from getting an address: let udp 67 and 53 in from lb-*, ...
+    NOTE     host firewall        inet filter input keeps guests from getting an address: let udp 67 and 53 in from lb-* ...
+    NOTE     host firewall        inet filter output keeps guests from getting an address: let udp 68 out to lb-* ...
+    NOTE     host firewall        inet filter forward keeps guests from getting out: let through what comes from lb-*, ...
 
-It follows a guest's DHCP request through the rules as nft lists them, and changes nothing. Where a rule cannot be read that way
-(iptables' own matches, sets and maps with a name, a program that decides) it says `seems to keep`. It does not see the rules of the
-old `iptables-legacy`, and only root can read any of them. Where libvirt is set to work with iptables (`firewall_backend` in
-`/etc/libvirt/network.conf`), it opens the chain `INPUT` for each bridge itself, so that chain is not named.
+It follows four packets through the rules as nft lists them, and changes nothing: a guest's DHCP request, the answer to it (which
+conntrack does not count as `established`), the first packet of a connection to a web server (TCP port 443, over the interface that
+this computer itself uses), and the server's answer. A rule that cannot be read that way is one with iptables' own matches, with a set
+or a map that has a name, with a program that decides, or one that asks for what doctor does not know of the packet, as its mark or
+the user who sends it:
+
+- When it may let the packet through before the chain drops it, the line says `seems to keep`.
+- When it may drop the packet itself, it is passed over: there is no line for it.
+- When only the server's answer hangs on it, as on iptables' `ESTABLISHED`, it is taken for one that lets the answer through.
+
+A chain that lets one guest through by the full name of its bridge (`lb-work`) is not named, though it stops the others; `lb-*` is for
+all of them. The last line matters only for guests that may reach something: one in network mode `none` or `sinkhole` has no way out
+anyway. Doctor does not see the rules of the old `iptables-legacy`, and only root can read any of them. Where libvirt is set to work
+with iptables (`firewall_backend` in `/etc/libvirt/network.conf`), it opens the chains `INPUT`, `OUTPUT` and `FORWARD` for each bridge
+itself, so they are not named.
 
 In Arch's file, these rules are what guests need. The first three go into the chain `input`, before its line `pkttype host limit
 rate 5/second counter reject ...` (after it, a guest's DNS is refused), the last two into `forward`:
@@ -69,8 +85,9 @@ directory`). Arch's own file replaces only its own table.
 
 Docker lets the request in, but where it switched IP forwarding on itself, it also sets the policy of iptables' chain `FORWARD` to
 drop ([Docker's documentation](https://docs.docker.com/engine/network/firewall-iptables/)): a guest then has its address and no way
-out, and doctor does not say so. It is let through with `iptables -I DOCKER-USER -i lb-+ -j ACCEPT` and
-`iptables -I DOCKER-USER -o lb-+ -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`.
+out, beside firewalld as well, whose zone does not override it. With UFW, Limbo's rule for the guest lets it through. Otherwise
+`iptables -I DOCKER-USER -i lb-+ -j ACCEPT` and
+`iptables -I DOCKER-USER -o lb-+ -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT` do.
 
 ## Limbo's own tables
 
