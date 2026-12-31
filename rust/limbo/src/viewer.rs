@@ -23,6 +23,63 @@ pub const OPEN: &str = "/usr/lib/limbo/open";
 pub const PAGES: &str = "/usr/lib/limbo/pages";
 /// The types that a harmless copy can be made of.
 pub const COPIES: [&str; 1] = ["application/pdf"];
+/// The program in it that reads the words of a page for a harmless copy with text (crate::harmless::text), and the types that have one.
+pub const WORDS: &str = "/usr/lib/limbo/words";
+pub const TEXTS: [&str; 1] = COPIES;
+/// The scripts that it can read besides Latin, by the languages that are written in them. A letter outside of them is not taken from the
+/// guest (crate::harmless::text).
+const SCRIPTS: [(&str, &str); 27] = [
+    ("arab", "ar fa ur ps sd ug ckb ks az_IR pa_PK"),
+    ("armn", "hy"),
+    ("beng", "bn as mni"),
+    ("cyrl", "ru uk be bg mk sr kk ky mn tg tt ce cv os sah mhr ab crh_RU kv mdf"),
+    ("deva", "hi mr ne mai bho kok sa doi brx raj anp gbm hne sat the"),
+    ("ethi", "am ti gez tig wal byn"),
+    ("geor", "ka"),
+    ("grek", "el"),
+    ("gujr", "gu"),
+    ("guru", "pa"),
+    ("hang", "ko"),
+    ("hans", "zh cmn"),
+    ("hant", "zh_TW zh_HK zh_MO cmn_TW yue nan_TW hak_TW lzh_TW"),
+    ("hebr", "he iw yi"),
+    ("jpan", "ja"),
+    ("khmr", "km"),
+    ("knda", "kn tcy"),
+    ("laoo", "lo"),
+    ("mlym", "ml"),
+    ("mymr", "my shn mnw"),
+    ("orya", "or"),
+    ("sinh", "si"),
+    ("taml", "ta"),
+    ("telu", "te"),
+    ("thai", "th"),
+    ("tibt", "bo dz"),
+    // (Latin letters, with more marks than the others')
+    ("viet", "vi"),
+];
+
+/// The script of this computer's own language, when it is not Latin.
+pub fn own_script() -> Option<&'static str> {
+    // (systemd's place for it, and Debian's older one)
+    let lang = |f: &str| {
+        let text = std::fs::read_to_string(f).ok()?;
+        text.lines().find_map(|l| l.trim().strip_prefix("LANG=").map(|v| v.trim_matches(['"', '\'']).to_string()))
+    };
+    script_of(&lang("/etc/locale.conf").or_else(|| lang("/etc/default/locale"))?)
+}
+
+fn script_of(lang: &str) -> Option<&'static str> {
+    match lang.split('@').nth(1) {
+        Some("latin") => return None,
+        Some("cyrillic") => return Some("cyrl"),
+        Some("devanagari") => return Some("deva"),
+        _ => {}
+    }
+    let place = lang.split(['.', '@']).next()?;
+    let of = |name: &str| SCRIPTS.iter().find(|(_, l)| l.split(' ').any(|l| l == name)).map(|(s, _)| *s);
+    of(place).or_else(|| of(place.split('_').next()?))
+}
 /// The types that it has a viewer for (src/viewer/open), some under an older and a newer name. No sound: nobody would hear it. No web
 /// pages: they would be shown as text.
 pub const TYPES: [&str; 50] = [
@@ -97,18 +154,19 @@ const SHOWN: usize = 500;
 const BUILD: &str = include_str!("viewer/build.sh");
 const FINISH: &str = include_str!("viewer/finish.sh");
 /// Files of the image: where, for whom, what.
-const FILES: [(&str, &str, &str); 6] = [
+const FILES: [(&str, &str, &str); 7] = [
     ("/usr/lib/limbo/enter", "755", include_str!("viewer/enter")),
     (OPEN, "755", include_str!("viewer/open")),
     (PAGES, "755", include_str!("viewer/pages")),
+    (WORDS, "755", include_str!("viewer/words")),
     ("/etc/systemd/system/limbo-enter.service", "644", include_str!("viewer/limbo-enter.service")),
     ("/etc/systemd/network/10-limbo.network", "644", include_str!("viewer/limbo.network")),
     ("/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ristretto.xml", "644", include_str!("viewer/ristretto.xml")),
 ];
 
 /// The whole of what the guest does to become the image.
-fn script() -> String {
-    let mut s = BUILD.to_string();
+fn script(own: Option<&str>) -> String {
+    let mut s = format!("own_script={}\n{BUILD}", own.unwrap_or_default());
     for (path, mode, text) in FILES {
         let end = "LIMBO-END-OF-FILE";
         s.push_str(&format!("mkdir -p {}\ncat > {path} <<'{end}'\n{text}{end}\nchmod {mode} {path}\n", sys::dir(path)));
@@ -123,13 +181,15 @@ pub struct Viewer {
     types: Vec<String>,
     /// [`COPIES`]; empty in an image that is from before LIM-75
     copies: Vec<String>,
+    /// [`TEXTS`]; empty in an image that is from before LIM-80
+    texts: Vec<String>,
     pub image: manifest::Image,
     /// the day it was made (YYYY-MM-DD), and from what at first
     pub made: String,
     pub base: String,
 }
 go_struct!(Viewer as "viewer" {
-    format: "format" => "int", types: "types" => "[]string", copies: "copies" => "[]string", image: "image" => "manifest.Image", made: "made" => "string", base: "base" => "string",
+    format: "format" => "int", types: "types" => "[]string", copies: "copies" => "[]string", texts: "texts" => "[]string", image: "image" => "manifest.Image", made: "made" => "string", base: "base" => "string",
 });
 
 impl Viewer {
@@ -150,7 +210,8 @@ impl Viewer {
     fn json(&self) -> String {
         let image = Obj::new().str("path", &self.image.path).str("sha256", &self.image.sha256).end();
         let o = Obj::new().int("format", self.format).strs("types", &self.types);
-        let o = if self.copies.is_empty() { o } else { o.strs("copies", &self.copies) }.raw("image", &image);
+        let o = if self.copies.is_empty() { o } else { o.strs("copies", &self.copies) };
+        let o = if self.texts.is_empty() { o } else { o.strs("texts", &self.texts) }.raw("image", &image);
         gojson::indent(&o.str("made", &self.made).str("base", &self.base).end(), "  ") + "\n"
     }
 
@@ -170,6 +231,11 @@ impl Viewer {
     /// Whether harmless copies can be made in it.
     pub fn makes_copies(&self) -> bool {
         self.copies.iter().any(|t| COPIES.contains(&t.as_str()))
+    }
+
+    /// Whether these can have text.
+    pub fn reads_text(&self) -> bool {
+        self.makes_copies() && self.texts.iter().any(|t| TEXTS.contains(&t.as_str()))
     }
 
     /// Whether it was made that long ago, or nobody can say when.
@@ -228,6 +294,8 @@ pub struct Host<'a> {
     pub file: &'a str,
     /// the guest's disk and what lies below it, as the one image at this path
     pub flatten: &'a dyn Fn(&Manifest, &str) -> Result<(), String>,
+    /// [`own_script`]
+    pub script: Option<&'static str>,
 }
 
 impl Host<'_> {
@@ -363,7 +431,7 @@ impl Host<'_> {
             true => format!("the guest did not start: {}", e.text),
             false => format!("the guest did not answer within {} seconds. {SILENT}", STARTS.as_secs()),
         })?;
-        let (out, err) = self.exec.run(ctx, &ip, user, &key, sh, Some(script().as_bytes()), 1 << 20);
+        let (out, err) = self.exec.run(ctx, &ip, user, &key, sh, Some(script(self.script).as_bytes()), 1 << 20);
         if err.is_some() || out.2 != 0 {
             let why = if out.1.trim().is_empty() { err.map(|e| e.text).unwrap_or(out.0) } else { out.1 };
             let end = why.trim_end().char_indices().rev().nth(SHOWN).map_or(0, |(i, _)| i);
@@ -394,6 +462,7 @@ impl Host<'_> {
             format: FORMAT,
             types: TYPES.map(String::from).to_vec(),
             copies: COPIES.map(String::from).to_vec(),
+            texts: TEXTS.map(String::from).to_vec(),
             image: manifest::Image { path: path.clone(), sha256 },
             made,
             base: base.into(),
@@ -403,5 +472,33 @@ impl Host<'_> {
             sys::go_path_error("write", self.file, &e)
         })?;
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::script_of;
+
+    #[test]
+    fn a_languages_script_is_known() {
+        for (lang, script) in [
+            ("", None),
+            ("C.UTF-8", None),
+            ("de_DE.UTF-8", None),
+            ("ru_RU.UTF-8", Some("cyrl")),
+            ("sr_RS@latin", None),
+            ("uz_UZ@cyrillic", Some("cyrl")),
+            ("ks_IN@devanagari", Some("deva")),
+            ("zh_CN.UTF-8", Some("hans")),
+            ("zh_TW.UTF-8", Some("hant")),
+            ("pa_IN", Some("guru")),
+            ("pa_PK", Some("arab")),
+            ("ja_JP.UTF-8", Some("jpan")),
+            ("bo_CN", Some("tibt")),
+            ("crh_UA", None),
+            ("crh_RU", Some("cyrl")),
+        ] {
+            assert_eq!(script_of(lang), script, "{lang}");
+        }
     }
 }

@@ -1591,7 +1591,8 @@ and is never fetched.
 
 `limbo viewer setup` makes, on this computer, a small Debian 13 with one viewer per kind of file: evince (PDF, PostScript, DjVu),
 ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mousepad (text), and poppler-utils, which draws a PDF's pages
-for `limbo harmless`. `limbo viewer` says what there is, `sudo limbo viewer remove` takes it away.
+for `limbo harmless`, and tesseract, which reads their words for `limbo harmless --text`. `limbo viewer` says what there is, `sudo limbo
+viewer remove` takes it away.
 
 - **How it is made** (`viewer.rs`, `cli/viewer.rs`): Debian's cloud image is fetched and checked as for `limbo new`. After the
   password, a throwaway guest starts from it with a key pair made for this one start. Over ssh it is told to install all of Debian's
@@ -1606,8 +1607,12 @@ for `limbo harmless`. `limbo viewer` says what there is, `sudo limbo viewer remo
   is fetched on the host. It does not start during a game or on battery, and its guest runs in `limbochores.slice`, after everything else
   that wants the processor or the disk. When it fails, also when a part of the archive does not answer, the old image stays in use and
   the next day tries again.
-- **An image that lacks something** that this version of Limbo needs in it is made anew the same way, within a day. So far that is one
-  from before `limbo harmless`.
+- **An image that lacks something** that this version of Limbo needs in it is made anew the same way, within a day. So far that is
+  one from before `limbo harmless` or its `--text`.
+- **What tesseract can read:** every language in Latin letters, and one script more when the computer's own language (`LANG` in
+  `/etc/locale.conf`) is written in another one, such as Cyrillic, Greek, Arabic or Japanese (`SCRIPTS` in `viewer.rs`). Both are
+  Debian's packages. With
+  tesseract the image is 54 MB larger (899 instead of 846 MB), and each other script adds up to 30.
 - **What it says to others:** `/var/lib/limbo/viewer.json` (docs/CONTRACTS.md). Without the image there is no such file.
 - **What goes wrong leaves nothing:** Ctrl-C, a stop and a failure take the guest down and delete what was written. After a kill or a
   power cut the next try does, or `limbo serve` when it starts (the guest). One try at a time: a second one, and `remove` meanwhile, are
@@ -1660,7 +1665,7 @@ on and opened anywhere. The original is only read. The idea is Qubes OS's truste
   and no PDF of the guest's is ever read here. Whatever does not fit ends it, and there is no copy.
 - **The new PDF is written here** from those pixels. It has pages and pictures, no title and no author.
 - **What is lost on purpose:** links, forms (what is filled in stays, as part of the picture), signatures, layers (as they are shown at
-  first), attachments, scripts, bookmarks, and the text as text: it cannot be searched, selected or read aloud.
+  first), attachments, scripts, bookmarks, and the text as text: it cannot be searched, selected or read aloud. (With `--text` it can: next section.)
 - **What it cannot promise:** that the pages show what the original shows. A file that takes over the guest decides what the pixels are.
   What comes out is a picture all the same, and can do nothing. And poppler does not read `UserUnit`, by which some very large drawings
   have a larger unit: the copy of one is smaller and coarser.
@@ -1679,6 +1684,52 @@ on and opened anywhere. The original is only read. The idea is Qubes OS's truste
   a smooth area such as a sky can show faint bands, and a very faint grey can turn white. On pages made up for this, a scan of text took
   1.0 MiB in colour and 0.5 in grey, and a full page like a photograph 2.0.
 - **A PDF with a password** is refused; `limbo view` shows it.
+
+### A harmless copy whose text can be searched: `limbo harmless --text FILE` (2026-12-31, LIM-80)
+
+It makes `NAME (harmless copy with text).pdf`: the same pictures, and over them, unseen, the words that tesseract reads on them. It is a
+choice of its own, because the words are the stranger's again.
+
+- **A second throwaway guest reads.** The first one drew the pages and is gone before the second starts: the service says so on the
+  connection (`{"gone":true}`), and without that there is no second one. The second gets the pixels that the copy keeps, page by page
+  (`viewer/words`, four at a time), and neither the PDF nor its name. So the text is that of the pictures, and nothing of a stranger's is
+  given to tesseract on this side.
+- **This side reads a table** (`harmless/text.rs`): twelve fields a line, of which the first ten are numbers. The whole table is checked
+  first: at most 4 MiB, 50,000 lines of at most 1000 bytes, and 30,000 words. One line that is wrong, and nothing of this guest is
+  believed: the copy is made without text.
+- **What a word needs to get in:** a place on the page; at most 200 letters, each a letter, a digit or a sign that can be seen; and ink.
+  Marks that turn the direction or join letters are taken out, wide letters become plain ones, and a word with any other character is left
+  out.
+- **Ink:** one pixel in 25 of the word's place has to differ by 48 or more (of 255) from the one in the middle. tesseract reads print from
+  a contrast of 24 on, which a person overlooks. Measured at 150 dpi on 2526 words that tesseract read on a manual, a scan and a page of
+  coloured and pale print: the least had one pixel in 21, and half had one in 5 or more. Print at a contrast of 24 and 32 had none.
+- **No links:** Chrome's and Firefox's PDF readers make a link of every text that looks like an address, also of text that is not seen and
+  across words. Every address has an `@`, or a dot or a colon behind a letter. So none of these gets in, and there is a space instead:
+  `www.example.org` is found as `www example org`. A dot or a colon stays between two digits, so that dates, times and amounts can be
+  searched as they are, but only in a word that nothing else lies on or right beside, and whose letters are neither pressed together nor
+  wider than high. A space behind the mark is not enough: Firefox drops it where letters are pressed together, and Chrome drops a letter
+  that lies where the same one is already, and a page that has taken over tesseract can place its words like that. Tried with 18,000 made-up
+  hostile pages: no link in either. With the space alone Firefox made one on 521 pages of 3000, and without the look at the neighbours
+  Chrome made one on 140 of 4500. On letters and tables, straight and up to 2 degrees crooked, at most 2 of 336 marks were lost.
+- **How it is written:** each word is set over its place in a font of my own whose only letter draws nothing, with a table that says which
+  letter each code is. A word is as high as its line, unless lines reach over each other, as on a crooked page. Words are written as codes,
+  so nothing in them can be taken for a part of the PDF. poppler, MuPDF, Ghostscript, PDFium (Chrome) and pdf.js (Firefox) read it. The
+  letters of a Hebrew or Arabic word are set as they lie on the page, the last one on the left: that is how readers expect them, and only
+  Ghostscript hands them out in that order.
+- **What cannot be kept out:** a PDF can show print that is easy to overlook, and a page that takes over tesseract can answer with other
+  words than the picture shows. The text can say 900 where the picture says 100, hold a command for whoever pastes it, or speak to a
+  program that reads the copy. tesseract also makes mistakes of its own: it read 203.0.113.9 as 203.9.113.9. The text is for finding a
+  place; what counts is the picture.
+- **When it cannot be read, the pictures stay.** Without any text the copy is made as without `--text`, and the message says why: the guest
+  did not start, was held as dangerous while it read, or sent something else. A page that is too large (more than 16 million pixels, about
+  A1), takes tesseract longer than a minute, gets no answer or comes after 30 minutes has no text, and the message says how many these are.
+  Four pages in a row without an answer end the reading. When the disk has no room for the text, the pictures stay as well. Ctrl-C ends all
+  of it, and there is no copy.
+- **How well:** print from 7 to 12 points is read without a mistake on made-up pages, 6 points to 99 %; of a manual of code and prose 93 %
+  of the words were found. Letters of a script that the image does not have come out as wrong Latin ones. A page that lies on its side is
+  not read. Chinese and Japanese words can have spaces in them where there are none.
+- **How long:** in a virtual machine of six processors about 18 seconds for one page (8 without `--text`), 52 for a manual of 55 pages
+  and 203 for 1200 pages with little on them. On a computer that is busy with much else, pages can stay without text.
 
 ### What Limbo keeps on the disk (2026-12-30, LIM-71)
 

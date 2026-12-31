@@ -71,7 +71,11 @@ fn show(file: &str, io: &mut Io) -> Result<(), Fail> {
         Some(v) => writeln!(
             io.out,
             "Files can be opened with limbo view{}. The image was made on {} from {}; it is made anew every {DAYS} days.\n{}",
-            if v.makes_copies() { ", and limbo harmless makes a harmless copy of a PDF" } else { "" },
+            match (v.makes_copies(), v.reads_text()) {
+                (true, true) => ", and limbo harmless makes a harmless copy of a PDF, with --text one that can be searched",
+                (true, false) => ", and limbo harmless makes a harmless copy of a PDF",
+                _ => "",
+            },
             v.made,
             v.base,
             v.image.path
@@ -94,7 +98,7 @@ fn set_up(state: &str, io: &mut Io) -> Result<(), Fail> {
     let _ = writeln!(
         io.out,
         "This makes the image that limbo view opens files in, on this computer: {} with a viewer for documents, pictures, films and text.\n\
-         It fetches about 1 GB, keeps about 1 GB, and takes some minutes. The image comes from {}{}",
+         It fetches about 1 GB, keeps about 1 GB (60 MB of it to read the text of pages), and takes some minutes. The image comes from {}{}",
         distro.title, distro.folder, distro.file
     );
     let _ = io.out.flush();
@@ -109,7 +113,7 @@ fn set_up(state: &str, io: &mut Io) -> Result<(), Fail> {
     if image.path.starts_with(&format!("{cache}/")) {
         let _ = std::fs::remove_file(&image.path);
     }
-    let _ = writeln!(io.out, "Done. Open a file with: limbo view FILE\nMake a harmless copy of a PDF with: limbo harmless FILE");
+    let _ = writeln!(io.out, "Done. Open a file with: limbo view FILE\nMake a harmless copy of a PDF with: limbo harmless FILE\nOne whose text can be searched: limbo harmless --text FILE");
     Ok(())
 }
 
@@ -137,8 +141,8 @@ fn install(image: &str, sha256: &str, build: &str, io: &mut Io) -> Result<(), Fa
 
 fn renew(io: &mut Io) -> Result<(), Fail> {
     let Some(v) = Viewer::load(viewer::FILE)? else { return Ok(()) };
-    // (one from before LIM-75 cannot make harmless copies)
-    if !v.older_than(DAYS, &gotime::Time::now()) && v.makes_copies() {
+    // (one from before LIM-75 cannot make harmless copies, and one from before LIM-80 none with text)
+    if !v.older_than(DAYS, &gotime::Time::now()) && v.reads_text() {
         return Ok(());
     }
     let new = on_this_computer(|host, ctx| host.build(ctx, &host.alone()?, &v.image, &v.base, true));
@@ -159,7 +163,7 @@ fn on_this_computer(make: impl FnOnce(&Host, &Ctx) -> Result<Viewer, String>) ->
             _ => "the image could not be written".into(),
         })
     };
-    make(&Host { engine: &engine, exec: &runs::Ssh, file: viewer::FILE, flatten: &flatten }, &until_stopped())
+    make(&Host { engine: &engine, exec: &runs::Ssh, file: viewer::FILE, flatten: &flatten, script: viewer::own_script() }, &until_stopped())
 }
 
 /// A context that a signal to end cancels, instead of ending the process: the guest is taken down first. The programs that this starts

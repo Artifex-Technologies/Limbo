@@ -207,13 +207,13 @@ fn a_file_gets_a_guest_that_goes_with_whoever_asked() {
     assert_eq!(t.said("view.open"), [limbo::detail([("network", "none"), ("by", &who())])]);
     // held: said once, and the guest stays to be looked at
     let mut stays = r.stays.take().unwrap();
-    assert_eq!(stays().as_deref(), Some(""));
+    assert_eq!(stays(false).as_deref(), Some(""));
     t.store.quarantine(guest, "test", "it looks bad", "restrict", None).unwrap();
-    assert_eq!([stays(), stays()], [Some("{\"held\":\"restrict\"}\n".into()), Some(String::new())]);
+    assert_eq!([stays(false), stays(false)], [Some("{\"held\":\"restrict\"}\n".into()), Some(String::new())]);
     // a verdict cuts it off, and the record keeps its level
     let id = t.store.holding(guest).unwrap().id;
     t.store.decide(&id, "dangerous", "ann", "").unwrap();
-    assert_eq!([stays(), stays()], [Some("{\"held\":\"isolate\"}\n".into()), Some(String::new())]);
+    assert_eq!([stays(false), stays(false)], [Some("{\"held\":\"isolate\"}\n".into()), Some(String::new())]);
     assert_eq!(t.w.devices().len(), 1);
     drop(stays);
     t.swept();
@@ -223,15 +223,17 @@ fn a_file_gets_a_guest_that_goes_with_whoever_asked() {
     let [guest] = &t.w.devices()[..] else { panic!("{:?}", t.w.devices()) };
     for _ in 0..2 {
         let id = t.store.quarantine(guest, "test", "it looks bad", "restrict", None).unwrap().0.id;
-        assert_eq!(stays().as_deref(), Some("{\"held\":\"restrict\"}\n"));
+        assert_eq!(stays(false).as_deref(), Some("{\"held\":\"restrict\"}\n"));
         t.store.decide(&id, "safe", "ann", "").unwrap();
-        assert_eq!([stays(), stays()], [Some("{\"held\":\"\"}\n".into()), Some(String::new())]);
+        assert_eq!([stays(false), stays(false)], [Some("{\"held\":\"\"}\n".into()), Some(String::new())]);
     }
     drop(stays);
     // one that ended by itself is noticed
     let mut stays = t.ask(Principal::User, KEY, "none").stays.unwrap();
     std::fs::remove_dir_all(format!("{}/block/dm-{}", t.w.dir, t.w.devices()[0])).unwrap();
-    assert_eq!(stays(), None);
+    assert_eq!(stays(false), None);
+    // the last that is said, when it is taken down
+    assert_eq!([stays(true), stays(true)], [Some("{\"gone\":true}\n".into()), None]);
     drop(stays);
     t.swept();
 }
@@ -304,7 +306,8 @@ fn a_guest_goes_also_when_that_is_not_easy() {
     let r = t.ask(Principal::User, KEY, "none");
     t.w.calls.lock().unwrap().clear();
     *t.w.fails.lock().unwrap() = " destroy ".into();
-    drop(r);
+    // (and whoever asked does not hear that it is gone)
+    assert_eq!(r.stays.unwrap()(true).as_deref(), Some(""));
     assert_eq!(t.w.calls.lock().unwrap().iter().filter(|c| c.contains(" destroy limbo-r")).count(), 3);
     assert_eq!(t.said("view.close").last().unwrap()["result"], "failed");
     let [guest] = &t.w.devices()[..] else { panic!("{:?}", t.w.devices()) };
@@ -324,7 +327,7 @@ fn a_guest_goes_also_when_that_is_not_easy() {
 fn the_service_takes_its_guests_with_it() {
     let t = a_try(|| 8000);
     let mut stays = t.ask(Principal::User, KEY, "none").stays.unwrap();
-    let connection = std::thread::spawn(move || while stays().is_some() {});
+    let connection = std::thread::spawn(move || while stays(false).is_some() {});
     t.views.end(Duration::from_secs(20));
     t.swept();
     connection.join().unwrap();

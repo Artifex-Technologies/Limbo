@@ -105,7 +105,7 @@ impl Try {
             assert!(m.disposable && m.trim && m.display && !m.one_time_key && m.background == renewed);
             std::fs::write(out, [&common::image()[..], text.as_bytes()].concat()).map_err(|e| e.to_string())
         };
-        let host = viewer::Host { engine: &self.eng, exec: &*self.w, file: &self.file(), flatten: &flatten };
+        let host = viewer::Host { engine: &self.eng, exec: &*self.w, file: &self.file(), flatten: &flatten, script: Some("cyrl") };
         host.build(&self.ctx, &host.alone()?, from, "Debian 13 20261217-2695", renewed)
     }
     fn images(&self) -> Vec<String> {
@@ -136,7 +136,7 @@ fn the_image_is_made_in_a_guest_and_said_to_everybody() {
     for part in ["\"format\": 1,", "\"application/pdf\"", "\"base\": \"Debian 13 20261217-2695\""] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(!v.older_than(30, &gotime::Time::now()));
+    assert!(!v.older_than(30, &gotime::Time::now()) && v.makes_copies() && v.reads_text());
     assert!(std::fs::read(&v.image.path).unwrap().ends_with(b"the first image"));
     // cloud-init's account did it, through sudo, and the guest was waited for
     let told = t.w.told.lock().unwrap().remove(0);
@@ -202,7 +202,7 @@ fn a_try_that_was_stopped_or_killed_leaves_nothing() {
     std::fs::write(t.file(), "{").unwrap();
     let next = || {
         let flatten = |_: &Manifest, _: &str| Err(String::new());
-        viewer::Host { engine: &t.eng, exec: &*t.w, file: &t.file(), flatten: &flatten }.alone().map(drop)
+        viewer::Host { engine: &t.eng, exec: &*t.w, file: &t.file(), flatten: &flatten, script: Some("cyrl") }.alone().map(drop)
     };
     next().unwrap();
     assert!(t.lines("virsh").iter().any(|l| l.ends_with("destroy limbo-r0123abcd")), "{:?}", t.lines("virsh"));
@@ -231,7 +231,7 @@ fn a_foreign_image_is_never_deleted() {
     .unwrap();
     let v = Viewer::load(&t.file()).unwrap().unwrap();
     // (as one from before LIM-75)
-    assert!(v.older_than(30, &gotime::Time::now()) && !v.makes_copies());
+    assert!(v.older_than(30, &gotime::Time::now()) && !v.makes_copies() && !v.reads_text());
     assert!(viewer::remove(&t.file()).unwrap());
     assert_eq!(t.images(), ["debian-1.qcow2"]);
     // one of another kind is not guessed at, and can be taken away
@@ -248,6 +248,8 @@ fn the_guest_gets_every_file_whole() {
     let t = a_try();
     t.build(&t.from, "x", false).unwrap();
     let script = t.w.told.lock().unwrap().remove(0).2;
+    // (and is told the script of this computer's language)
+    assert!(script.starts_with("own_script=cyrl\n"), "{}", &script[..200]);
     let dir = format!("{}/guest", t.w.dir);
     std::fs::create_dir_all(&dir).unwrap();
     // the part that writes the files, run here with every path inside a folder of its own
@@ -264,6 +266,7 @@ fn the_guest_gets_every_file_whole() {
         ("usr/lib/limbo/enter", "enter"),
         ("usr/lib/limbo/open", "open"),
         ("usr/lib/limbo/pages", "pages"),
+        ("usr/lib/limbo/words", "words"),
         ("etc/systemd/system/limbo-enter.service", "limbo-enter.service"),
         ("etc/systemd/network/10-limbo.network", "limbo.network"),
         ("etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ristretto.xml", "ristretto.xml"),

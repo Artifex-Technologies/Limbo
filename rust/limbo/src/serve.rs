@@ -400,7 +400,7 @@ fn answer(srv: Arc<Server>, p: Principal, peer: Peer, s: UnixStream, times: http
         let stays = resp.stays.take();
         let open = stays.is_some();
         // (whoever reads on until the connection ends is told so by the missing length)
-        resp.stays = open.then(|| Box::new(|| None) as http::Stays);
+        resp.stays = open.then(|| Box::new(|_| None) as http::Stays);
         if http::write_response(&until, &req.method, resp).is_ok() {
             if let Some(stays) = stays {
                 stay(&s, &until, times.body, stays);
@@ -411,6 +411,14 @@ fn answer(srv: Arc<Server>, p: Principal, peer: Peer, s: UnixStream, times: http
 
 /// Until whoever asked is gone, or there is nothing more to wait for.
 fn stay(s: &UnixStream, until: &http::Until, short: Duration, mut more: http::Stays) {
+    stay_open(s, until, short, &mut more);
+    if let Some(line) = more(true) {
+        until.next(short);
+        let _ = std::io::Write::write_all(&mut &*until, line.as_bytes());
+    }
+}
+
+fn stay_open(s: &UnixStream, until: &http::Until, short: Duration, more: &mut http::Stays) {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
     let second = Timespec { tv_sec: 1, tv_nsec: 0 };
     loop {
@@ -421,7 +429,7 @@ fn stay(s: &UnixStream, until: &http::Until, short: Duration, mut more: http::St
             // (nothing more is asked on such a connection: whatever comes is its end)
             _ => return,
         }
-        let Some(line) = more() else { return };
+        let Some(line) = more(false) else { return };
         until.next(short);
         if !line.is_empty() && std::io::Write::write_all(&mut &*until, line.as_bytes()).is_err() {
             return;
@@ -909,14 +917,21 @@ mod tests {
             (t, b)
         };
         let mut said = vec![None, Some("two\n".into()), Some(String::new()), Some("one\n".to_string())];
-        let (t, mut b) = start(Box::new(move || said.pop().unwrap()));
+        let (t, mut b) = start(Box::new(move |over| if over { Some("the end\n".into()) } else { said.pop().unwrap() }));
         let mut all = String::new();
         b.read_to_string(&mut all).unwrap();
         t.join().unwrap();
-        assert_eq!(all, "one\ntwo\n");
-        let (t, b) = start(Box::new(|| Some(String::new())));
+        assert_eq!(all, "one\ntwo\nthe end\n");
+        let (t, mut b) = start(Box::new(|over| Some(if over { "the end\n" } else { "" }.into())));
         std::thread::sleep(Duration::from_millis(1200));
         assert!(!t.is_finished());
+        // (one that closes only its own side hears the end)
+        b.shutdown(std::net::Shutdown::Write).unwrap();
+        all.clear();
+        b.read_to_string(&mut all).unwrap();
+        t.join().unwrap();
+        assert_eq!(all, "the end\n");
+        let (t, b) = start(Box::new(|_| Some(String::new())));
         drop(b);
         t.join().unwrap();
     }

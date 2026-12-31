@@ -52,10 +52,39 @@ pub fn nflog(data: &[u8]) {
 /// Any bytes as the pages that a guest drew: no panic, and what is taken for whole becomes a whole PDF.
 pub fn harmless(data: &[u8]) {
     let mut pdf = vec![];
-    if let Ok(pages) = crate::harmless::copy(&mut &data[..], &mut pdf, &|_| Ok(()), &false.into()) {
-        assert!((1..=crate::harmless::PAGES).contains(&pages));
+    if let Ok(pictures) = crate::harmless::copy(&mut &data[..], &mut pdf, &|_| Ok(()), &false.into()) {
+        assert!((1..=crate::harmless::PAGES as usize).contains(&pictures.pages.len()));
+        pictures.end(&mut pdf, None).unwrap();
         assert!(pdf.starts_with(b"%PDF-") && pdf.ends_with(b"%%EOF\n"));
     }
+}
+
+/// Any bytes as the table of words that a guest read on a page: no panic, no place outside the page, no letter that is not seen and no
+/// address that a PDF reader makes a link of; and the copy with them is whole.
+pub fn harmless_text(data: &[u8]) {
+    use crate::harmless::{copy, text};
+    // (a page that has ink everywhere)
+    let mut page = b"pages 1\nP6\n90 60\n255\n".to_vec();
+    page.extend((0..90 * 60).flat_map(|i| [if i % 3 == 0 { 0 } else { 255 }, 255, 255]));
+    let mut pdf = vec![];
+    let pictures = copy(&mut &page[..], &mut pdf, &|_| Ok(()), &false.into()).unwrap();
+    let px = &page[page.len() - 90 * 60 * 3..];
+    let Some(words) = text::words(data, &pictures.pages[0], px) else { return };
+    for w in &words {
+        let (x, y, width, height) = w.place();
+        assert!(width > 0 && height > 0 && x + width <= 90 && y + height <= 60);
+        let t: Vec<char> = w.text().chars().collect();
+        assert!(!t.is_empty() && t[0] != ' ' && !t.iter().any(|c| c.is_control() || (c.is_whitespace() && *c != ' ')));
+        let digit = |i: usize| t.get(i).is_some_and(char::is_ascii_digit);
+        for (i, c) in t.iter().enumerate() {
+            assert!(!matches!(c, '@' | '․' | '‥' | '…'), "{t:?}");
+            assert!(!matches!(c, '.' | ':') || (i > 0 && digit(i - 1) && digit(i + 1)), "{t:?}");
+        }
+    }
+    let mut all = text::Text::new(1);
+    assert!(all.add(0, &pictures.pages[0], &words) && all.is_empty() == words.is_empty());
+    pictures.end(&mut pdf, Some(&all)).unwrap();
+    assert!(pdf.ends_with(b"%%EOF\n"));
 }
 
 /// Any bytes as what a guest in network mode sinkhole sends (a DNS question, a TCP connection's first bytes) and as a

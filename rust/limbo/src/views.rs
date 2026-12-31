@@ -25,6 +25,8 @@ const STARTS: Duration = Duration::from_secs(60);
 const TAKES_DOWN: Duration = Duration::from_secs(60);
 /// How often a guest is taken down that does not go.
 const TRIES: usize = 3;
+/// The last line that whoever has the window gets, once the guest is taken down.
+pub const GONE: &str = "{\"gone\":true}\n";
 /// The file in a run's folder that says that the guest was one of these.
 pub const MARK: &str = "view";
 
@@ -139,7 +141,7 @@ impl Views {
             ..Default::default()
         };
         // from here on the guest is taken down whatever happens
-        let mut open = Open { views: self.clone(), m, work, line: String::new(), starting: true, told: String::new() };
+        let mut open = Open { views: self.clone(), m, work, line: String::new(), starting: true, told: String::new(), over: false };
         let said = detail([("network", network), ("by", who)]);
         self.engine.events.emit(events::VIEW_OPEN, &open.m.name, said).map_err(|e| broke(sys::go_err(&e)))?;
         let started = open.start();
@@ -158,6 +160,8 @@ pub struct Open {
     starting: bool,
     /// the level that was told, as far as it is held
     told: String,
+    /// it was taken down, or that was tried
+    over: bool,
 }
 
 impl Open {
@@ -204,8 +208,14 @@ impl Open {
     }
 }
 
-impl Drop for Open {
-    fn drop(&mut self) {
+impl Open {
+    /// Takes the guest down: what whoever has the window is told of it (nothing: it did not go).
+    pub fn close(mut self) -> String {
+        if self.goes() { GONE } else { "" }.into()
+    }
+
+    fn goes(&mut self) -> bool {
+        self.over = true;
         self.has_started();
         let e = &self.views.engine;
         let mut down = Ok(());
@@ -224,6 +234,15 @@ impl Drop for Open {
         }
         let _ = e.events.emit(events::VIEW_CLOSE, &self.m.name, closed(&down));
         self.views.live().all -= 1;
+        down.is_ok()
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if !self.over {
+            self.goes();
+        }
     }
 }
 

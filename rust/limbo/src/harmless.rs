@@ -6,8 +6,14 @@
 
 use crate::sys;
 use miniz_oxide::deflate::core::{compress_to_output, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
+use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
+use std::fs::File;
 use std::io::{BufRead, Read, Write};
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub mod text;
+use text::Text;
 
 /// How fine a page is drawn: small print can be read, and a page of text takes about 0.2 MiB.
 pub const DPI: u32 = 150;
@@ -21,35 +27,38 @@ const LARGEST: u64 = 2 << 30;
 const LOSSLESS: usize = 1 << 20;
 const LEVEL: i32 = 6;
 
-/// Writes the copy of what comes from the guest to `to`: how many pages it has. `room` is asked before each page, with what is about to be
-/// written, and once `stop` is set it ends soon. After an error, `to` has a part of a copy that is of no use.
+/// Writes the pictures of what comes from the guest to `to`, the beginning of the copy; [`Pictures::end`] writes the rest. `room` is asked
+/// before each page, with what is about to be written, and once `stop` is set it ends soon. After an error, `to` has a part of a copy that is
+/// of no use.
 pub fn copy(
     from: &mut dyn BufRead,
     to: &mut dyn Write,
     room: &dyn Fn(u64) -> Result<(), String>,
     stop: &AtomicBool,
-) -> Result<u32, String> {
+) -> Result<Pictures, String> {
     let count = match line(from, 20)?.strip_prefix(b"pages ").and_then(number) {
         None => return Err("the guest did not say how many pages the PDF has".into()),
         Some(0) => return Err("the PDF has no pages".into()),
         Some(n) if n > PAGES => return Err(format!("the PDF has {n} pages, and a copy can have {PAGES}")),
         Some(n) => n,
     };
-    let mut pdf = Pdf::new(to)?;
+    let (mut pdf, mut pages) = (Pdf { to, at: 0, objects: vec![] }, vec![]);
+    // (the second line says that the file is not text)
+    pdf.put(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")?;
     for n in 1..=count {
-        let page = page(from, n, count, stop)?;
+        let (mut page, packed) = page(from, n, count, stop)?;
         let left = LARGEST.saturating_sub(pdf.at);
-        if page.packed.len() as u64 > left {
+        if packed.len() as u64 > left {
             return Err(format!("the copy would be larger than {} GiB (page {n} of {count})", LARGEST >> 30));
         }
-        room(page.packed.len() as u64)?;
-        pdf.page(&page)?;
+        room(packed.len() as u64)?;
+        pdf.picture(&mut page, &packed)?;
+        pages.push(page);
     }
     if !from.fill_buf().map_err(broke)?.is_empty() {
         return Err(format!("the guest sent more than the {count} pages that it named"));
     }
-    pdf.end()?;
-    Ok(count)
+    Ok(Pictures { at: pdf.at, objects: pdf.objects, pages })
 }
 
 fn broke(e: std::io::Error) -> String {
@@ -69,15 +78,48 @@ fn number(s: &[u8]) -> Option<u32> {
     plain.then(|| s.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')))
 }
 
-struct Page {
+/// A page's picture.
+#[derive(Debug)]
+pub struct Picture {
     width: u32,
     height: u32,
     /// 3, or 1 when no pixel has a colour
     channels: usize,
-    packed: Vec<u8>,
+    /// where its packed pixels are in the copy, and how many bytes
+    at: u64,
+    long: usize,
 }
 
-fn page(from: &mut dyn BufRead, n: u32, count: u32, stop: &AtomicBool) -> Result<Page, String> {
+impl Picture {
+    pub fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    /// Its pixels from the copy that has them.
+    pub fn read(&self, copy: &File) -> Result<Vec<u8>, String> {
+        let mut packed = vec![0; self.long];
+        copy.read_exact_at(&mut packed, self.at).map_err(|e| format!("the copy could not be read again: {}", sys::go_err(&e)))?;
+        self.unpack(&packed).ok_or_else(|| "the copy is not what was written".into())
+    }
+
+    /// The other way round than [`deflate`].
+    fn unpack(&self, packed: &[u8]) -> Option<Vec<u8>> {
+        let row = self.width as usize * self.channels;
+        let size = (row + 1) * self.height as usize;
+        let rows = decompress_to_vec_zlib_with_limit(packed, size).ok().filter(|r| r.len() == size)?;
+        let mut px: Vec<u8> = Vec::with_capacity(size);
+        for r in rows.chunks_exact(row + 1) {
+            let above = px.len().checked_sub(row).filter(|_| r[0] == 2);
+            match above {
+                Some(above) => (0..row).for_each(|i| px.push(r[1 + i].wrapping_add(px[above + i]))),
+                None => px.extend_from_slice(&r[1..]),
+            }
+        }
+        Some(px)
+    }
+}
+
+fn page(from: &mut dyn BufRead, n: u32, count: u32, stop: &AtomicBool) -> Result<(Picture, Vec<u8>), String> {
     if from.fill_buf().map_err(broke)?.is_empty() {
         return Err(format!("the guest drew only {} of the {count} pages", n - 1));
     }
@@ -101,7 +143,7 @@ fn page(from: &mut dyn BufRead, n: u32, count: u32, stop: &AtomicBool) -> Result
         return Err(format!("page {n} of {count} was cut short"));
     }
     let (channels, packed) = pack(rgb, width as usize, stop).ok_or("stopped")?;
-    Ok(Page { width, height, channels, packed })
+    Ok((Picture { width, height, channels, at: 0, long: 0 }, packed))
 }
 
 /// None: it was stopped.
@@ -167,8 +209,44 @@ fn squeeze(z: &mut CompressorOxide, line: &[u8], flush: TDEFLFlush, out: &mut Ve
     matches!(status, TDEFLStatus::Okay | TDEFLStatus::Done).then_some(())
 }
 
-/// The new PDF, written from the front to the back. Object 1 is the catalog and 2 the list of pages; each page has the next three: itself,
-/// what is drawn on it, and the picture.
+/// The copy as far as it is written: the pictures, and what the rest needs of them.
+#[derive(Debug)]
+pub struct Pictures {
+    /// so many bytes are written
+    pub at: u64,
+    objects: Vec<u64>,
+    pub pages: Vec<Picture>,
+}
+
+impl Pictures {
+    /// Writes the rest of the copy behind the pictures: the pages, each with its picture and, unseen over it, its text.
+    pub fn end(&self, to: &mut dyn Write, text: Option<&Text>) -> Result<(), String> {
+        let mut pdf = Pdf { to, at: self.at, objects: self.objects.clone() };
+        let its_fonts = text.map(|t| pdf.fonts(t)).transpose()?.unwrap_or_default();
+        let mut kids = String::new();
+        for (i, p) in self.pages.iter().enumerate() {
+            let (w, h) = (points(p.width), points(p.height));
+            let draw = format!("q {w} 0 0 {h} 0 0 cm /P Do Q");
+            let mut drawn = format!("{} 0 R", pdf.stream("", draw.as_bytes())?);
+            let mut fonts = "";
+            if let Some(words) = text.and_then(|t| t.pages[i].as_ref()) {
+                drawn = format!("[{drawn} {} 0 R]", pdf.stream("/Filter /FlateDecode ", words)?);
+                fonts = &its_fonts;
+            }
+            let n = pdf.object(&format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << /P {} 0 R >>{fonts} >> /Contents {drawn} >>\nendobj\n",
+                FIRST + i
+            ))?;
+            kids.push_str(&format!("{n} 0 R "));
+        }
+        pdf.end(self.pages.len(), kids.trim_end())
+    }
+}
+
+/// The number of the first picture's object. Object 1 is the catalog and 2 the list of pages; both are written last.
+const FIRST: usize = 3;
+
+/// The new PDF, written from the front to the back.
 struct Pdf<'a> {
     to: &'a mut dyn Write,
     at: u64,
@@ -177,35 +255,27 @@ struct Pdf<'a> {
 }
 
 impl Pdf<'_> {
-    fn new(to: &mut dyn Write) -> Result<Pdf<'_>, String> {
-        let mut pdf = Pdf { to, at: 0, objects: vec![] };
-        // (the second line says that the file is not text)
-        pdf.put(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")?;
-        Ok(pdf)
-    }
-
     fn put(&mut self, b: &[u8]) -> Result<(), String> {
         self.at += b.len() as u64;
         self.to.write_all(b).map_err(|e| format!("the copy could not be written: {}", sys::go_err(&e)))
     }
 
+    /// Begins the next object: its number.
     fn object(&mut self, body: &str) -> Result<usize, String> {
         self.objects.push(self.at);
-        let n = self.objects.len() + 2;
+        let n = self.objects.len() + FIRST - 1;
         self.put(format!("{n} 0 obj\n{body}").as_bytes())?;
         Ok(n)
     }
 
-    fn page(&mut self, p: &Page) -> Result<(), String> {
-        let (w, h) = (points(p.width), points(p.height));
-        let n = self.objects.len() + 3;
-        self.object(&format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << /P {} 0 R >> >> /Contents {} 0 R >>\nendobj\n",
-            n + 2,
-            n + 1
-        ))?;
-        let draw = format!("q {w} 0 0 {h} 0 0 cm /P Do Q");
-        self.object(&format!("<< /Length {} >>\nstream\n{draw}\nendstream\nendobj\n", draw.len()))?;
+    fn stream(&mut self, more: &str, b: &[u8]) -> Result<usize, String> {
+        let n = self.object(&format!("<< {more}/Length {} >>\nstream\n", b.len()))?;
+        self.put(b)?;
+        self.put(b"\nendstream\nendobj\n")?;
+        Ok(n)
+    }
+
+    fn picture(&mut self, p: &mut Picture, packed: &[u8]) -> Result<(), String> {
         let space = if p.channels == 1 { "DeviceGray" } else { "DeviceRGB" };
         self.object(&format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{space} /BitsPerComponent 8 /Filter /FlateDecode \
@@ -214,25 +284,45 @@ impl Pdf<'_> {
             p.height,
             p.channels,
             p.width,
-            p.packed.len()
+            packed.len()
         ))?;
-        self.put(&p.packed)?;
+        (p.at, p.long) = (self.at, packed.len());
+        self.put(packed)?;
         self.put(b"\nendstream\nendobj\n")
     }
 
-    fn end(&mut self) -> Result<(), String> {
-        let pages = self.objects.len() / 3;
+    /// The fonts of the text, as the pages name them. All letters of all fonts are one that draws nothing, so nobody else's font is needed.
+    fn fonts(&mut self, text: &Text) -> Result<String, String> {
+        let nothing = self.stream("", b"500 0 0 -200 500 800 d1")?;
+        let mut all = String::new();
+        for (i, (letters, map)) in text.fonts().enumerate() {
+            let map = self.stream("", map.as_bytes())?;
+            let font = self.object(&format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 500 800] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /n {nothing} 0 R >> \
+                 /Encoding << /Type /Encoding /Differences [0{}] >> /FirstChar 0 /LastChar {} /Widths [{}] /Resources << >> \
+                 /ToUnicode {map} 0 R >>\nendobj\n",
+                " /n".repeat(letters),
+                letters - 1,
+                "500 ".repeat(letters).trim_end()
+            ))?;
+            all.push_str(&format!("/F{i} {font} 0 R "));
+        }
+        let all = self.object(&format!("<< {all}>>\nendobj\n"))?;
+        Ok(format!(" /Font {all} 0 R"))
+    }
+
+    fn end(&mut self, pages: usize, kids: &str) -> Result<(), String> {
         let catalog = self.at;
         self.put(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")?;
         let list = self.at;
-        let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 3 + 3 * i)).collect();
-        self.put(format!("2 0 obj\n<< /Type /Pages /Count {pages} /Kids [{}] >>\nendobj\n", kids.join(" ")).as_bytes())?;
+        self.put(format!("2 0 obj\n<< /Type /Pages /Count {pages} /Kids [{kids}] >>\nendobj\n").as_bytes())?;
         let table = self.at;
-        let mut x = format!("xref\n0 {}\n0000000000 65535 f \n", self.objects.len() + 3);
+        let size = self.objects.len() + FIRST;
+        let mut x = format!("xref\n0 {size}\n0000000000 65535 f \n");
         for at in [catalog, list].iter().chain(&self.objects) {
             x.push_str(&format!("{at:010} 00000 n \n"));
         }
-        x.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n", self.objects.len() + 3));
+        x.push_str(&format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n"));
         self.put(x.as_bytes())
     }
 }
@@ -244,9 +334,8 @@ fn points(pixels: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use miniz_oxide::inflate::decompress_to_vec_zlib;
 
     static GO: AtomicBool = AtomicBool::new(false);
 
@@ -254,20 +343,15 @@ mod tests {
         [format!("P6\n{w} {h}\n255\n").as_bytes(), px].concat()
     }
 
-    fn try_it(from: &[u8]) -> Result<(u32, Vec<u8>), String> {
+    fn try_it(from: &[u8]) -> Result<(usize, Vec<u8>), String> {
         let mut to = vec![];
-        copy(&mut &from[..], &mut to, &|_| Ok(()), &GO).map(|n| (n, to))
+        let pictures = copy(&mut &from[..], &mut to, &|_| Ok(()), &GO)?;
+        let n = pictures.pages.len();
+        pictures.end(&mut to, None).map(|()| (n, to))
     }
 
-    /// The rows behind the numbers, as a PDF's reader gets them.
-    fn unpack(packed: &[u8], row: usize) -> Vec<u8> {
-        let mut px: Vec<u8> = vec![];
-        for r in decompress_to_vec_zlib(packed).unwrap().chunks_exact(row + 1) {
-            let above = px.len().checked_sub(row).map(|at| px[at..].to_vec()).unwrap_or(vec![0; row]);
-            assert!(r[0] == 0 || r[0] == 2);
-            px.extend(r[1..].iter().zip(above).map(|(v, a)| if r[0] == 2 { v.wrapping_add(a) } else { *v }));
-        }
-        px
+    pub(super) fn picture(width: u32, height: u32, channels: usize) -> Picture {
+        Picture { width, height, channels, at: 0, long: 0 }
     }
 
     #[test]
@@ -299,18 +383,19 @@ mod tests {
         };
         let small: Vec<u8> = (0..30 * 20 * 3).map(|_| noise()).collect();
         let (channels, packed) = pack(small.clone(), 30, &GO).unwrap();
-        assert!(channels == 3 && unpack(&packed, 90) == small);
+        assert!(channels == 3 && picture(30, 20, 3).unpack(&packed) == Some(small));
         // what goes down the page evenly is smaller as differences
         let even: Vec<u8> = (0..200u8).flat_map(|y| (0..300u32).map(move |x| (x * x % 251) as u8 ^ (y & 1))).collect();
-        assert_eq!(unpack(&deflate(&even, 300, &GO).unwrap(), 300), even);
+        assert_eq!(picture(300, 200, 1).unpack(&deflate(&even, 300, &GO).unwrap()), Some(even));
         let grey: Vec<u8> = (0..600).flat_map(|v| [(v % 256) as u8; 3]).collect();
         let (channels, packed) = pack(grey.clone(), 30, &GO).unwrap();
-        assert!(channels == 1 && unpack(&packed, 30) == grey.iter().step_by(3).copied().collect::<Vec<_>>());
+        assert!(channels == 1 && picture(30, 20, 1).unpack(&packed) == Some(grey.iter().step_by(3).copied().collect()));
+        assert_eq!(picture(30, 21, 1).unpack(&packed), None);
 
         let large: Vec<u8> = (0..1000 * 700 * 3).map(|_| noise()).collect();
         let (_, packed) = pack(large.clone(), 1000, &GO).unwrap();
         assert!(packed.len() < large.len() * 3 / 4);
-        assert!(unpack(&packed, 3000).iter().zip(&large).all(|(a, b)| a.abs_diff(*b) <= 5));
+        assert!(picture(1000, 700, 3).unpack(&packed).unwrap().iter().zip(&large).all(|(a, b)| a.abs_diff(*b) <= 5));
         assert!([0, 255].iter().all(|v| rounded(*v) == *v));
     }
 
