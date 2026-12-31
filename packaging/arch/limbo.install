@@ -37,7 +37,7 @@ rust_daemon_note() {
 start_image_timer() {
 	if [ -d /run/systemd/system ]; then
 		systemctl daemon-reload >/dev/null 2>&1 || true
-		systemctl --no-block start limbo-image-verify.timer >/dev/null 2>&1 || true
+		systemctl --no-block start limbo-image-verify.timer limbo-viewer-renew.timer >/dev/null 2>&1 || true
 	fi
 }
 

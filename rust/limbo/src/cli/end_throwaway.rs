@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long all of it may take, but for the last command (the units' own limits are above this).
-const ENDS_TAKE: Duration = Duration::from_secs(60);
+const ENDS_TAKE: Duration = Duration::from_secs(40);
 /// How long a start that is under way is waited for (`--wait`: from now on no other begins, [`layer::SLEEPS`]).
-const STARTS_TAKE: Duration = Duration::from_secs(30);
+const STARTS_TAKE: Duration = Duration::from_secs(20);
 
 pub fn run(args: &[String]) -> i32 {
     let state = DAEMON_STATE_DIR;

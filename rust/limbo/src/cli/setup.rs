@@ -37,6 +37,33 @@ pub fn missing() -> Vec<(&'static str, &'static str, &'static str)> {
     REQUIRED.iter().copied().filter(|(c, _, _)| goexec::look_path(c).is_err()).collect()
 }
 
+/// Where distributions have the parts of QEMU that are packages of their own.
+const PARTS: [&str; 3] = ["/usr/lib/qemu/", "/usr/lib64/qemu/", "/usr/lib/x86_64-linux-gnu/qemu/"];
+
+/// What only some guests need on the host, as [`REQUIRED`]: Debian's (`limbo new`, `limbo viewer`), and the windows of any of them.
+/// Libvirt gives every such screen SPICE's sound part, muted or not, and QEMU crashes without it.
+const SOME_NEED: [(&str, &str, &str); 4] = [
+    ("ui-spice-core.so", "qemu-ui-spice-core", SCREEN),
+    ("audio-spice.so", "qemu-audio-spice", SCREEN),
+    ("waypipe", "waypipe", "the windows of a Linux guest on this desktop"),
+    ("cryptsetup", "cryptsetup", "throwaway guests of which nothing can be read afterwards"),
+];
+const SCREEN: &str = "the screen of a guest that has one, as Debian's and Windows'";
+
+/// What of [`SOME_NEED`] is not here.
+pub fn some_missing() -> Vec<(&'static str, &'static str, &'static str)> {
+    let here = |c: &str| match c.ends_with(".so") {
+        true => PARTS.iter().any(|p| exists(&format!("{p}{c}"))),
+        false => goexec::look_path(c).is_ok(),
+    };
+    SOME_NEED.into_iter().filter(|(c, ..)| !here(c)).collect()
+}
+
+/// What of it a guest with a screen needs.
+pub fn screen_missing() -> Vec<(&'static str, &'static str, &'static str)> {
+    some_missing().into_iter().filter(|m| m.2 == SCREEN).collect()
+}
+
 /// deps.Packages: the packages of the missing commands, once each, sorted.
 pub fn packages(missing: &[(&str, &str, &str)]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
@@ -49,9 +76,9 @@ pub fn packages(missing: &[(&str, &str, &str)]) -> Vec<String> {
     out
 }
 
-/// What `limbo setup` installs of what is missing: what every guest needs, and what a new Windows guest does.
-fn to_install(every: &[(&str, &str, &str)], windows: &[(&str, &str, &str)]) -> Vec<String> {
-    packages(&[every, windows].concat())
+/// What `limbo setup` installs of what is missing: what every guest needs, what some do, and what a new Windows guest does.
+fn to_install(every: &[(&str, &str, &str)], some: &[(&str, &str, &str)], windows: &[(&str, &str, &str)]) -> Vec<String> {
+    packages(&[every, some, windows].concat())
 }
 
 fn exists(p: &str) -> bool {
@@ -107,13 +134,18 @@ fn profile_lines(found: &[runs::Skipped], root: bool) -> String {
 /// The lines for what only a new Windows guest needs (LIM-54), a package each: a note with what is not found, never a failure,
 /// because Linux guests need none of it.
 fn windows_lines(missing: &[(&str, &str, &str)]) -> String {
+    optional_lines(&machine::NEEDS, missing, "Linux guests need none")
+}
+
+/// A line a package of `needs`; `others` says who can do without.
+fn optional_lines(needs: &[(&str, &str, &str)], missing: &[(&str, &str, &str)], others: &str) -> String {
     let line = |(_, p, purpose): (&str, &str, &str)| {
         let not: Vec<&str> = missing.iter().filter(|m| m.1 == p).map(|m| m.0).collect();
         let what = format!("{} {purpose}", pad20(p));
-        let note = format!("{what}: not found: {} (sudo limbo setup installs the package; Linux guests need none)", not.join(", "));
+        let note = format!("{what}: not found: {} (sudo limbo setup installs the package; {others})", not.join(", "));
         optional_line(not.is_empty(), &what, &note)
     };
-    let mut needs = machine::NEEDS.to_vec();
+    let mut needs = needs.to_vec();
     needs.dedup_by_key(|n| n.1);
     needs.into_iter().map(line).collect()
 }
@@ -192,8 +224,9 @@ pub fn doctor(io: &mut Io, images: bool) -> bool {
             let _ = writeln!(io.out, "  ok       {} {purpose}", pad20(c));
         }
     }
-    let windows = machine::missing();
-    let _ = io.out.write_all(windows_lines(&windows).as_bytes());
+    let (some, windows) = (some_missing(), machine::missing());
+    let lines = optional_lines(&SOME_NEED, &some, "other guests need none") + &windows_lines(&windows);
+    let _ = io.out.write_all(lines.as_bytes());
     let _ = writeln!(io.out, "\nSystem:");
     let mut check = |io: &mut Io, good: bool, okm: &str, bad: &str| {
         if good {
@@ -219,7 +252,7 @@ pub fn doctor(io: &mut Io, images: bool) -> bool {
     let _ = io.out.write_all(profile_lines(&skipped_profiles(images), io.euid == 0).as_bytes());
     doctor_wine(io);
     if !miss.is_empty() {
-        let _ = writeln!(io.out, "\nFix: sudo limbo setup   (installs: {})", to_install(&miss, &windows).join(" "));
+        let _ = writeln!(io.out, "\nFix: sudo limbo setup   (installs: {})", to_install(&miss, &some, &windows).join(" "));
     }
     ok
 }
@@ -279,7 +312,7 @@ pub fn setup_cmd(args: &[String], io: &mut Io) -> Result<(), Fail> {
     if io.euid != 0 {
         return Err(Fail::Msg("setup: must run as root (it installs packages and enables services): sudo limbo setup".into()));
     }
-    let pkgs = to_install(&missing(), &machine::missing());
+    let pkgs = to_install(&missing(), &some_missing(), &machine::missing());
     let _ = writeln!(io.out, "Limbo setup will:");
     if !pkgs.is_empty() {
         let verb = if upgrade { "pacman -Syu --needed  (a FULL system upgrade, then these)" } else { "pacman -S --needed" };
@@ -371,9 +404,12 @@ mod tests {
         );
         assert_eq!(windows_lines(&machine::NEEDS[3..]), format!("  ok       {firmware}\n  NOTE     {tpm}: {}\n", not("swtpm_setup")));
         // and setup installs it, each package once, with what every guest needs or alone
-        assert_eq!(to_install(&REQUIRED[..1], &machine::NEEDS), ["edk2-ovmf", "libvirt", "swtpm"]);
-        assert_eq!(to_install(&[], &machine::NEEDS[3..]), ["swtpm"]);
-        assert!(to_install(&[], &[]).is_empty());
+        assert_eq!(to_install(&REQUIRED[..1], &SOME_NEED[..1], &machine::NEEDS), ["edk2-ovmf", "libvirt", "qemu-ui-spice-core", "swtpm"]);
+        assert_eq!(to_install(&[], &[], &machine::NEEDS[3..]), ["swtpm"]);
+        assert!(to_install(&[], &[], &[]).is_empty());
+        let some = optional_lines(&SOME_NEED, &SOME_NEED[2..3], "other guests need none");
+        assert!(some.contains("  ok       qemu-ui-spice-core   the screen") && some.contains("  NOTE     waypipe "), "{some}");
+        assert!(some.contains("not found: waypipe (sudo limbo setup installs the package; other guests need none)"), "{some}");
     }
 
     /// LIM-59: a base image that nobody read is named, with how to have it checked, apart from the profiles that are not offered.

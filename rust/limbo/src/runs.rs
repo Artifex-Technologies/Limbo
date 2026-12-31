@@ -354,8 +354,13 @@ const SAMPLE: &str = "sample";
 /// libvirt hands a disk without `relabel='no'` to QEMU's user when the guest starts, and the run's folders are traversable.
 pub fn seed_iso(engine: &Engine, ctx: &Ctx, m: &Manifest, work_dir: &str, iso: &str) -> Result<(), EngineErr> {
     let s = run_seed(m).map_err(EngineErr::Other)?;
+    pack_cd(engine, ctx, &[("user-data", &s.user_data), ("meta-data", &s.meta_data)], work_dir, iso)
+}
+
+/// These files as a guest's seed CD ([`seed_iso`]).
+pub fn pack_cd(engine: &Engine, ctx: &Ctx, files: &[(&str, &str)], work_dir: &str, iso: &str) -> Result<(), EngineErr> {
     sys::mkdir_all(work_dir, 0o700).map_err(|e| EngineErr::Other(sys::go_path_error("mkdir", work_dir, &e)))?;
-    for (name, body) in [("user-data", &s.user_data), ("meta-data", &s.meta_data)] {
+    for (name, body) in files {
         let p = sys::join(&[work_dir, name]);
         sys::write_file(&p, body.as_bytes(), 0o600).map_err(|e| EngineErr::Other(sys::go_path_error("open", &p, &e)))?;
     }
@@ -1231,7 +1236,7 @@ pub fn hardware_err(e: &EngineErr) -> Refusal {
     r
 }
 
-fn mkdir_traversable(p: &str) -> std::io::Result<()> {
+pub(crate) fn mkdir_traversable(p: &str) -> std::io::Result<()> {
     sys::mkdir_all(p, 0o711)?;
     sys::chmod(p, 0o711)
 }

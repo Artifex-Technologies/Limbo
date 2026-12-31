@@ -208,6 +208,8 @@ struct Disk<'a> {
     readonly: bool,
     /// Windows' own disk on VirtIO ([`Manifest::virtio`])
     windows_virtio: bool,
+    /// [`Manifest::trim`]
+    trim: bool,
     /// `file` is a device ([`crate::layer`])
     block: bool,
     /// the name under which QEMU is given what the manifest names here (below the guest's own disk: the image) as an open file
@@ -226,6 +228,9 @@ fn disk_el(d: &Disk) -> El {
         // What Windows deletes leaves the file as well. A write that the host could not do stops the guest: the driver of 0.1.302
         // can tell Windows that such a write is on the disk (its issue 1755).
         driver = driver.at("discard", "unmap").at("error_policy", "stop").at("rerror_policy", "report");
+    }
+    if d.trim && !d.windows_virtio {
+        driver = driver.at("discard", "unmap");
     }
     let mut e = el("disk").at("type", kind).at("device", d.device).kid(driver).kid(from);
     if d.windows_virtio {
@@ -287,6 +292,9 @@ pub fn domain_xml_on(
     if let Some(uuid) = uuid {
         d = d.kid(el("uuid").text(uuid));
     }
+    if m.background {
+        d = d.kid(el("resource").kid(el("partition").text(BACKGROUND)));
+    }
     let mut memory = el("memory").at("unit", "MiB");
     if m.one_time_key {
         memory = memory.at("dumpCore", "off");
@@ -340,6 +348,7 @@ pub fn domain_xml_on(
         boot: win_iso.then_some(1),
         readonly: false,
         windows_virtio: win && m.virtio,
+        trim: m.trim,
         block: layer.is_some(),
         given: image,
     }));
@@ -355,6 +364,7 @@ pub fn domain_xml_on(
             boot: None,
             readonly: true,
             windows_virtio: false,
+            trim: false,
             block: false,
             given: seed,
         }));
@@ -371,6 +381,7 @@ pub fn domain_xml_on(
             boot: Some(2),
             readonly: true,
             windows_virtio: false,
+            trim: false,
             block: false,
             given: windows,
         }));
@@ -387,6 +398,7 @@ pub fn domain_xml_on(
             boot: None,
             readonly: true,
             windows_virtio: false,
+            trim: false,
             block: false,
             given: media,
         }));
@@ -480,6 +492,9 @@ pub struct Subnets {
     /// Subnets a host interface already uses; None reads the real interfaces.
     pub in_use: Option<fn() -> Vec<i64>>,
 }
+
+/// Where a guest runs that nobody waits for: limbochores.slice.
+const BACKGROUND: &str = "/limbochores";
 
 pub const ERR_NO_SUBNET: &str = "virt: all 254 guest subnets (10.213.1-254.0/24) are in use";
 

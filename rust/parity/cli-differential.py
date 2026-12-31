@@ -985,6 +985,16 @@ def setup_cases():
     full["bin/getent*"] = GETENT
     # what a new Windows guest needs (LIM-54), which only the Rust limbo knows
     full.update({"bin/swtpm*": fake("swtpm"), "bin/swtpm_setup*": fake("swtpm_setup")})
+    # and what some guests need (LIM-73), of which QEMU's parts are this computer's own
+    full.update({"bin/waypipe*": fake("waypipe"), "bin/cryptsetup*": fake("cryptsetup")})
+    libs = ("/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu")
+    parts = {p: any(os.path.exists(f"{lib}/qemu/{so}") for lib in libs)
+             for p, so in (("qemu-audio-spice", "audio-spice.so"), ("qemu-ui-spice-core", "ui-spice-core.so"))}
+    if not all(parts.values()):
+        print("QEMU's parts for SPICE are not here, and limbo setup installs them: its cases differ from Go's", file=sys.stderr)
+        if REQUIRE_ALL:
+            sys.exit("--require-all: audio-spice.so and ui-spice-core.so are missing (qemu-system-modules-spice)")
+    only_ours = ("cryptsetup", "edk2-ovmf", "qemu-audio-spice", "qemu-ui-spice-core", "swtpm", "waypipe")
     some = {f"bin/{d}*": fake(d) for d in ["virsh", "nft", "ssh"] + admin}
     some["bin/getent*"] = GETENT
     # the wine cases' fake pasta and nft (LIM-13) and a bwrap that must never run, over /usr/bin: doctor finds all three
@@ -1012,24 +1022,26 @@ def setup_cases():
     groups = "limbo-heimdall limbo-agent limbo-users"
 
     def windows_check(files):
-        """LIM-54: a line a package among the dependencies, and what setup has pacman install. Go knows neither, so both are
+        """LIM-54, LIM-73: a line a package among the dependencies, and what setup has pacman install. Go knows neither, so both are
         left out of the comparison."""
-        lacks = [p for p, here in (("edk2-ovmf", "share/edk2~" not in files), ("swtpm", "bin/swtpm*" in files)) if not here]
+        here = dict(parts, **{"edk2-ovmf": "share/edk2~" not in files})
+        lacks = [p for p in only_ours if not here.get(p, f"bin/{p}*" in files)]
 
         def check(work, stdout):
             bad = []
             if "Runtime dependencies:" in stdout:
-                for p in ("edk2-ovmf", "swtpm"):
+                for p in only_ours:
                     if f"\n  {'NOTE' if p in lacks else 'ok  '}     {p} " not in stdout.split("\nSystem:")[0]:
                         bad.append(f"no line for {p}")
             log = os.path.join(work, "calls.log")
             for line in open(log).read().splitlines() if os.path.exists(log) else []:
-                if line.startswith("pacman ") and [p for p in ("edk2-ovmf", "swtpm") if p in line.split()] != lacks:
+                if line.startswith("pacman ") and [p for p in only_ours if p in line.split()] != lacks:
                     bad.append(f"{lacks} not installed: {line}")
             return bad
         return check
 
-    windows_norm = [(r"  (ok  |NOTE)     (edk2-ovmf|swtpm) [^\n]*\n", ""), (r" (edk2-ovmf|swtpm)\b", ""),
+    ours = "|".join(only_ours)
+    windows_norm = [(rf"  (ok  |NOTE)     ({ours}) [^\n]*\n", ""), (rf" ({ours})\b", ""),
                     # doctor's flag --images (LIM-59), which Go's does not have
                     (r"  -images\n    \t[^\n]*\n", "")]
 
@@ -2291,9 +2303,9 @@ INTENDED = [
     ("  -virtio-win string\n    \tseed: copy the VirtIO drivers for Windows onto the seed CD from this CD of virtio-win (limbo "
      "virtio-win fetch)\n  -virtio-win-sha256 string\n    \tseed: that CD's SHA-256, when it is another one than limbo "
      "virtio-win fetch keeps\n", ""),
-    # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md) limbo disks (LIM-71, 2026-12-30) and limbo new (LIM-72, the same day)
+    # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md) limbo disks (LIM-71, 2026-12-30) and limbo new and limbo viewer (LIM-72 and LIM-73, the same day)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE"),
-    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo serve | limbo quarantine"),
+    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo serve | limbo quarantine"),
 ]
 # An answer file without a license has an empty key, and limbo seed says what Setup then installs and that only root can look
 # for a license; the first-logon script begins with the end of the automatic sign-in, which Go's text does not have, so it is

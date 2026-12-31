@@ -13,12 +13,12 @@ pub const VERSION: &str = crate::api::VERSION;
 /// limbo.service's state folder.
 pub const DAEMON_STATE_DIR: &str = "/var/lib/limbo/state";
 
-const USAGE: &str = "usage: limbo <validate|plan|seed|up|launch|down|address|export|screenshot|capture|version> <manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo serve | limbo quarantine ... | limbo report | limbo doctor | limbo setup | limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE | limbo settings|instance|license|exchange ... | limbo image list|verify | limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch";
+const USAGE: &str = "usage: limbo <validate|plan|seed|up|launch|down|address|export|screenshot|capture|version> <manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo serve | limbo quarantine ... | limbo report | limbo doctor | limbo setup | limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE | limbo settings|instance|license|exchange ... | limbo image list|verify | limbo wine [options] -- PROGRAM [ARGS] | limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch";
 
 /// The commands main.go's `run` handled before its manifest flag set that main.rs and commands.rs run.
 const OWN_SWITCH: [&str; 6] = ["serve", "quarantine", "settings", "instance", "license", "exchange"];
 
-/// `limbo` with no command, `version`, `validate`, `plan`, `seed`, `address`, `report`, `analyze`, `image`, `doctor`, `setup`, `passthrough`, `wine`, `wine-tools` (LIM-9), `virtio-win` (LIM-55), `forget` (LIM-34), `disks` (LIM-71), `new` (LIM-72) and any command Go does not know; None
+/// `limbo` with no command, `version`, `validate`, `plan`, `seed`, `address`, `report`, `analyze`, `image`, `doctor`, `setup`, `passthrough`, `wine`, `wine-tools` (LIM-9), `virtio-win` (LIM-55), `forget` (LIM-34), `disks` (LIM-71), `new` (LIM-72), `viewer` (LIM-73) and any command Go does not know; None
 /// for the rest.
 pub fn run(cmd: Option<&str>, args: &[String], io: &mut Io) -> Option<Result<(), Fail>> {
     let Some(cmd) = cmd else { return Some(Err(Fail::Msg(USAGE.into()))) };
@@ -49,6 +49,9 @@ pub fn run(cmd: Option<&str>, args: &[String], io: &mut Io) -> Option<Result<(),
     }
     if cmd == "new" {
         return Some(super::new::run(args, io));
+    }
+    if cmd == "viewer" {
+        return Some(super::viewer::run(args, io));
     }
     if cmd == "disks" {
         return Some(super::disks::run(args, io));

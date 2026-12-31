@@ -78,7 +78,9 @@ pub fn open(runner: &dyn Runner, ctx: &Ctx, kernel: &str, file: &str, guest: &st
 }
 
 fn remove(runner: &dyn Runner, how: &str, guest: &str) -> Result<(), CmdErr> {
-    runner.run(&Ctx::background(), "", "dmsetup", &["remove".into(), how.into(), format!("{PREFIX}{guest}")])
+    // (below what is left of the time that systemd gives `limbo end-throwaway`)
+    let ctx = Ctx::background().with_timeout(std::time::Duration::from_secs(30));
+    runner.run(&ctx, "", "dmsetup", &["remove".into(), how.into(), format!("{PREFIX}{guest}")])
 }
 
 /// The kernel takes the device away, and the key with it, as soon as the program that has it open now ends: QEMU, however that comes.
