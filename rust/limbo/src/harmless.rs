@@ -37,9 +37,9 @@ pub fn copy(
     stop: &AtomicBool,
 ) -> Result<Pictures, String> {
     let count = match line(from, 20)?.strip_prefix(b"pages ").and_then(number) {
-        None => return Err("the guest did not say how many pages the PDF has".into()),
-        Some(0) => return Err("the PDF has no pages".into()),
-        Some(n) if n > PAGES => return Err(format!("the PDF has {n} pages, and a copy can have {PAGES}")),
+        None => return Err("the guest did not say how many pages the file has".into()),
+        Some(0) => return Err("the file has no pages".into()),
+        Some(n) if n > PAGES => return Err(format!("the file has {n} pages, and a copy can have {PAGES}")),
         Some(n) => n,
     };
     let (mut pdf, mut pages) = (Pdf { to, at: 0, objects: vec![] }, vec![]);

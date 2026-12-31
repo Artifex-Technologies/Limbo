@@ -1591,7 +1591,7 @@ and is never fetched.
 
 `limbo viewer setup` makes, on this computer, a small Debian 13 with one viewer per kind of file: evince (PDF, PostScript, DjVu),
 ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mousepad (text), and poppler-utils, which draws a PDF's pages
-for `limbo harmless`, and tesseract, which reads their words for `limbo harmless --text`. `limbo viewer` says what there is, `sudo limbo
+for `limbo harmless` (a document's through LibreOffice), and tesseract, which reads their words for `limbo harmless --text`. `limbo viewer` says what there is, `sudo limbo
 viewer remove` takes it away.
 
 - **How it is made** (`viewer.rs`, `cli/viewer.rs`): Debian's cloud image is fetched and checked as for `limbo new`. After the
@@ -1608,7 +1608,12 @@ viewer remove` takes it away.
   that wants the processor or the disk. When it fails, also when a part of the archive does not answer, the old image stays in use and
   the next day tries again.
 - **An image that lacks something** that this version of Limbo needs in it is made anew the same way, within a day. So far that is
-  one from before `limbo harmless` or its `--text`.
+  one from before `limbo harmless`, its `--text` or its copies of documents.
+- **LibreOffice's settings** (`viewer/limbo.xcd`, for `limbo view` too, with and without the internet): no macro runs, and links are
+  not updated. Neither the document nor a user's settings change that. Tried with documents that link to pictures, sections, sheets, objects
+  and DDE sources, or call `WEBSERVICE()`: Debian's LibreOffice asks first and fetches them after "Allow updating", and with these
+  settings nothing is asked for even then. A film or a sound that is only linked to can still be fetched, which with `limbo view --internet`
+  goes out.
 - **What tesseract can read:** every language in Latin letters, and one script more when the computer's own language (`LANG` in
   `/etc/locale.conf`) is written in another one, such as Cyrillic, Greek, Arabic or Japanese (`SCRIPTS` in `viewer.rs`). Both are
   Debian's packages. With
@@ -1684,6 +1689,36 @@ on and opened anywhere. The original is only read. The idea is Qubes OS's truste
   a smooth area such as a sky can show faint bands, and a very faint grey can turn white. On pages made up for this, a scan of text took
   1.0 MiB in colour and 0.5 in grey, and a full page like a photograph 2.0.
 - **A PDF with a password** is refused; `limbo view` shows it.
+
+### A harmless copy of a document: `limbo harmless FILE` (2026-12-31, LIM-81)
+
+`limbo harmless` also takes documents of Word, Excel, PowerPoint and LibreOffice, and RTF, with `--text` too. `report.docx` becomes
+`report (harmless copy).pdf`.
+
+- **LibreOffice makes a PDF of it in the guest**, and that PDF is drawn like a stranger's (`viewer/pages`): it is no more trusted than the
+  document. This side still gets only numbers and pixels. Here only the first bytes of the file are looked at; what it is, the guest finds
+  out from its content and not from its name.
+- **What the copy shows** is what LibreOffice would print. Hidden sheets, rows, columns, slides and text, cells outside a table's print
+  area, notes and comments are not in it. A wide table is split over several pages. A font that the guest does not have is replaced by
+  another one, so lines and pages can break elsewhere than in the original. A field with today's date shows the day of the copy.
+- **Tracked changes** are in the copy, deleted text included, unless the document is set to hide them. The message says that there are some,
+  since the copy may be passed on. When the guest cannot find out within a minute whether there are any, it says nothing.
+- **The numbers in a table** of an `.xlsx` are those that the program saved with it. A formula without a saved result is calculated, and all
+  of them when the file asks for it (`fullCalcOnLoad`), as those of Python's XlsxWriter do, which saves 0 for each. An `.ods` is always
+  calculated anew, and so was the `.xls` that I tried. Then a function that LibreOffice does not know shows as `#NAME?`, also where a result
+  is saved. What depends on the day, on chance or on a place that is itself calculated (`TODAY`, `RAND`, `OFFSET`, `INDIRECT`) is always
+  calculated anew.
+- **A document with a password** is refused, and `limbo view` shows it. One of the old kinds (`.doc`, `.xls`) cannot be told from a damaged
+  one, and the message names both.
+- **A damaged document** of the newer kinds (`.docx`, `.xlsx`, `.pptx`, OpenDocument) gets no copy. LibreOffice would leave out the damaged
+  part of a table or of slides without a word, so the guest looks at the checksums first. What somebody broke on purpose under right
+  checksums is not noticed.
+- **The old kinds and RTF have no checksums.** One that LibreOffice cannot open gets no copy, and its bytes are never shown as letters: this
+  LibreOffice knows no plain text. One that it still opens gets a copy, and what it could not read is missing there without a word. An
+  `.xls` with one bad sector can lose most of its table.
+- **Limits:** the checksums have 30 seconds, after which the copy is made without knowing them, and LibreOffice has 60 to look for tracked
+  changes and 150 for the PDF. It says nothing while it works, so this side waits 300 seconds for the first word. A letter takes under a second, a table of 100,000 rows 14 seconds. The rest
+  is as for a PDF.
 
 ### A harmless copy whose text can be searched: `limbo harmless --text FILE` (2026-12-31, LIM-80)
 

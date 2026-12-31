@@ -133,9 +133,10 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 
 - **What:** `/var/lib/limbo/viewer.json`, for everybody to read: `{"format": 1, "types": ["application/pdf", ...],
   "image": {"path", "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. Since 2026-12-31 (LIM-75) also
-  `"copies": ["application/pdf"]`: the types that `limbo harmless` can make a harmless copy of. The key is not there
-  when the image cannot do that yet. And `"texts": ["application/pdf"]` (LIM-80): the types whose copy can have text;
-  not there either while the image cannot do that. `types` are the MIME types that the image has a viewer for; capitals
+  `"copies": ["application/pdf", ...]`: the types that `limbo harmless` can make a harmless copy of. The key is not
+  there when the image cannot do that yet. And `"texts": ["application/pdf", ...]` (LIM-80): the types whose copy can
+  have text; not there either while the image cannot do that. Since LIM-81 both also name documents, tables and slides,
+  and an image from before that names only the PDF until it is made anew. `types` are the MIME types that the image has a viewer for; capitals
   make no difference (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the
   image does. A reader that finds another `format` offers nothing.
 - **The call:** `limbo view FILE`, or `limbo view --internet FILE`, as the person and in their session (`WAYLAND_DISPLAY`,
@@ -146,7 +147,7 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **The call for a copy:** `limbo harmless FILE`, as the person, with `XDG_RUNTIME_DIR`; it needs no window and no Wayland.
   It returns when the copy is there: 0 with the copy's path and a line end as all of its output (the folder is given back as
   it was named and can have a line end in its name: read to the end and take off the last one), or 1 and no copy. The copy
-  lies beside the original, and the caller does not choose its name. Without a terminal it says as desktop notifications that
+  lies beside the original, is always a PDF, and the caller does not choose its name. Without a terminal it says as desktop notifications that
   it began, that the copy is ready or why there is none, so the caller shows nothing itself. A signal to end stops it and
   leaves nothing. `--` ends the options here too.
 - **The call for a copy with text:** `limbo harmless --text FILE`; all else is the same. When the text cannot be read,
