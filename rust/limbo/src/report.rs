@@ -124,6 +124,7 @@ pub fn render(inp: &Input) -> String {
                 | events::GATE_BLOCKED
                 | events::POLICY_RESTRICT
                 | events::POLICY_RELEASE
+                | events::POLICY_RESTORE
                 | events::LINK_DOWN
                 | events::LINK_UP
         ) {

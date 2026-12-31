@@ -1,7 +1,7 @@
 //! testdata/parity/engine.json: the commands, stdin, events and files of up, down, holds and release.
 
 mod common;
-use common::{as_go_had_it, fixture, image, on_our_image, s, Diffs};
+use common::{as_go_had_it, fixture, image, on_our_image, s, tables_made_anew, Diffs};
 use limbo::engine::{Ctx, Engine, FakeRunner};
 use limbo::events::Recorder;
 use limbo::quarantine::{Holder, Record};
@@ -102,17 +102,21 @@ fn engine_matches_go() {
             x => panic!("op {x}"),
         };
         let what = format!("{op} fail_on={fail:?} {}", s(&sc["manifest"]).chars().skip(150).take(120).collect::<String>());
-        d.eq(&format!("error of {what}"), &norm(&err.unwrap_or_default()), &s(&o["error"]));
+        // the network link goes down although nft failed: for a hold that isolates since LIM-61, for every one since LIM-77
+        // (docs/RUST_PORT.md)
+        let and_the_link = op.starts_with("hold-") && op != "hold-bogus" && fail == "nft";
+        let instead = if and_the_link && op == "hold-restrict" { "; its network link is down instead" } else { "" };
+        d.eq(&format!("error of {what}"), &norm(&err.unwrap_or_default()), &(s(&o["error"]) + instead));
         // (whether the guest runs already, whether its network was left behind and whether libvirt saved it, asked before a start since
         // LIM-62, LIM-61 and LIM-60, which Go never did; they only ask)
         let mut calls = runner.calls.lock().unwrap().clone();
         let asks = ["list --name", "net-list --all --name", "list --name --inactive --with-managed-save"];
         calls.retain(|(n, a, _)| n != "virsh" || !asks.contains(&a[2..].join(" ").as_str()));
         let calls: Vec<String> = calls.iter().map(|(n, a, stdin)| norm(&format!("{n} {}\n{stdin}", a.join(" ")))).collect();
-        let mut want: Vec<String> =
-            o["calls"].as_array().map(|a| a.iter().map(|c| format!("{}\n{}", s(&c["cmd"]), s(&c["stdin"]))).collect()).unwrap_or_default();
-        // the network link goes down although nft failed, since LIM-61 (docs/RUST_PORT.md)
-        let and_the_link = op == "hold-isolate" && fail == "nft";
+        let mut want: Vec<String> = o["calls"]
+            .as_array()
+            .map(|a| a.iter().map(|c| tables_made_anew(&format!("{}\n{}", s(&c["cmd"]), s(&c["stdin"])))).collect())
+            .unwrap_or_default();
         if and_the_link {
             want.push("virsh -c qemu:///system domif-setlink limbo-lab vl-lab down\n".into());
         }

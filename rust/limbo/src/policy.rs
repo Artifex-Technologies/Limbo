@@ -122,6 +122,14 @@ pub fn nft_replace(m: &Manifest, mode: &str) -> Result<String, String> {
     Ok(format!("table inet {t}\ndelete table inet {t}\n{rules}"))
 }
 
+/// `rules`, any of the scripts here, as one that makes the table anew, as a table that an owner can take ([`crate::tables`]).
+pub fn nft_lasting(m: &Manifest, rules: &str) -> String {
+    let t = table_name(m);
+    let head = format!("table inet {t} {{\n");
+    let body = rules.split_once(&head).map_or("", |(_, b)| b);
+    format!("destroy table inet {t}\n{head}  flags persist;\n{body}")
+}
+
 /// The quarantine ruleset: mode none's, whatever the manifest asked for.
 pub fn nft_restrict(m: &Manifest) -> Result<String, String> {
     nft_replace(m, manifest::NET_NONE)

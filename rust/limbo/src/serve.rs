@@ -15,6 +15,7 @@ use crate::image::{self, Proofs};
 use crate::instances;
 use crate::quarantine::Store;
 use crate::runs::{self, Manager};
+use crate::tables::{self, Keeper};
 use crate::virt::{self, Subnets};
 use crate::{exchange, gotext, http, license, netcap, osuser, settings, sinkhole, sys, Detail, Refusal};
 use std::collections::HashMap;
@@ -475,6 +476,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let emitter: Arc<dyn Emitter> = Arc::new(Forgetting { log: log.clone(), agg: agg.clone() });
     let mut eng = Engine::new(Arc::new(engine::Exec), emitter, &f.state_dir);
+    // (the notices first, so that nothing happens unheard between the look at the tables and the first wait)
+    let notices = tables::notices();
+    let keeper = Arc::new(Keeper::new(Box::new(tables::Netlink)));
+    eng.tables = Some(keeper.clone());
     eng.holds = Some(store.clone());
     eng.hardware = Some(Arc::new(Policy::new(&f.state_dir, &f.run_dir)));
     eng.ufw_active = Some(crate::hostfw::ufw_active);
@@ -486,6 +491,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     recordings.tidy();
     eng.netcap = Some(recordings);
     let eng = Arc::new(eng);
+    // before anything else: what follows can wait for libvirt, and a guest whose table went while the service was off runs without one
+    keeper.look_at_tables(&eng);
 
     let mut mgr = Manager::new(&f.profile_dir, &f.state_dir, eng.clone(), Arc::new(runs::Ssh), log.clone());
     sys::mkdir_all(&f.inbox, 0o700).map_err(|e| sys::go_path_error("mkdir", &f.inbox, &e))?;
@@ -560,6 +567,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // signals are taken through a signalfd, so every thread made from here on has them blocked
     let sigfd = block_signals()?;
+    match notices {
+        Ok(fd) => {
+            let eng = eng.clone();
+            // (without the thread, the tables that were taken above stay so)
+            let _ = std::thread::Builder::new().name("tables".into()).stack_size(512 << 10).spawn(move || keeper.watch(&eng, &fd));
+        }
+        Err(e) => eprintln!("limbo serve: nobody will notice when a guest's firewall table is taken away: {}", sys::go_err(&e)),
+    }
     let mut listeners: Vec<(UnixListener, Principal, String)> = vec![];
     for (name, who, mode, group) in &socks {
         let path = sys::join(&[&f.run_dir, name]);

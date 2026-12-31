@@ -399,14 +399,14 @@ const NFULNL_CFG_CMD_BIND: u8 = 1;
 const NFULNL_COPY_PACKET: u8 = 2;
 const COPY_RANGE: u32 = 96;
 
-fn align4(n: usize) -> usize {
+pub(crate) fn align4(n: usize) -> usize {
     (n + 3) & !3
 }
 
-fn ne16(b: &[u8]) -> u16 {
+pub(crate) fn ne16(b: &[u8]) -> u16 {
     u16::from_ne_bytes([b[0], b[1]])
 }
-fn ne32(b: &[u8]) -> u32 {
+pub(crate) fn ne32(b: &[u8]) -> u32 {
     u32::from_ne_bytes([b[0], b[1], b[2], b[3]])
 }
 

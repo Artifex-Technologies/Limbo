@@ -680,6 +680,12 @@ pub fn send(sock: &str, method: &str, path: &str, body: Option<Vec<u8>>) -> Resu
     send_url(sock, method, request_url(path)?, body)
 }
 
+/// One request without a body, for which the service has `limit` in all: the code of its answer.
+pub fn asked(sock: &str, method: &str, path: &str, limit: Duration) -> Result<i64, String> {
+    let r = Req { method: method.into(), url: request_url(path)?, body: None, referer: None, content_type: None };
+    Ok(exchange(sock, &r, Instant::now() + limit)?.head.code)
+}
+
 /// http.NewRequest's URL: `"http://limbo"+path` read by url.Parse, its error as NewRequest returns it.
 pub fn request_url(path: &str) -> Result<Url, String> {
     url::parse(format!("http://limbo{path}").as_bytes()).map_err(|e| e.text())

@@ -549,6 +549,11 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-30, `limbo doctor` names a firewall that keeps guests from getting an address (LIM-76, docs/HOST-FIREWALL.md "Other
   firewalls"), for which root's doctor runs `nft -j -t list ruleset`: Go's says nothing of it. The doctor and setup cases leave the line
   and that call out of the comparison and check them on the Rust side.
+- 2026-12-30, guests' firewall tables have an owner (LIM-77, docs/HOST-FIREWALL.md "Limbo's own tables"): a table is loaded with `destroy
+  table` and `flags persist`, where Go's was replaced with `table`, `delete table`, and `limbo serve` takes it. New are the route
+  `POST /v1/guests/{name}/table/let-go` on admin.sock, the variable `LIMBO_RUN_DIR`, the event `policy.restore`, and the doctor's line
+  about a kernel or an nft that is too old. A hold at the level `restrict` whose rules cannot be loaded takes the network link down, as one at `isolate` does since LIM-61.
+  The comparisons read the two ways of loading a table as one.
 
 ## The switch: why not a week of shadow mode
 

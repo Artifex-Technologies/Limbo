@@ -13,6 +13,7 @@ WORK="${LIMBO_IT_DIR:-/var/lib/limbo/itq}"
 BASE="${LIMBO_IT_IMAGE:-/var/lib/limbo/images/arch-cloudimg.qcow2}"
 export LIMBO_STATE_DIR="$WORK/state"
 RUN=/run/limbo-itq
+export LIMBO_RUN_DIR="$RUN" # up and down ask this service for the guest's firewall table
 PROFILES="$WORK/profiles"
 GUEST=itq
 PASS=0; FAIL=0

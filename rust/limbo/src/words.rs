@@ -75,6 +75,13 @@ pub fn sentence(e: &Event) -> Option<String> {
         },
         "policy.restrict" => format!("{} was cut off: its firewall now refuses everything.", cap(&guest)),
         "policy.release" => format!("{} got its own firewall rules back.", cap(&guest)),
+        "policy.restore" => match d("result") {
+            "failed" => format!(
+                "Something else on this computer took away the firewall rules of {guest}, and they could not be loaded again: {}.",
+                or("reason", "no reason given")
+            ),
+            _ => format!("Something else on this computer took away the firewall rules of {guest}, and Limbo loaded them again."),
+        },
         "link.down" => format!("The network cable of {guest} was pulled ({}).", or("interface", "its link")),
         "link.up" => format!("The network cable of {guest} was plugged back in ({}).", or("interface", "its link")),
         // validation runs

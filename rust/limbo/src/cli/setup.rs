@@ -128,6 +128,26 @@ fn firewall_lines(root: bool) -> String {
     }
 }
 
+/// The line for a computer whose guests' firewall tables anybody can take away (LIM-77): its kernel or its nft is too old.
+fn lasting_line(root: bool) -> String {
+    if !root || goexec::look_path("nft").is_err() {
+        return String::new();
+    }
+    // (a trial: nothing is loaded)
+    let trial = ["-c", "add table inet limbo_doctor { flags persist; }"].map(String::from);
+    match engine::Runner::run(&engine::Exec, &engine::Ctx::background(), "", "nft", &trial) {
+        Err(e) if crate::tables::not_known(&e.text) => optional_line(
+            false,
+            "",
+            &format!(
+                "{} can be taken away here, as by nft flush ruleset; Limbo loads it again at once, and Linux 6.9 with a newer nft prevents it (docs/HOST-FIREWALL.md)",
+                pad20("guests' firewall")
+            ),
+        ),
+        _ => String::new(),
+    }
+}
+
 fn blocked(b: &foreign::Block) -> String {
     let (does, but) = match b.unsure {
         true => ("seems to keep", " (not every rule of it can be read)"),
@@ -302,6 +322,7 @@ pub fn doctor(io: &mut Io, images: bool) -> bool {
         "groups limbo-heimdall / limbo-agent / limbo-users: run `sudo limbo setup` (or install the package so sysusers creates them)",
     );
     let _ = io.out.write_all(firewall_lines(io.euid == 0).as_bytes());
+    let _ = io.out.write_all(lasting_line(io.euid == 0).as_bytes());
     let _ = io.out.write_all(profile_lines(&skipped_profiles(images), io.euid == 0).as_bytes());
     doctor_wine(io);
     if !miss.is_empty() {

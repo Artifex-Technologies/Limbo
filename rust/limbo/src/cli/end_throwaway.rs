@@ -23,6 +23,7 @@ pub fn run(args: &[String]) -> i32 {
     let state = DAEMON_STATE_DIR;
     let log = Logger::open(&sys::join(&[state, "events.jsonl"]));
     let mut eng = Engine::new(Arc::new(Exec), Arc::new(Regardless(log)), state);
+    eng.service = crate::tables::service();
     eng.ufw_active = Some(hostfw::ufw_active);
     eng.hardware = Some(Arc::new(Policy::new(state, "")));
     eng.subnets = Some(Subnets { path: sys::join(&[state, "subnets.json"]), in_use: None });

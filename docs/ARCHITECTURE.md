@@ -909,12 +909,12 @@ and from real unprivileged users:
   slow boot, and have `sudo` only when their profile asks for it. 63 checks.
 - **The full chain** (real guest, real `limbo serve`, real `heimdalld` as an
   unprivileged user, Sarina's real service behind a fake model): a healthy start
-  raises nothing; deleting the firewall under a running guest makes the guest
-  reach a host service, Heimdall detects it, restricts the guest and *recreates the
-  missing firewall*, Sarina's advisory attaches (hostile text shown, not obeyed,
-  record still open), the human's verdict restores the policy, and Heimdall keeps
-  alerting through a Limbo outage. The one synthetic piece is the trigger event.
-  31 checks.
+  raises nothing; nobody can delete the firewall of a running guest, and when Limbo's
+  service has let go of it and it is deleted, *Limbo loads it again* and the guest still
+  does not reach a host service (LIM-77); Heimdall restricts the guest on the trigger
+  event, Sarina's advisory attaches (hostile text shown, not obeyed, record still open),
+  the human's verdict restores the policy, and Heimdall keeps alerting through a Limbo
+  outage. The one synthetic piece is the trigger event.
 - **Sarina's real agent loop** (her real service, run as an unprivileged user in
   `limbo-agent`, behind a fake model that issues scripted tool calls and records
   what it was shown): `limbo_profiles` and `limbo_validate` run a real validation
