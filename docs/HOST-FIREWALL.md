@@ -12,6 +12,7 @@ UFW sets `input` and `forward` policy to drop. When UFW is installed and `ENABLE
 (`lb-NAME`) in UFW (`internal/hostfw`):
 
     ufw allow in on lb-NAME to any port 67 proto udp   comment limbo
+    ufw allow out on lb-NAME to any port 68 proto udp  comment limbo
     ufw allow in on lb-NAME to any port 53 proto udp   comment limbo
     ufw allow in on lb-NAME to any port 53 proto tcp   comment limbo
     ufw route allow in on lb-NAME                      comment limbo
@@ -20,6 +21,7 @@ A guest in network mode `sinkhole` (docs/SINKHOLE.md) gets DHCP and its responde
 once the guest's table has redirected a packet, and no route rule (nothing from it is forwarded):
 
     ufw allow in on lb-NAME to any port 67 proto udp     comment limbo
+    ufw allow out on lb-NAME to any port 68 proto udp    comment limbo
     ufw allow in on lb-NAME to any port 7253 proto udp   comment limbo
     ufw allow in on lb-NAME to any port 7281 proto udp   comment limbo
     ufw allow in on lb-NAME to any port 7280 proto tcp   comment limbo
@@ -31,8 +33,12 @@ is killed mid-run the rules stay; list them with `ufw status numbered` (they car
 
 Verified on Labyrinth OS (UFW enabled) with real guests: `scripts/integration-linux-guest.sh`, 43 of 43.
 
-Where UFW denies what goes out as well (`ufw default deny outgoing`), the answer with the guest's address does not get to it, and
-`sudo limbo doctor` says so (see below). This lets it out to every guest: `ufw allow out on lb-+ to any port 68 proto udp`.
+The rule `allow out` lets the answer with the guest's address through where UFW denies what goes out as well (`ufw default deny
+outgoing`); elsewhere it changes nothing. It is for that answer alone: what this computer itself sends to a guest, such as the ssh of
+`limbo launch` and of a run, stays denied there until you allow it (`ufw allow out on lb-+ to any port 22 proto tcp`).
+
+UFW goes by the first rule that fits, and your own come before Limbo's. After a `ufw deny out to any` no guest gets an address, and
+`sudo limbo doctor` says so (see below). This lets it out to every guest: `ufw insert 1 allow out on lb-+ to any port 68 proto udp`.
 
 ## firewalld (nothing to do)
 

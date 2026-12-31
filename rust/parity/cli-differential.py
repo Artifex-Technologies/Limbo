@@ -1179,7 +1179,9 @@ def act_cases():
     own_disk = r'json:\{"driver":"qcow2","file":\{"driver":"file","filename":"([^"]*)"\},"backing":null\} '
     # a guest that stays is asked for by name before it is defined (is it saved with its memory, and which UUID has libvirt's own
     # definition), and its definition has the UUID of its disk (LIM-60, the same list; run_one looks at the record beside the disk)
+    # and ufw lets the answer to a guest's DHCP request out (LIM-79, the same list)
     rs_norm = [(r"(?m)^virsh -c qemu:///system (list|net-list --all) --name\n", ""),
+               (r"(?m)^ufw (--force delete )?allow out on lb-\S+ to any port 68 proto udp( comment limbo)?\n", ""),
                (r"(?m)^virsh -c qemu:///system (list --name --inactive --with-managed-save|dumpxml --inactive limbo-lab)\n", ""),
                (r"(?m)^  <uuid>[0-9a-f-]{36}</uuid>\n", ""),
                (r"qemu-img create -u (.*[.]qcow2) 10737418240\b", r"qemu-img create \1"), ("qemu-img resize " + own_disk, r"qemu-img resize -f qcow2 \1 "),

@@ -1,7 +1,7 @@
 //! testdata/parity/engine.json: the commands, stdin, events and files of up, down, holds and release.
 
 mod common;
-use common::{as_go_had_it, fixture, image, on_our_image, s, tables_made_anew, Diffs};
+use common::{as_go_had_it, fixture, image, lets_the_address_out, on_our_image, s, tables_made_anew, Diffs};
 use limbo::engine::{Ctx, Engine, FakeRunner};
 use limbo::events::Recorder;
 use limbo::quarantine::{Holder, Record};
@@ -112,6 +112,7 @@ fn engine_matches_go() {
         let mut calls = runner.calls.lock().unwrap().clone();
         let asks = ["list --name", "net-list --all --name", "list --name --inactive --with-managed-save"];
         calls.retain(|(n, a, _)| n != "virsh" || !asks.contains(&a[2..].join(" ").as_str()));
+        calls.retain(|(n, a, _)| n != "ufw" || !lets_the_address_out(&a.join(" ")));
         let calls: Vec<String> = calls.iter().map(|(n, a, stdin)| norm(&format!("{n} {}\n{stdin}", a.join(" ")))).collect();
         let mut want: Vec<String> = o["calls"]
             .as_array()

@@ -870,6 +870,9 @@ def normalise(rep, root, images, rust):
     # and whether its network was left behind (LIM-61, the same list): Go never asked
     if rust:
         out["tools"] = [l for l in out["tools"] if l != "virsh -c qemu:///system net-list --all --name"]
+        # and ufw lets the answer to a guest's DHCP request out (LIM-79, the same list), where this computer has ufw on
+        address = re.compile(r"ufw (--force delete )?allow out on lb-\S+ to any port 68 proto udp( comment limbo)?")
+        out["tools"] = [l for l in out["tools"] if not address.fullmatch(l)]
     else:
         # Go gave every guest a channel for a guest agent, which no guest has now (LIM-68, the same list)
         channel = '    <channel type="unix">\n      <target type="virtio" name="org.qemu.guest_agent.0"></target>\n    </channel>\n'

@@ -558,6 +558,8 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-31, `limbo doctor` names a firewall that keeps guests from getting out as well, and one that does not let the DHCP answer go
   to them (LIM-78, docs/HOST-FIREWALL.md "Other firewalls"), with a line for each: Go's says nothing of it. The
   comparison treats them as LIM-76's line.
+- 2026-12-31, with ufw on, `limbo up` also lets the answer to the guest's DHCP request out (LIM-79, docs/HOST-FIREWALL.md "UFW"), with a rule
+  that goes with the others. Go had none. The comparisons leave that rule out, and hostfw.rs's tests check it.
 
 ## The switch: why not a week of shadow mode
 

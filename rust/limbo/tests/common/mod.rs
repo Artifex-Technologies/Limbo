@@ -54,6 +54,13 @@ pub fn tables_made_anew(calls: &str) -> String {
     kept.map(|i| lines[i]).collect::<Vec<_>>().join("\n")
 }
 
+/// Whether a command (its program left out or not) is about ufw's rule for the answer to a guest's DHCP request, which Go did not have
+/// (LIM-79).
+#[allow(dead_code)] // (not every test needs it)
+pub fn lets_the_address_out(command: &str) -> bool {
+    command.contains("allow out on lb-") && command.contains(" to any port 68 proto udp")
+}
+
 /// A Windows guest's definition as Go wrote it: its processors were not the cores of one socket (LIM-69).
 #[allow(dead_code)] // (not every test needs it)
 pub fn in_sockets(definition: &str) -> String {
