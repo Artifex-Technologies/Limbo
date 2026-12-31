@@ -368,6 +368,13 @@ pub fn mount_nosuid_nodev(path: &str) -> io::Result<bool> {
     Ok(f.contains(rustix::fs::StatVfsMountFlags::NOSUID) && f.contains(rustix::fs::StatVfsMountFlags::NODEV))
 }
 
+/// The memory that programs can still have, in MiB.
+pub fn mem_available_mb() -> Option<i64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    Some(line.trim().split(' ').next()?.parse::<i64>().ok()? / 1024)
+}
+
 /// How much an ordinary program can still write where `path` lies.
 pub fn free_bytes(path: &str) -> io::Result<u64> {
     let st = rustix::fs::statvfs(path)?;

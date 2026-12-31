@@ -126,8 +126,13 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. `types` are the MIME types that the image has a viewer for; capitals
   make no difference (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the image does. A
   reader that finds another `format` offers nothing.
-- **Who:** Yggdrasil's file manager offers to open a file this way when the file exists and names the type.
-- **Where:** `rust/limbo/src/viewer.rs`.
+- **The call:** `limbo view FILE`, or `limbo view --internet FILE`, as the person and in their session (`WAYLAND_DISPLAY`,
+  `XDG_RUNTIME_DIR`). It returns when the window is closed: 0, or 1 when the file could not be opened or the guest ended before its
+  window was closed. Without a terminal it says as desktop notifications that the guest starts, that nothing is kept, and what went
+  wrong, so the caller shows nothing itself. `--internet` opens the password window. `--` ends the options, for a file whose name
+  begins with a dash.
+- **Who:** Yggdrasil's file manager offers to open a file this way when `viewer.json` exists and names the type.
+- **Where:** `rust/limbo/src/viewer.rs`, `rust/limbo/src/cli/view.rs`.
 
 ## Containment (Limbo reads Heimdall's lock)
 
@@ -154,6 +159,9 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 - **A throwaway guest** (`one_time_key`, LIM-73) has the app id `guest/NAME/COLOR/throwaway`. Beside the frame, the compositor
   passes nothing between such a socket and any other program: no clipboard, no primary selection, no drag, in neither direction.
   A compositor that does not know the fourth part still draws the frame.
+- **The sign that it is closed:** on such a socket, and on no other, the compositor offers the global `yggdrasil_closed_selection_v1`
+  (version 1, no requests). `limbo view` lists the socket's globals before it starts anything and opens nothing without it. All its
+  guests have the NAME `throwaway`.
 - **Who:** provided by the compositor; Yggdrasil's in its docs/CONTRACTS.md, "A guest's windows". Without the protocol the
   window opens as before, and limbo says on standard error that nothing marks it.
 - **Where:** `rust/limbo/src/marks.rs`.

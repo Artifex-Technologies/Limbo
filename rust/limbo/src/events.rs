@@ -24,6 +24,9 @@ pub const IMAGE_REJECTED: &str = "image.rejected";
 pub const IMAGE_FETCH: &str = "image.fetch";
 /// `limbo viewer` made the image that files are opened in, or could not (LIM-73)
 pub const VIEWER_IMAGE: &str = "viewer.image";
+/// a file is opened in a throwaway guest, and the guest is gone (`limbo view`, LIM-73)
+pub const VIEW_OPEN: &str = "view.open";
+pub const VIEW_CLOSE: &str = "view.close";
 pub const GATE_BLOCKED: &str = "gate.blocked";
 pub const APP_LAUNCH: &str = "app.launch";
 pub const PASSTHROUGH_APPROVE: &str = "passthrough.approve";

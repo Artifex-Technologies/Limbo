@@ -34,6 +34,14 @@ pub fn sentence(e: &Event) -> Option<String> {
             format!("The image that files are opened in could not be made: {}.", or("reason", "no reason given"))
         }
         "viewer.image" => format!("The image that files are opened in was made from {}.", or("base", "a distribution's")),
+        "view.open" => format!(
+            "A file was opened in {guest}, a throwaway one ({}).",
+            if d("network") == "none" { "no network" } else { "with internet" }
+        ),
+        "view.close" if d("result") == "failed" => {
+            format!("The throwaway {guest} could not be taken down wholly: {}.", or("reason", "no reason given"))
+        }
+        "view.close" => format!("The throwaway {guest} is gone, and what was in it."),
         "gate.blocked" => format!("{} was not started: {}.", cap(&guest), or("reason", "a gate refused it")),
         "guest.define" => {
             format!("{} was set up ({}, network {}).", cap(&guest), or("os", "its system"), or("network", "as its manifest says"))

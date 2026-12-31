@@ -53,6 +53,7 @@ fn root_sets_a_new_instances_defaults() {
         licenses: None,
         settings: Some(file.clone()),
         exchange: None,
+        views: None,
         kvm: || false,
     };
     let ask = |p: Principal, method: &str, path: &str, body: &str| {

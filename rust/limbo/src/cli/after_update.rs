@@ -30,7 +30,7 @@ fn after_update(h: &Host, out: &mut dyn Write) -> std::io::Result<()> {
     }
     if (h.systemctl)(&["is-active", "limbo.service"]).is_some() {
         if a_run_is_under_way(h) {
-            writeln!(out, "==> A run is under way, so limbo.service goes on as the version before. Once it has ended:")?;
+            writeln!(out, "==> A run is under way or a file is open in limbo view, so limbo.service goes on as the version before. Once that has ended:")?;
             writeln!(out, "    sudo systemctl restart limbo.service")?;
         } else if (h.systemctl)(&["--no-block", "try-restart", "limbo.service"]).is_none() {
             writeln!(out, "==> limbo.service could not be restarted and goes on as the version before:")?;
@@ -53,7 +53,7 @@ fn after_update(h: &Host, out: &mut dyn Write) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether a run has its folder, which is there from its start until its guest is gone. A folder that cannot be read counts as one.
+/// Whether a run or an open file (LIM-73) has its folder, which is there from its start until its guest is gone. A folder that cannot be read counts as one.
 fn a_run_is_under_way(h: &Host) -> bool {
     match std::fs::read_dir(format!("{}{DAEMON_STATE_DIR}/runs", h.root)) {
         Ok(l) => l.into_iter().any(|e| e.map_or(true, |e| e.file_name().to_str().is_some_and(runs::run_id_ok))),

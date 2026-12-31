@@ -67,6 +67,7 @@ fn one_account_takes_a_few_files_at_a_time_and_one_of_each_guest() {
     std::fs::write(format!("{d}/exchange/one/slow"), "slow").unwrap();
     let (scans, (done, wait)) = (Arc::new(AtomicUsize::new(0)), mpsc::channel());
     let srv = Server {
+        views: None,
         store: Arc::new(Store::open(&format!("{d}/q")).unwrap()),
         actions: Arc::new(NoActions),
         events: Arc::new(Recorder::default()),

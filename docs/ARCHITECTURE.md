@@ -1612,6 +1612,39 @@ ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mouse
   refused.
 - The guest that the image is made in has the network mode `internet-only` and no password, and only this start's key opens it.
 
+### A stranger's file in a guest of its own: `limbo view FILE` (2026-12-30, LIM-73)
+
+The file opens in a fresh guest from that image, and its window is on the desktop. When the window is closed, the guest ends and all of
+it is deleted. The file itself is not changed: the guest has a copy, and what is changed in the copy is lost, as the first message says.
+
+- **Two halves.** `limbo serve` starts the guest and takes it down (`views.rs`). `limbo view` runs as the person (`cli/view.rs`): it
+  makes a key pair for this one guest, hands the file over by ssh and shows the window through waypipe. So the service sees neither the
+  file nor its name. The private key lies in `XDG_RUNTIME_DIR`, which is memory, and without that folder nothing is opened.
+- **The guest lives as long as the connection** on which it was asked for. The kernel closes it however `limbo view` ends: the last
+  window closed, Ctrl-C, a crash, a logout. A guest whose program shows no window for two minutes is ended too. When `limbo.service`
+  stops, it takes these guests down first. An update waits with the restart while a file is open.
+- **It goes also when that is not easy:** a guest that has filled the disk is taken down although nothing can be written to the event log
+  then, and one that libvirt does not end is tried three times.
+- **What a crash leaves:** the guest's disk layer is encrypted with a key that only the kernel has ("A throwaway guest that leaves
+  nothing to read", below), so after a power cut nobody can read it. The file is deleted when `limbo serve` next starts.
+- **No network:** the guest reaches nothing, and only this computer reaches its ssh. With `--internet` it has the mode `internet-only`
+  (no home network), and the password window asks each time, whatever the settings say.
+- **Each side knows the other:** the guest's host key is made on the host for this start and pinned, and only the one key opens the
+  guest. Nothing of the person's ssh settings, agent or keys is used.
+- **The clipboard is closed** in both directions, and so is dragging. The compositor does that for the socket that the guest's windows
+  come from, and says so on it (docs/CONTRACTS.md). `limbo view` looks for that sign and opens nothing without it, so on a desktop that
+  does not know it, there is no `limbo view`.
+- **Held as dangerous:** the window stays, so that it can still be looked at, and a message says that nothing is kept afterwards. A guest
+  that is cut off altogether (`isolate`, or the verdict "dangerous") does not hear that its window was closed. So the notification has a
+  button that ends it, and comes again after two minutes when it was only dismissed; in a terminal Ctrl-C ends it. Such a window goes by
+  itself when the kernel gives up the connection, about a quarter of an hour after a click or the pointer on it.
+- **Limits:** four files at once, 2 GiB of memory for each, and none starts that would leave less than 1 GiB free. A file may have 8 GiB.
+- **How long it takes:** in the VM 7 s from the call to the window (0.7 s until the guest is started, 5.5 s until it answers, then 0.8 s
+  for the file and the window), and 4 s more the first time after the image was made, whose checksum is read then. The image by itself answers after 3.5 s
+  on the real computer instead of those 5.5 s. `--times` prints the steps.
+- **What stays:** that a file was opened, when and by whom, with or without the internet (`view.open`, `view.close`). The file's name is
+  not logged.
+
 ### What Limbo keeps on the disk (2026-12-30, LIM-71)
 
 `sudo limbo disks` lists every qcow2 file and CD below `/var/lib/limbo` (and in the state folder), the largest first: its size on the
@@ -1651,7 +1684,8 @@ console log or a recording of its traffic) nobody can read it afterwards:
   memory. What a run printed is not covered: `limbo serve` keeps the last 50 results in its memory for whoever asked for the run, and
   hibernation writes that memory to the disk too.
 - **A shutdown:** `libvirt-guests` can save running guests with their memory. `limbo-throwaway.service`, which every start of such a
-  guest starts too, stops before that and ends them. A restart or an update of `limbo.service` ends none.
+  guest starts too, stops before that and ends them. A restart or an update of `limbo.service` ends
+  none, except those of `limbo view`.
 - **Which guests those are** is asked of the kernel as well as of Limbo's records, so one whose record is gone or damaged is ended too.
 - **What the guest wrote is the guest's:** a udev rule keeps udev, systemd and file managers from looking into the device.
 - **No evidence:** when such a guest is held as dangerous and taken down, its disk goes as promised and is not kept. While it is held

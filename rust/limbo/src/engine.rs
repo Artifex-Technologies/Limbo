@@ -1104,8 +1104,26 @@ impl Engine {
         Ok(())
     }
 
+    /// The same for a guest that nobody comes back to: it goes also when the event log cannot be written, since it can have filled the
+    /// disk itself. The log's failure is told once the guest is gone.
+    pub fn down_regardless(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
+        let _changing = self.changing(ctx, &m.name);
+        let stop = self.emit(events::GUEST_STOP, &m.name, Detail::new()).err().map(|e| e.to_string());
+        let removed = self.take_down(ctx, m, true)?;
+        self.clean_state(m);
+        if let Some(e) = stop.or(removed) {
+            eprintln!("limbo: {} is gone; that is not in the event log: {e}", m.name);
+        }
+        Ok(())
+    }
+
     /// `gone`: a guest or a network that libvirt does not have is no failure.
     fn teardown(&self, ctx: &Ctx, m: &Manifest, gone: bool) -> Result<(), EngineErr> {
+        self.take_down(ctx, m, gone)?.map_or(Ok(()), |e| Err(EngineErr::Other(e)))
+    }
+
+    /// Some: all is gone, and only the event log does not have it.
+    fn take_down(&self, ctx: &Ctx, m: &Manifest, gone: bool) -> Result<Option<String>, EngineErr> {
         let mut errs: Vec<String> = vec![];
         let dn = virt::domain_name(m);
         let nn = virt::network_name(m);
@@ -1177,17 +1195,19 @@ impl Engine {
             }
         }
         self.settle_hardware(m, had);
-        if let Err(e) = self.events.emit(events::POLICY_REMOVE, &m.name, Detail::new()) {
-            errs.push(sys::go_err(&e));
-        }
+        let logged = self.events.emit(events::POLICY_REMOVE, &m.name, Detail::new()).err().map(|e| sys::go_err(&e));
+        let before = errs.len();
         if let Some(sn) = &self.subnets {
             if let Err(e) = sn.release(&m.name) {
                 errs.push(e);
             }
         }
         if errs.is_empty() {
-            Ok(())
+            Ok(logged)
         } else {
+            if let Some(e) = logged {
+                errs.insert(before, e);
+            }
             Err(EngineErr::Other(errs.join("\n")))
         }
     }

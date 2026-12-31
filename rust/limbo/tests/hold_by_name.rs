@@ -80,6 +80,7 @@ fn heimdalls_hold_applies_and_only_a_teardown_ends_it() {
         licenses: None,
         settings: None,
         exchange: None,
+        views: None,
         kvm: || false,
     };
     let ask = |p: Principal, method: &str, path: &str, body: &str| {

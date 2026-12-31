@@ -63,6 +63,19 @@ pub fn socket(name: &str, color: &str, throwaway: bool, env: &dyn Fn(&str) -> St
     }
 }
 
+/// What the compositor offers on a throwaway guest's socket, and on no other, when it keeps the clipboard, the primary selection and
+/// every drag from it (Yggdrasil's docs/CONTRACTS.md).
+const CLOSED: &str = "yggdrasil_closed_selection_v1";
+
+/// Whether nothing goes between that socket's programs and the rest of the desktop; else the reason why it cannot be used.
+pub fn closed(socket: &Context) -> Result<(), String> {
+    match wayland::globals(&socket.socket) {
+        Ok(all) if all.iter().any(|g| g == CLOSED) => Ok(()),
+        Ok(_) => Err("this desktop does not keep the clipboard from the guest's window, as a current Yggdrasil does".into()),
+        Err(e) => Err(format!("the desktop does not answer on the window's own socket ({e})")),
+    }
+}
+
 /// Starts `c` on that socket and on nothing else: with X11 at hand a toolkit could show its windows there, where nothing marks them.
 pub fn on_socket(c: &mut Command, socket: Option<&Context>) {
     if let Some(s) = socket {

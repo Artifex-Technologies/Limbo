@@ -81,6 +81,7 @@ impl Host {
             licenses: None,
             settings: Some(Arc::new(SwitchOn)),
             exchange: None,
+            views: None,
             kvm: || false,
         };
         Host { dir: d, runner, events, srv }

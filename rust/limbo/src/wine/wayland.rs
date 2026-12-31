@@ -57,25 +57,29 @@ impl Drop for Context {
     }
 }
 
-/// Asks the compositor at `compositor` for a security-context socket at `dir`/wayland-0 (`dir` is made, mode 0700, and
-/// must not exist yet), with the profile's name as the app id and the run's id as the instance id.
-pub fn make(compositor: &Path, dir: &Path, app_id: &str, instance_id: &str) -> Outcome {
-    let mut c = match UnixStream::connect(compositor) {
-        Ok(c) => c,
-        Err(e) => return Outcome::Unreachable(format!("connect: {e}")),
-    };
-    if let Err(e) = c.set_read_timeout(Some(ANSWER_IN)).and_then(|()| c.set_write_timeout(Some(ANSWER_IN))) {
-        return Outcome::Unreachable(format!("socket: {e}"));
-    }
+/// The compositor, connected, and what it offers there.
+fn greet(compositor: &Path) -> Result<(UnixStream, Events, Vec<(u32, String)>), String> {
+    let mut c = UnixStream::connect(compositor).map_err(|e| format!("connect: {e}"))?;
+    c.set_read_timeout(Some(ANSWER_IN)).and_then(|()| c.set_write_timeout(Some(ANSWER_IN))).map_err(|e| format!("socket: {e}"))?;
     let mut out = Vec::new();
     msg(&mut out, DISPLAY, 1, &[Arg::U(REGISTRY)]); // get_registry
     msg(&mut out, DISPLAY, 0, &[Arg::U(FIRST_SYNC)]); // sync
-    if let Err(e) = c.write_all(&out) {
-        return Outcome::Unreachable(format!("write: {e}"));
-    }
+    c.write_all(&out).map_err(|e| format!("write: {e}"))?;
     let mut events = Events::default();
-    let globals = match events.until_done(&mut c, FIRST_SYNC) {
-        Ok(g) => g,
+    let globals = events.until_done(&mut c, FIRST_SYNC)?;
+    Ok((c, events, globals))
+}
+
+/// The names of the protocols that the compositor offers on this socket.
+pub fn globals(socket: &Path) -> Result<Vec<String>, String> {
+    greet(socket).map(|(.., globals)| globals.into_iter().map(|(_, name)| name).collect())
+}
+
+/// Asks the compositor at `compositor` for a security-context socket at `dir`/wayland-0 (`dir` is made, mode 0700, and
+/// must not exist yet), with the profile's name as the app id and the run's id as the instance id.
+pub fn make(compositor: &Path, dir: &Path, app_id: &str, instance_id: &str) -> Outcome {
+    let (mut c, mut events, globals) = match greet(compositor) {
+        Ok(x) => x,
         Err(e) => return Outcome::Unreachable(e),
     };
     let Some((name, _)) = globals.iter().find(|(_, iface)| iface == MANAGER) else { return Outcome::NoManager };

@@ -5,8 +5,15 @@ use limbo::{fuzzing, gojson, http, quarantine};
 use proptest::prelude::*;
 
 fn all_presents() -> Vec<Present> {
-    (0..32u8)
-        .map(|b| Present { runs: b & 1 != 0, samples: b & 2 != 0, instances: b & 4 != 0, licenses: b & 8 != 0, exchange: b & 16 != 0 })
+    (0..64u8)
+        .map(|b| Present {
+            runs: b & 1 != 0,
+            samples: b & 2 != 0,
+            instances: b & 4 != 0,
+            licenses: b & 8 != 0,
+            exchange: b & 16 != 0,
+            views: b & 32 != 0,
+        })
         .collect()
 }
 
@@ -61,7 +68,7 @@ fn user_sock_never_has_verdicts_or_root_routes_exhaustively() {
 /// No two routes of one table share a method and pattern, and every pattern is clean (so the mux reaches each).
 #[test]
 fn route_tables_are_well_formed() {
-    let s = Present { runs: true, samples: true, instances: true, licenses: true, exchange: true };
+    let s = Present { runs: true, samples: true, instances: true, licenses: true, exchange: true, views: true };
     for p in [Principal::Admin, Principal::Control, Principal::Agent, Principal::User] {
         let t = api::routes(p, s);
         for (i, a) in t.iter().enumerate() {
@@ -172,7 +179,7 @@ proptest! {
     #[test]
     fn any_path_reaches_only_allowed_routes(segs in proptest::collection::vec("[a-z0-9%./-]{0,12}", 0..6), m in "(GET|POST|DELETE|HEAD|PUT)") {
         let path = format!("/{}", segs.join("/"));
-        let s = Present { runs: true, samples: true, instances: true, licenses: true, exchange: true };
+        let s = Present { runs: true, samples: true, instances: true, licenses: true, exchange: true, views: true };
         for p in [Principal::Control, Principal::Agent] {
             if let http::Matched::Route(id, _) = http::route(&api::routes(p, s), &m, &path) {
                 prop_assert!(api::allowed_for(p, id));

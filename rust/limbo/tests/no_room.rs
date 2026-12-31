@@ -56,6 +56,7 @@ fn a_hold_is_applied_or_says_that_it_is_not() {
         licenses: None,
         settings: None,
         exchange: None,
+        views: None,
         kvm: || false,
     };
     let ask = |path: &str, body: &str| {

@@ -394,9 +394,37 @@ fn answer(srv: Arc<Server>, p: Principal, peer: Peer, s: UnixStream, times: http
     };
     // a handler that panics loses this connection, not the daemon (Go's server recovers a handler's panic too)
     let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| srv.handle(p, peer, &req)));
-    if let Ok(resp) = resp {
+    if let Ok(mut resp) = resp {
         until.next(resp.time(times.body));
-        let _ = http::write_response(&until, &req.method, resp);
+        let stays = resp.stays.take();
+        let open = stays.is_some();
+        // (whoever reads on until the connection ends is told so by the missing length)
+        resp.stays = open.then(|| Box::new(|| None) as http::Stays);
+        if http::write_response(&until, &req.method, resp).is_ok() {
+            if let Some(stays) = stays {
+                stay(&s, &until, times.body, stays);
+            }
+        }
+    }
+}
+
+/// Until whoever asked is gone, or there is nothing more to wait for.
+fn stay(s: &UnixStream, until: &http::Until, short: Duration, mut more: http::Stays) {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    let second = Timespec { tv_sec: 1, tv_nsec: 0 };
+    loop {
+        let mut fds = [PollFd::new(s, PollFlags::IN | PollFlags::RDHUP)];
+        match poll(&mut fds, Some(&second)) {
+            Ok(0) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            // (nothing more is asked on such a connection: whatever comes is its end)
+            _ => return,
+        }
+        let Some(line) = more() else { return };
+        until.next(short);
+        if !line.is_empty() && std::io::Write::write_all(&mut &*until, line.as_bytes()).is_err() {
+            return;
+        }
     }
 }
 
@@ -417,6 +445,9 @@ fn block_signals() -> Result<OwnedFd, String> {
         Ok(OwnedFd::from_raw_fd(fd))
     }
 }
+
+/// How long the guests of open files have to go when the service ends: less than limbo.service's TimeoutStopSec.
+const VIEWS_END: Duration = Duration::from_secs(75);
 
 /// Runs the daemon until SIGINT or SIGTERM. The error is what the Go daemon would print after "limbo: ".
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -499,6 +530,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         inst.license_of = Some(Box::new(move |g: &str| l.assigned_to(g).unwrap_or_default()));
     }
     inst.tear_down_stopped(&mut |line| eprintln!("limbo serve: {line}"));
+    let views = crate::views::Views::new(eng.clone(), store.clone(), crate::viewer::FILE);
     let srv = Arc::new(Server {
         store,
         actions: Arc::new(api::EngineActions(eng.clone())),
@@ -508,6 +540,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         licenses: licenses.map(|l| l as Arc<dyn api::LicenseService>),
         settings: Some(Arc::new(SettingsFile { path: f.settings.clone(), require_root: true })),
         exchange: Some(Arc::new(exch)),
+        views: Some(Arc::new(views)),
         kvm,
     });
 
@@ -552,6 +585,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     };
     let r = serve_loop(&srv, &listeners, nflog.as_ref(), &sigfd, &agg, &f.state_dir);
+    if let Some(views) = &srv.views {
+        views.end(VIEWS_END);
+    }
     for (_, _, p) in &listeners {
         let _ = std::fs::remove_file(p);
     }
@@ -751,6 +787,7 @@ mod tests {
         let d = dir.to_string_lossy().into_owned();
         let events = Arc::new(Recorder::default());
         let srv = Arc::new(Server {
+            views: None,
             store: Arc::new(Store::open(&format!("{d}/q")).unwrap()),
             actions: Arc::new(api::EngineActions(Arc::new(Engine::new(Arc::new(Slow(ms(2500))), events.clone(), &format!("{d}/state"))))),
             events,
@@ -833,6 +870,7 @@ mod tests {
             licenses: None,
             settings: None,
             exchange: None,
+            views: None,
             kvm: || false,
         });
         let (a, mut b) = UnixStream::pair().unwrap();
@@ -845,6 +883,27 @@ mod tests {
         assert!(counted.is_some_and(|n| n >= 100_000), "{a}");
         // (std would hold a file open for each)
         assert!(std::process::Command::new("rm").args(["-rf", &d]).status().unwrap().success());
+    }
+
+    /// LIM-73: a connection that stays is there until whoever asked goes, or until it is told that there is nothing more.
+    #[test]
+    fn a_connection_that_stays_lives_as_long_as_the_other_end() {
+        let start = |more: http::Stays| {
+            let (a, b) = UnixStream::pair().unwrap();
+            let t = conn_thread(move || stay(&a, &http::Until::new(&a, Duration::from_secs(5)), Duration::from_secs(5), more)).unwrap();
+            (t, b)
+        };
+        let mut said = vec![None, Some("two\n".into()), Some(String::new()), Some("one\n".to_string())];
+        let (t, mut b) = start(Box::new(move || said.pop().unwrap()));
+        let mut all = String::new();
+        b.read_to_string(&mut all).unwrap();
+        t.join().unwrap();
+        assert_eq!(all, "one\ntwo\n");
+        let (t, b) = start(Box::new(|| Some(String::new())));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!t.is_finished());
+        drop(b);
+        t.join().unwrap();
     }
 
     /// Libvirt, whose `start` waits for ever, as one does whose QEMU opens a pipe.
@@ -908,6 +967,7 @@ mod tests {
             licenses: None,
             settings: None,
             exchange: None,
+            views: None,
             kvm: || false,
         };
         let m = crate::manifest::Manifest { name: "lab".into(), ..Default::default() };
@@ -959,6 +1019,7 @@ mod tests {
             licenses: None,
             settings: None,
             exchange: None,
+            views: None,
             kvm: || false,
         });
         let at = |name: &str| format!("{d}/run/{name}");

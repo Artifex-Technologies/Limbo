@@ -84,6 +84,7 @@ pub enum R {
     TakeExchange,
     Profiles,
     StartRun,
+    OpenView,
 }
 
 /// Which services the daemon has (each may be absent, and then its routes do not exist).
@@ -94,6 +95,7 @@ pub struct Present {
     pub instances: bool,
     pub licenses: bool,
     pub exchange: bool,
+    pub views: bool,
 }
 
 const fn rt(method: &'static str, pattern: &'static str, id: R) -> Route<R> {
@@ -157,6 +159,9 @@ pub fn routes(p: Principal, s: Present) -> Vec<Route<R>> {
                 v.push(rt("GET", "/v1/licenses/{id}/key", R::RevealLicense));
             }
         }
+        if s.views {
+            v.push(rt("POST", "/v1/views", R::OpenView));
+        }
         if s.exchange {
             v.push(rt("GET", "/v1/exchange/{guest}", R::ListExchange));
             v.push(rt("POST", "/v1/exchange/{guest}/take", R::TakeExchange));
@@ -193,7 +198,14 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(40)]
     fn control_and_agent_have_no_loosening_route() {
-        let s = Present { runs: kani::any(), samples: kani::any(), instances: kani::any(), licenses: kani::any(), exchange: kani::any() };
+        let s = Present {
+            runs: kani::any(),
+            samples: kani::any(),
+            instances: kani::any(),
+            licenses: kani::any(),
+            exchange: kani::any(),
+            views: kani::any(),
+        };
         assert!(loosening_free(s));
     }
 }
@@ -369,6 +381,8 @@ pub struct Server {
     pub licenses: Option<Arc<dyn LicenseService>>,
     pub settings: Option<Arc<dyn SettingsStore>>,
     pub exchange: Option<Arc<crate::exchange::Service>>,
+    /// the guests of `limbo view` (LIM-73)
+    pub views: Option<Arc<crate::views::Views>>,
     /// is /dev/kvm there (replaced in tests)
     pub kvm: fn() -> bool,
 }
@@ -597,6 +611,14 @@ struct StartReq {
 go_struct!(StartReq as "api.startReq" { network: "network" => "*string" });
 
 #[derive(Default)]
+struct ViewReq {
+    key: String,
+    network: String,
+    by: String,
+}
+go_struct!(ViewReq as "api.viewReq" { key: "key" => "string", network: "network" => "string", by: "by" => "string" });
+
+#[derive(Default)]
 struct AskReq {
     ask_password: Option<bool>,
 }
@@ -711,6 +733,7 @@ impl Server {
             instances: self.instances.is_some(),
             licenses: self.licenses.is_some(),
             exchange: self.exchange.is_some(),
+            views: self.views.is_some(),
         }
     }
 
@@ -728,8 +751,10 @@ impl Server {
             http::Matched::Redirect(to) => return http::redirect(&req.method, &to),
         };
         let cx = Ctx { p, peer, vals: &vals, req };
-        if id == R::TakeExchange {
-            return self.take_exchange(&cx);
+        match id {
+            R::TakeExchange => return self.take_exchange(&cx),
+            R::OpenView => return self.open_view(&cx),
+            _ => {}
         }
         let out = match id {
             R::QOpen => self.open(&cx),
@@ -800,7 +825,7 @@ impl Server {
             R::AssignLicense => self.gated(&cx).and_then(|_| self.assign_license(&cx, true)),
             R::UnassignLicense => self.gated(&cx).and_then(|_| self.assign_license(&cx, false)),
             R::ListExchange => self.exch().list(&cx.val("guest")).map(|l| (200, l.json())).map_err(fail_with),
-            R::TakeExchange => unreachable!("answered above"),
+            R::TakeExchange | R::OpenView => unreachable!("answered above"),
         };
         match out {
             Ok((st, body)) => Response::json(st, body),
@@ -1328,6 +1353,43 @@ impl Server {
         Ok((200, m.json()))
     }
 
+    /// A throwaway guest for one file (LIM-73). A member of limbo-users may have one without the password, as it has no network; with the
+    /// internet it takes the password each time, whatever the settings say: only root's socket gives it.
+    fn open_view(&self, cx: &Ctx) -> Response {
+        const SHAPE: &str = r#"{"key": "ssh-ed25519 ...", "network": "none"}"#;
+        let views = self.views.as_ref().expect("route exists only with views");
+        let opened = self.named(cx).and_then(|who| {
+            let r = decode_strict(cx.req, ViewReq::default(), "api.viewReq", SHAPE)?;
+            let internet = match r.network.as_str() {
+                manifest::NET_NONE => false,
+                manifest::NET_INTERNET_ONLY if cx.p == Principal::Admin => true,
+                manifest::NET_INTERNET_ONLY => {
+                    let how = "limbo view --internet FILE asks for it";
+                    return Err(coded(403, "password_required", how, "a file with the internet needs the password each time".into()));
+                }
+                _ => return Err(coded(400, "bad_request", &format!("send {SHAPE}"), "the network is none or internet-only".into())),
+            };
+            // (root asks for the person at the password window, and is believed)
+            let by = match cx.p == Principal::Admin && !r.by.is_empty() {
+                true => crate::wine::record::clean(r.by.as_bytes(), 64),
+                false => who.user,
+            };
+            views.open(&r.key, internet, &by).map_err(fail_with)
+        });
+        match opened {
+            Ok(mut open) => Response {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/x-ndjson".into())],
+                body: Body::Bytes(std::mem::take(&mut open.line).into_bytes()),
+                stays: Some(Box::new(move || open.look())),
+            },
+            Err(f) => {
+                let (st, body) = error_body(&f);
+                Response::json(st, body)
+            }
+        }
+    }
+
     /// The file's bytes (octet-stream) with its hash, or the usual JSON error.
     fn take_exchange(&self, cx: &Ctx) -> Response {
         let err = |f: Fail| {
@@ -1390,6 +1452,7 @@ impl Server {
                         ("X-Limbo-Scan".into(), crate::exchange::CLEAN.into()),
                     ],
                     body: Body::File(file, len, Box::new(turn)),
+                    stays: None,
                 };
                 // the private copy's name goes once the stream is open (the open file keeps the bytes)
                 drop(t);
