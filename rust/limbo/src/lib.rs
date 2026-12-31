@@ -48,6 +48,7 @@ pub mod wine;
 pub mod api;
 pub mod attackhints;
 pub mod cli;
+pub mod harmless;
 pub mod http;
 pub mod serve;
 pub mod viewer;

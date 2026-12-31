@@ -1590,8 +1590,8 @@ and is never fetched.
 ### The image that files are opened in: `limbo viewer` (2026-12-30, LIM-73)
 
 `limbo viewer setup` makes, on this computer, a small Debian 13 with one viewer per kind of file: evince (PDF, PostScript, DjVu),
-ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mousepad (text). `limbo viewer` says what there is,
-`sudo limbo viewer remove` takes it away.
+ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mousepad (text), and poppler-utils, which draws a PDF's pages
+for `limbo harmless`. `limbo viewer` says what there is, `sudo limbo viewer remove` takes it away.
 
 - **How it is made** (`viewer.rs`, `cli/viewer.rs`): Debian's cloud image is fetched and checked as for `limbo new`. After the
   password, a throwaway guest starts from it with a key pair made for this one start. Over ssh it is told to install all of Debian's
@@ -1606,6 +1606,8 @@ ristretto (pictures), mpv (films), LibreOffice (documents, only shown) and mouse
   is fetched on the host. It does not start during a game or on battery, and its guest runs in `limbochores.slice`, after everything else
   that wants the processor or the disk. When it fails, also when a part of the archive does not answer, the old image stays in use and
   the next day tries again.
+- **An image that lacks something** that this version of Limbo needs in it is made anew the same way, within a day. So far that is one
+  from before `limbo harmless`.
 - **What it says to others:** `/var/lib/limbo/viewer.json` (docs/CONTRACTS.md). Without the image there is no such file.
 - **What goes wrong leaves nothing:** Ctrl-C, a stop and a failure take the guest down and delete what was written. After a kill or a
   power cut the next try does, or `limbo serve` when it starts (the guest). One try at a time: a second one, and `remove` meanwhile, are
@@ -1644,6 +1646,39 @@ it is deleted. The file itself is not changed: the guest has a copy, and what is
   on the real computer instead of those 5.5 s. `--times` prints the steps.
 - **What stays:** that a file was opened, when and by whom, with or without the internet (`view.open`, `view.close`). The file's name is
   not logged.
+
+### A harmless copy of a stranger's PDF: `limbo harmless FILE` (2026-12-31, LIM-75)
+
+It makes `NAME (harmless copy).pdf` beside the original: pictures of the pages, and nothing else of the file. The copy can be kept, sent
+on and opened anywhere. The original is only read. The idea is Qubes OS's trusted PDF; the code is my own.
+
+- **The guest draws** (`viewer/pages`). It is the same throwaway guest as `limbo view`'s, without a network and started the same way, only
+  without a window, so this works on every desktop and without one. poppler's `pdftoppm` turns each page into plain pixels at 150 dots per
+  inch.
+- **This side reads numbers and pixels, and nothing else** (`harmless.rs`): how many pages there are, then for each page its width, its
+  height and exactly as many bytes as these ask for. The numbers are checked before anything is done with them. No picture format, no font
+  and no PDF of the guest's is ever read here. Whatever does not fit ends it, and there is no copy.
+- **The new PDF is written here** from those pixels. It has pages and pictures, no title and no author.
+- **What is lost on purpose:** links, forms (what is filled in stays, as part of the picture), signatures, layers (as they are shown at
+  first), attachments, scripts, bookmarks, and the text as text: it cannot be searched, selected or read aloud.
+- **What it cannot promise:** that the pages show what the original shows. A file that takes over the guest decides what the pixels are.
+  What comes out is a picture all the same, and can do nothing. And poppler does not read `UserUnit`, by which some very large drawings
+  have a larger unit: the copy of one is smaller and coarser.
+- **Whole or not at all:** the copy is written under a hidden name (`.limbo-*.part`) that only the person can read, and gets its name when
+  the last page is there, never in place of a file that exists: then it is called `(harmless copy 2)`. It is for the person alone, unless
+  everybody can read the original. A folder that cannot give a name without replacing (one mounted with rclone) is refused before the
+  guest starts. When the guest names more pages than it draws, when it ends badly, does not end, or is held as dangerous, and on Ctrl-C,
+  the hidden file is deleted. Only a kill or a power cut leaves it.
+- **Pages that cannot be drawn:** `pdftoppm` calls it a success when a page is missing (it sends another one again) or too large (it sends
+  one white dot). So the guest looks at the size of every page first, and refuses both. When `pdftoppm` finds errors in the PDF while it
+  draws, the copy is made, and the message says that something may be missing on a page.
+- **Limits:** 2000 pages, 64 million pixels a page (one of A0 has 35 million) and 200 inches a side, 2 GiB for the copy, 60 seconds
+  without a word from the guest, 30 minutes in all. 1 GiB of the disk stays free, or a tenth of a small one.
+- **Size:** a page of text takes about 0.2 MiB and keeps every pixel as it was drawn. A page that would take more than 1 MiB is a scan or
+  a photograph: its colours are rounded to 32 steps for each of red, green and blue, which halves it. Text and photographs look the same;
+  a smooth area such as a sky can show faint bands, and a very faint grey can turn white. On pages made up for this, a scan of text took
+  1.0 MiB in colour and 0.5 in grey, and a full page like a photograph 2.0.
+- **A PDF with a password** is refused; `limbo view` shows it.
 
 ### What Limbo keeps on the disk (2026-12-30, LIM-71)
 

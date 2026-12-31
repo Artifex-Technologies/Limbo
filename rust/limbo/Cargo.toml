@@ -24,6 +24,9 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"
 # signal handling (signalfd) and the few calls rustix does not wrap
 libc = { version = "=0.2.186", default-features = false }
 
+# deflate for the pages of a harmless copy of a PDF (src/harmless.rs), pure Rust and without unsafe code
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+
 [dev-dependencies]
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 # the test oracle for valid JSON documents (gojson reads what Go reads; on valid documents it must agree with serde_json)

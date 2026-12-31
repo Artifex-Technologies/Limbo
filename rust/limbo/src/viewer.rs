@@ -19,6 +19,10 @@ const FORMAT: i64 = 1;
 pub const USER: &str = "limbo";
 /// The program in it that shows a file.
 pub const OPEN: &str = "/usr/lib/limbo/open";
+/// The program in it that draws the pages of a PDF for a harmless copy (crate::harmless).
+pub const PAGES: &str = "/usr/lib/limbo/pages";
+/// The types that a harmless copy can be made of.
+pub const COPIES: [&str; 1] = ["application/pdf"];
 /// The types that it has a viewer for (src/viewer/open), some under an older and a newer name. No sound: nobody would hear it. No web
 /// pages: they would be shown as text.
 pub const TYPES: [&str; 50] = [
@@ -93,9 +97,10 @@ const SHOWN: usize = 500;
 const BUILD: &str = include_str!("viewer/build.sh");
 const FINISH: &str = include_str!("viewer/finish.sh");
 /// Files of the image: where, for whom, what.
-const FILES: [(&str, &str, &str); 5] = [
+const FILES: [(&str, &str, &str); 6] = [
     ("/usr/lib/limbo/enter", "755", include_str!("viewer/enter")),
     (OPEN, "755", include_str!("viewer/open")),
+    (PAGES, "755", include_str!("viewer/pages")),
     ("/etc/systemd/system/limbo-enter.service", "644", include_str!("viewer/limbo-enter.service")),
     ("/etc/systemd/network/10-limbo.network", "644", include_str!("viewer/limbo.network")),
     ("/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ristretto.xml", "644", include_str!("viewer/ristretto.xml")),
@@ -116,13 +121,15 @@ fn script() -> String {
 pub struct Viewer {
     format: i64,
     types: Vec<String>,
+    /// [`COPIES`]; empty in an image that is from before LIM-75
+    copies: Vec<String>,
     pub image: manifest::Image,
     /// the day it was made (YYYY-MM-DD), and from what at first
     pub made: String,
     pub base: String,
 }
 go_struct!(Viewer as "viewer" {
-    format: "format" => "int", types: "types" => "[]string", image: "image" => "manifest.Image", made: "made" => "string", base: "base" => "string",
+    format: "format" => "int", types: "types" => "[]string", copies: "copies" => "[]string", image: "image" => "manifest.Image", made: "made" => "string", base: "base" => "string",
 });
 
 impl Viewer {
@@ -142,7 +149,8 @@ impl Viewer {
 
     fn json(&self) -> String {
         let image = Obj::new().str("path", &self.image.path).str("sha256", &self.image.sha256).end();
-        let o = Obj::new().int("format", self.format).strs("types", &self.types).raw("image", &image);
+        let o = Obj::new().int("format", self.format).strs("types", &self.types);
+        let o = if self.copies.is_empty() { o } else { o.strs("copies", &self.copies) }.raw("image", &image);
         gojson::indent(&o.str("made", &self.made).str("base", &self.base).end(), "  ") + "\n"
     }
 
@@ -157,6 +165,11 @@ impl Viewer {
             let _ = std::fs::remove_file(&tmp);
         }
         r
+    }
+
+    /// Whether harmless copies can be made in it.
+    pub fn makes_copies(&self) -> bool {
+        self.copies.iter().any(|t| COPIES.contains(&t.as_str()))
     }
 
     /// Whether it was made that long ago, or nobody can say when.
@@ -380,6 +393,7 @@ impl Host<'_> {
         let v = Viewer {
             format: FORMAT,
             types: TYPES.map(String::from).to_vec(),
+            copies: COPIES.map(String::from).to_vec(),
             image: manifest::Image { path: path.clone(), sha256 },
             made,
             base: base.into(),

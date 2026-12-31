@@ -229,7 +229,9 @@ fn a_foreign_image_is_never_deleted() {
         format!(r#"{{"format":1,"types":[],"image":{{"path":"{other}","sha256":""}},"made":"2026-01-01","base":""}}"#),
     )
     .unwrap();
-    assert!(Viewer::load(&t.file()).unwrap().unwrap().older_than(30, &gotime::Time::now()));
+    let v = Viewer::load(&t.file()).unwrap().unwrap();
+    // (as one from before LIM-75)
+    assert!(v.older_than(30, &gotime::Time::now()) && !v.makes_copies());
     assert!(viewer::remove(&t.file()).unwrap());
     assert_eq!(t.images(), ["debian-1.qcow2"]);
     // one of another kind is not guessed at, and can be taken away
@@ -261,6 +263,7 @@ fn the_guest_gets_every_file_whole() {
     for (path, file) in [
         ("usr/lib/limbo/enter", "enter"),
         ("usr/lib/limbo/open", "open"),
+        ("usr/lib/limbo/pages", "pages"),
         ("etc/systemd/system/limbo-enter.service", "limbo-enter.service"),
         ("etc/systemd/network/10-limbo.network", "limbo.network"),
         ("etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ristretto.xml", "ristretto.xml"),

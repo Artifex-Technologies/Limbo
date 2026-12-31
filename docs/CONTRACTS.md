@@ -131,17 +131,26 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 
 ## Which files can be opened in a throwaway guest (Limbo says it)
 
-- **What:** `/var/lib/limbo/viewer.json`, for everybody to read: `{"format": 1, "types": ["application/pdf", ...], "image": {"path",
-  "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. `types` are the MIME types that the image has a viewer for; capitals
-  make no difference (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the image does. A
-  reader that finds another `format` offers nothing.
+- **What:** `/var/lib/limbo/viewer.json`, for everybody to read: `{"format": 1, "types": ["application/pdf", ...], "image":
+  {"path", "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. Since 2026-12-31 (LIM-75) also `"copies":
+  ["application/pdf"]`: the types that `limbo harmless` can make a harmless copy of. The key is not there when the image
+  cannot do that yet. `types` are the MIME types that the image has a viewer for; capitals make no difference
+  (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the image does. A reader
+  that finds another `format` offers nothing.
 - **The call:** `limbo view FILE`, or `limbo view --internet FILE`, as the person and in their session (`WAYLAND_DISPLAY`,
-  `XDG_RUNTIME_DIR`). It returns when the window is closed: 0, or 1 when the file could not be opened or the guest ended before its
-  window was closed. Without a terminal it says as desktop notifications that the guest starts, that nothing is kept, and what went
-  wrong, so the caller shows nothing itself. `--internet` opens the password window. `--` ends the options, for a file whose name
-  begins with a dash.
-- **Who:** Yggdrasil's file manager offers to open a file this way when `viewer.json` exists and names the type.
-- **Where:** `rust/limbo/src/viewer.rs`, `rust/limbo/src/cli/view.rs`.
+  `XDG_RUNTIME_DIR`). It returns when the window is closed: 0, or 1 when the file could not be opened or the guest ended
+  before its window was closed. Without a terminal it says as desktop notifications that the guest starts, that nothing is
+  kept, and what went wrong, so the caller shows nothing itself. `--internet` opens the password window. `--` ends the
+  options, for a file whose name begins with a dash.
+- **The call for a copy:** `limbo harmless FILE`, as the person, with `XDG_RUNTIME_DIR`; it needs no window and no Wayland.
+  It returns when the copy is there: 0 with the copy's path and a line end as all of its output (the folder is given back as
+  it was named and can have a line end in its name: read to the end and take off the last one), or 1 and no copy. The copy
+  lies beside the original, and the caller does not choose its name. Without a terminal it says as desktop notifications that
+  it began, that the copy is ready or why there is none, so the caller shows nothing itself. A signal to end stops it and
+  leaves nothing. `--` ends the options here too.
+- **Who:** Yggdrasil's file manager offers to open a file this way when `viewer.json` exists and names the type, and a
+  harmless copy when `copies` names it.
+- **Where:** `rust/limbo/src/viewer.rs`, `rust/limbo/src/cli/view.rs`, `rust/limbo/src/cli/harmless.rs`.
 
 ## Containment (Limbo reads Heimdall's lock)
 

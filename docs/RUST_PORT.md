@@ -78,7 +78,7 @@ link to `/usr/bin/limbo`, which started under one of Wine's names runs `limbo wi
 
 ```
 rust/
-  Cargo.toml, Cargo.lock      workspace; exact versions (sha2, rustix, libc; proptest and serde_json for tests)
+  Cargo.toml, Cargo.lock      workspace; exact versions (sha2, rustix, libc, miniz_oxide; proptest and serde_json for tests)
   limbo/src/                  one module per Go package, named in its first line
     gojson.rs, gotext/, gotime.rs   Go's behaviour where Rust's differs (below); from Heimdall's port, extended
     http.rs                   HTTP/1.1 on a unix socket, one request per connection, Go's ServeMux matching
@@ -88,7 +88,7 @@ rust/
   limbo/tests/                parity_* (the Go fixtures), properties.rs (exhaustive claims, proptest, fuzz bodies),
                               dispatch.rs (command lines and variables that are not UTF-8), packaging.rs
   examples/usbmon_fake.rs     the usbmon stand-in for the capture differential (seccomp user notification; not shipped)
-  fuzz/                       cargo-fuzz targets (nightly): http_request, json, manifest, nflog
+  fuzz/                       cargo-fuzz targets (nightly): harmless, http_request, json, manifest, nflog
   parity/daemon-differential.py   both daemons, the same traffic, compared
   parity/cli-differential.py      both CLIs, the same arguments, files and answers, compared
   parity/go-limbo.sh              the Go referee, built from the pinned commit
@@ -560,6 +560,9 @@ an answer) needs no entry when no fixture or case reaches it.
   comparison treats them as LIM-76's line.
 - 2026-12-31, with ufw on, `limbo up` also lets the answer to the guest's DHCP request out (LIM-79, docs/HOST-FIREWALL.md "UFW"), with a rule
   that goes with the others. Go had none. The comparisons leave that rule out, and hostfw.rs's tests check it.
+- 2026-12-31, `limbo harmless FILE` (LIM-75, docs/ARCHITECTURE.md "A harmless copy of a stranger's PDF") and the key `copies` in
+  `/var/lib/limbo/viewer.json`: Go has neither, so the differentials have no case of them, and limbo's usage is read with the new command
+  in it. `tests/properties.rs` runs the fuzz target's body on whatever a guest could send.
 
 ## The switch: why not a week of shadow mode
 

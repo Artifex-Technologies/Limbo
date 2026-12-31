@@ -149,6 +149,11 @@ fn fuzz_nflog_smoke() {
 }
 
 #[test]
+fn fuzz_harmless_smoke() {
+    smoke(fuzzing::harmless, &[b"pages 2\nP6\n2 1\n255\nabcdefP6\n1 2\n255\naaabbb", b"pages 1\nP6\n30000 2133\n255\nabc"]);
+}
+
+#[test]
 fn fuzz_sinkhole_smoke() {
     smoke(
         fuzzing::sinkhole,
