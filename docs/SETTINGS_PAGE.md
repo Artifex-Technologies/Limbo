@@ -261,6 +261,7 @@ shown (not plain files, names with control or invisible characters, or past 1000
 | `POST /v1/licenses/{id}/assign` | `{"guest": "win11"}` | License (masked) | `limbo license assign ID GUEST` |
 | `POST /v1/licenses/{id}/unassign` | `{"guest": "win11"}` | License (masked) | `limbo license unassign ID GUEST` |
 | `POST /v1/exchange/{guest}/take` | `{"path": "as listed"}` | the file's bytes (see below) | `limbo exchange take GUEST PATH DEST` |
+| `POST /v1/views` | `{"key": "ssh-ed25519 ...", "network": "none"}` (allowed with the switch on); `"internet-only"` and `"by": ACCOUNT` (for whom root asks) on admin.sock alone | a line of JSON: `guest`, `address`, `user`, `host_key`, `open`; the connection stays open and the guest ends with it; `{"held": LEVEL}` follows when it is held, with an empty LEVEL when it is free again | `limbo view FILE`, `limbo view --internet FILE` |
 
 Bounds (`out_of_range` otherwise): `cpus` 1 to the computer's processor count; `memory_mb` 512 to the computer's memory minus 2048
 MiB; `disk_gb` from the disk's current size (rounded up to whole GiB) to 4096, because a disk only grows; `devices` only addresses the

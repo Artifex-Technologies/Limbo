@@ -199,6 +199,14 @@ pub fn part(file: &str) -> String {
     sys::join(&[&images(file), &format!("{PART}{}.base.qcow2", sys::rand_hex(4))])
 }
 
+/// A new key pair at `path`: the private and the public one.
+pub(crate) fn key_pair(e: &Engine, ctx: &Ctx, path: &str) -> Result<(String, String), String> {
+    let args = ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", path].map(String::from);
+    e.runner.run(ctx, "", "ssh-keygen", &args).map_err(|e| e.text)?;
+    let read = |p: &str| std::fs::read_to_string(p).map_err(|e| sys::go_path_error("open", p, &e));
+    Ok((read(path)?, read(&format!("{path}.pub"))?.trim_end().to_string()))
+}
+
 /// What it needs outside of the engine (the tests give their own).
 pub struct Host<'a> {
     pub engine: &'a Engine,
@@ -323,18 +331,12 @@ impl Host<'_> {
         let (e, said) = (self.engine, |e: EngineErr| e.to_string());
         let ctx = &ctx.with_timeout(BUILD_TAKES);
         let key = sys::join(&[work, "key"]);
-        let mut keys = vec![];
-        for path in [&key, &sys::join(&[work, "host_key"])] {
-            let args = ["-q", "-t", "ed25519", "-N", "", "-C", "limbo", "-f", path].map(String::from);
-            e.runner.run(ctx, "", "ssh-keygen", &args).map_err(|e| e.text)?;
-            let read = |p: &str| std::fs::read_to_string(p).map_err(|e| sys::go_path_error("open", p, &e));
-            keys.push((read(path)?, read(&format!("{path}.pub"))?.trim_end().to_string()));
-        }
-        m.provision.ssh_public_key = keys[0].1.clone();
+        m.provision.ssh_public_key = key_pair(e, ctx, &key)?.1;
+        let (host_key, _) = key_pair(e, ctx, &sys::join(&[work, "host_key"]))?;
         let (seed, iso) = (sys::join(&[work, "seed"]), m.provision.seed_iso.clone());
         if renewed {
             let public = &m.provision.ssh_public_key;
-            let files = [("authorized_keys", public.as_str()), ("root_key", public), ("host_key", &keys[1].0)];
+            let files = [("authorized_keys", public.as_str()), ("root_key", public), ("host_key", &host_key)];
             runs::pack_cd(e, ctx, &files, &seed, &iso).map_err(said)?;
         } else {
             runs::seed_iso(e, ctx, m, &seed, &iso).map_err(said)?;

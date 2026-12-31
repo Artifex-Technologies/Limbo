@@ -287,6 +287,7 @@ fn the_agent_socket_takes_share_dir() {
         licenses: None,
         settings: None,
         exchange: None,
+        views: None,
         kvm: || false,
     };
     let ask = |method: &str, path: &str, body: &str| {

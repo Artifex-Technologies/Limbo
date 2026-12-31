@@ -89,7 +89,12 @@ pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Body,
+    /// The connection stays open after the body, and this lives as long as whoever asked is there.
+    pub stays: Option<Stays>,
 }
+
+/// Asked again and again while a connection stays open: what is new to send (nothing: empty), or None to end it.
+pub type Stays = Box<dyn FnMut() -> Option<String> + Send>;
 
 impl Response {
     /// How long whoever asked may take to read it, when a short one has the time `short`.
@@ -113,6 +118,7 @@ impl Response {
             status,
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Body::Bytes(format!("{body}\n").into_bytes()),
+            stays: None,
         }
     }
     pub fn text(status: u16, body: &str) -> Response {
@@ -120,6 +126,7 @@ impl Response {
             status,
             headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into()), ("X-Content-Type-Options".into(), "nosniff".into())],
             body: Body::Bytes(body.as_bytes().to_vec()),
+            stays: None,
         }
     }
     pub fn header(&self, k: &str) -> Option<&str> {
@@ -278,7 +285,7 @@ pub fn write_response<W: Write>(mut w: W, req_method: &str, resp: Response) -> i
         Body::Bytes(b) => b.len() as u64,
         Body::File(_, n, _) => *n,
     };
-    if resp.header("Content-Length").is_none() {
+    if resp.stays.is_none() && resp.header("Content-Length").is_none() {
         head.push_str(&format!("Content-Length: {len}\r\n"));
     }
     head.push_str(&format!("Date: {}\r\nConnection: close\r\n\r\n", http_date()));
@@ -410,7 +417,7 @@ pub fn route<R: Copy>(routes: &[Route<R>], method: &str, raw_path: &str) -> Matc
 
 /// A redirect as Go's http.Redirect writes it.
 pub fn redirect(method: &str, to: &str) -> Response {
-    let mut r = Response { status: 307, headers: vec![("Location".into(), to.to_string())], body: Body::Bytes(Vec::new()) };
+    let mut r = Response { status: 307, headers: vec![("Location".into(), to.to_string())], body: Body::Bytes(Vec::new()), stays: None };
     if method == "GET" || method == "HEAD" {
         r.headers.insert(0, ("Content-Type".into(), "text/html; charset=utf-8".into()));
         r.body = Body::Bytes(format!("<a href=\"{}\">Temporary Redirect</a>.\n\n", html_escape(to)).into_bytes());
@@ -430,8 +437,13 @@ mod tests {
     fn a_file_has_the_time_of_a_slow_disk() {
         let short = Duration::from_secs(60);
         let of = |n: u64| {
-            Response { status: 200, headers: vec![], body: Body::File(std::fs::File::open("/dev/null").unwrap(), n, Box::new(())) }
-                .time(short)
+            Response {
+                status: 200,
+                headers: vec![],
+                body: Body::File(std::fs::File::open("/dev/null").unwrap(), n, Box::new(())),
+                stays: None,
+            }
+            .time(short)
         };
         assert_eq!([of(0), of(SLOWEST - 1), of(100 * SLOWEST)].map(|d| d.as_secs()), [60, 60, 160]);
         assert_eq!(Response::json(200, String::new()).time(short), short);

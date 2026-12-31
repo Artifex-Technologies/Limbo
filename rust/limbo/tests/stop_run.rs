@@ -120,6 +120,7 @@ fn host() -> Host {
         licenses: None,
         settings: None,
         exchange: None,
+        views: None,
         kvm: || false,
     };
     Host { dir: d, exec, events, runner, srv }

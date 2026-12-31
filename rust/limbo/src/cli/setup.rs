@@ -8,6 +8,7 @@ use super::flags::{parse_interspersed, FlagSet};
 use super::goexec;
 use crate::events::Recorder;
 use crate::image::Proofs;
+use crate::viewer::{self, Viewer};
 use crate::{engine, machine, runs, sys};
 use std::sync::Arc;
 
@@ -150,6 +151,23 @@ fn optional_lines(needs: &[(&str, &str, &str)], missing: &[(&str, &str, &str)], 
     needs.into_iter().map(line).collect()
 }
 
+/// The image that `limbo view` opens files in, which each computer makes for itself.
+fn viewer_line(file: &str) -> String {
+    let what = format!("{} files of strangers, each opened in a guest of its own (limbo view)", pad20("viewer-image"));
+    let note = match Viewer::load(file) {
+        Ok(Some(v)) => {
+            return optional_line(
+                std::path::Path::new(&v.image.path).exists(),
+                &what,
+                &format!("{what}: {} is gone (limbo viewer setup makes it anew)", v.image.path),
+            )
+        }
+        Ok(None) => format!("{what}: not made yet (limbo viewer setup)"),
+        Err(e) => format!("{what}: {e}"),
+    };
+    optional_line(false, &what, &note)
+}
+
 /// One line of an optional section: ok, or a note, never a failure.
 fn optional_line(good: bool, ok: &str, note: &str) -> String {
     if good {
@@ -225,7 +243,7 @@ pub fn doctor(io: &mut Io, images: bool) -> bool {
         }
     }
     let (some, windows) = (some_missing(), machine::missing());
-    let lines = optional_lines(&SOME_NEED, &some, "other guests need none") + &windows_lines(&windows);
+    let lines = optional_lines(&SOME_NEED, &some, "other guests need none") + &windows_lines(&windows) + &viewer_line(viewer::FILE);
     let _ = io.out.write_all(lines.as_bytes());
     let _ = writeln!(io.out, "\nSystem:");
     let mut check = |io: &mut Io, good: bool, okm: &str, bad: &str| {
@@ -410,6 +428,23 @@ mod tests {
         let some = optional_lines(&SOME_NEED, &SOME_NEED[2..3], "other guests need none");
         assert!(some.contains("  ok       qemu-ui-spice-core   the screen") && some.contains("  NOTE     waypipe "), "{some}");
         assert!(some.contains("not found: waypipe (sudo limbo setup installs the package; other guests need none)"), "{some}");
+    }
+
+    /// LIM-73: the image for files of strangers is made by the person, so its absence is said and is nothing wrong.
+    #[test]
+    fn doctor_says_whether_files_can_be_opened_in_a_guest() {
+        let file =
+            std::env::temp_dir().join(format!("limbo-viewer-{}-{}", std::process::id(), sys::rand_hex(6))).to_str().unwrap().to_string();
+        let what = "viewer-image         files of strangers, each opened in a guest of its own (limbo view)";
+        assert_eq!(viewer_line(&file), format!("  NOTE     {what}: not made yet (limbo viewer setup)\n"));
+        let word = |image: &str| {
+            format!(r#"{{"format":1,"types":[],"image":{{"path":"{image}","sha256":"0"}},"made":"2026-12-30","base":"Debian"}}"#)
+        };
+        std::fs::write(&file, word(&file)).unwrap();
+        assert_eq!(viewer_line(&file), format!("  ok       {what}\n"));
+        std::fs::write(&file, word("/nowhere/x.qcow2")).unwrap();
+        assert!(viewer_line(&file).contains("NOTE") && viewer_line(&file).contains("/nowhere/x.qcow2 is gone"));
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// LIM-59: a base image that nobody read is named, with how to have it checked, apart from the profiles that are not offered.

@@ -487,6 +487,7 @@ impl Host {
             licenses: None,
             settings: None,
             exchange: None,
+            views: None,
             kvm: || false,
         }
     }

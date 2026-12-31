@@ -925,11 +925,22 @@ impl Manager {
                 disposable: true,
                 ..Manifest::default()
             });
-            if self.engine.down_and_forget(&Ctx::background(), &mf, true).is_err() {
+            let down = self.engine.down_regardless(&Ctx::background(), &mf);
+            // (the guest of an open file, LIM-73: no run)
+            let work = sys::join(&[&dir, &id]);
+            if std::path::Path::new(&work).join(crate::views::MARK).exists() {
+                let _ = self.events.emit(events::VIEW_CLOSE, &id, crate::views::closed(&down));
+                if down.is_ok() {
+                    let _ = std::fs::remove_dir_all(&work);
+                    n += 1;
+                }
+                continue;
+            }
+            if down.is_err() {
                 let _ = self.events.emit(events::RUN_ERROR, &id, detail([("code", CODE_TEARDOWN_FAILED), ("during", "startup reap")]));
                 continue;
             }
-            let _ = std::fs::remove_dir_all(sys::join(&[&dir, &id]));
+            let _ = std::fs::remove_dir_all(&work);
             let _ = self.events.emit(events::RUN_ERROR, &id, detail([("code", CODE_GUEST_KILLED), ("during", "startup reap")]));
             n += 1;
         }

@@ -39,6 +39,11 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
             root(io, "install")?;
             install(image, sha256, build, io)
         }
+        // (limbo view --internet runs it)
+        ["open", key] => {
+            root(io, "open")?;
+            super::view::open_for(key, io)
+        }
         ["renew"] => {
             root(io, "renew")?;
             renew(io)

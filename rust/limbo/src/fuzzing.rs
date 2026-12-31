@@ -8,7 +8,7 @@ use crate::{flows, gojson, http, manifest};
 /// their tables (whatever the path, method or encoding).
 pub fn http_request(data: &[u8]) {
     let Ok(req) = http::read_request(data) else { return };
-    let s = api::Present { runs: true, samples: true, instances: true, licenses: true, exchange: true };
+    let s = api::Present { runs: true, samples: true, instances: true, licenses: true, exchange: true, views: true };
     for p in [Principal::Control, Principal::Agent] {
         let table = api::routes(p, s);
         if let http::Matched::Route(id, _) = http::route(&table, &req.method, &req.raw_path) {

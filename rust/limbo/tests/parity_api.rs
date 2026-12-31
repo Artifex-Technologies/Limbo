@@ -244,6 +244,7 @@ fn api_matches_go() {
         inst.holds = Some(store.clone());
         inst.events = Some(ev.clone());
         let srv = Server {
+            views: None,
             store: store.clone(),
             actions: actions.clone(),
             events: ev.clone(),

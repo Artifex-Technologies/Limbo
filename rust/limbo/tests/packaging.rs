@@ -105,4 +105,6 @@ fn throwaway_guests_end_before_the_memory_is_written_to_the_disk() {
     let service = read("limbo.service");
     assert!(!service.contains("ExecStop") && service.contains(" limbo-throwaway.service\n"));
     assert!(service.contains("\nMemorySwapMax=0\nLimitCORE=0\n"));
+    // LIM-73: longer than serve.rs waits for the guests of open files
+    assert!(service.contains("\nTimeoutStopSec=90\n"));
 }

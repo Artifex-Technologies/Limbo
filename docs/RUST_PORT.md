@@ -543,6 +543,9 @@ an answer) needs no entry when no fixture or case reaches it.
   `viewer.image`, `/var/lib/limbo/viewer.json` and the manifest keys `trim` (a Linux guest's deleted blocks leave its disk's
   file) and `background` (the guest runs in limbochores.slice): Go has none of them. A manifest without the keys is as before. `limbo doctor` has a line each for `qemu-ui-spice-core`, `qemu-audio-spice`,
   `waypipe` and `cryptsetup`, and `limbo setup` installs them; the doctor and setup cases check that on the Rust side, as with `edk2-ovmf`.
+- 2026-12-30, `limbo view [--internet] FILE` (LIM-73, docs/ARCHITECTURE.md "A stranger's file in a guest of its own"), the events
+  `view.open` and `view.close`, and the route `POST /v1/views` on user.sock and admin.sock, whose connection stays open: Go has none of
+  them. `limbo viewer open` is started by `limbo view --internet` behind the password window and stands in no usage.
 
 ## The switch: why not a week of shadow mode
 

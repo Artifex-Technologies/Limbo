@@ -25,5 +25,6 @@ pub mod setup;
 pub mod tabw;
 pub mod text;
 pub mod url;
+pub mod view;
 pub mod viewer;
 pub mod wine;

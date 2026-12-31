@@ -235,17 +235,28 @@ pub fn view(name: &str, socket: Option<&crate::wine::wayland::Context>) -> Resul
 /// A desktop notification (`limbo instance open` started from the app list, where no terminal shows its refusals). Best
 /// effort: without notify-send the message is only on stderr, as from a terminal.
 pub fn notify(summary: &str, body: &str) {
+    let body = plain(body);
     let _ = Command::new("notify-send")
-        .args(["--app-name=Limbo", "--icon=computer", "--", summary, body])
+        .args(["--app-name=Limbo", "--icon=computer", "--", summary, &body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 }
 
+/// A notification's text may have markup, links too, and what is told can come from a stranger's file name or from within a guest.
+fn plain(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strangers_words_are_no_markup_in_a_notification() {
+        assert_eq!(plain("\"<a href='x'>A & B</a>\" is not a file"), "\"&lt;a href='x'&gt;A &amp; B&lt;/a&gt;\" is not a file");
+    }
 
     fn g(display: bool, hold: Option<&str>, running: bool, kind: &str) -> Guest {
         Guest {

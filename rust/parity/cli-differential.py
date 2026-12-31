@@ -1029,6 +1029,8 @@ def setup_cases():
                 for p in only_ours:
                     if f"\n  {'NOTE' if p in lacks else 'ok  '}     {p} " not in stdout.split("\nSystem:")[0]:
                         bad.append(f"no line for {p}")
+                if "\n  NOTE     viewer-image " not in stdout.split("\nSystem:")[0]:
+                    bad.append("no line for viewer-image")
             log = os.path.join(work, "calls.log")
             for line in open(log).read().splitlines() if os.path.exists(log) else []:
                 if line.startswith("pacman ") and [p for p in only_ours if p in line.split()] != lacks:
@@ -1036,7 +1038,7 @@ def setup_cases():
             return bad
         return check
 
-    ours = "|".join(only_ours)
+    ours = "|".join(only_ours + ("viewer-image",))
     windows_norm = [(rf"  (ok  |NOTE)     ({ours}) [^\n]*\n", ""), (rf" ({ours})\b", ""),
                     # doctor's flag --images (LIM-59), which Go's does not have
                     (r"  -images\n    \t[^\n]*\n", "")]
@@ -2301,7 +2303,7 @@ INTENDED = [
      "virtio-win fetch keeps\n", ""),
     # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md) limbo disks (LIM-71, 2026-12-30) and limbo new and limbo viewer (LIM-72 and LIM-73, the same day)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE"),
-    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo serve | limbo quarantine"),
+    ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo view [--internet] FILE | limbo serve | limbo quarantine"),
 ]
 # An answer file without a license has an empty key, and limbo seed says what Setup then installs and that only root can look
 # for a license; the first-logon script begins with the end of the automatic sign-in, which Go's text does not have, so it is

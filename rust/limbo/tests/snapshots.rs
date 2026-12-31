@@ -37,7 +37,7 @@ const SNAPSHOT_ROUTES: [R; 4] = [R::ListSnapshots, R::TakeSnapshot, R::RestoreSn
 
 #[test]
 fn the_snapshot_routes_are_the_persons_and_roots_only() {
-    let all = Present { runs: true, samples: true, instances: true, licenses: true, exchange: true };
+    let all = Present { runs: true, samples: true, instances: true, licenses: true, exchange: true, views: true };
     for p in [Principal::User, Principal::Admin] {
         let ids: Vec<R> = api::routes(p, all).iter().map(|r| r.id).collect();
         assert!(SNAPSHOT_ROUTES.iter().all(|r| ids.contains(r)), "{p:?}");
@@ -69,6 +69,7 @@ fn a_restore_needs_its_confirmation() {
         licenses: None,
         settings: Some(Arc::new(File(Mutex::new(Settings { ask_password: false, ..Default::default() })))),
         exchange: None,
+        views: None,
         kvm: || false,
     };
     let ask = |p: Principal, method: &str, path: &str, body: &str| {
