@@ -1399,12 +1399,16 @@ impl Server {
             views.open(&r.key, internet, &by).map_err(fail_with)
         });
         match opened {
-            Ok(mut open) => Response {
-                status: 200,
-                headers: vec![("Content-Type".into(), "application/x-ndjson".into())],
-                body: Body::Bytes(std::mem::take(&mut open.line).into_bytes()),
-                stays: Some(Box::new(move || open.look())),
-            },
+            Ok(mut open) => {
+                let first = std::mem::take(&mut open.line);
+                let mut open = Some(open);
+                Response {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/x-ndjson".into())],
+                    body: Body::Bytes(first.into_bytes()),
+                    stays: Some(Box::new(move |over| if over { open.take().map(|o| o.close()) } else { open.as_mut()?.look() })),
+                }
+            }
             Err(f) => {
                 let (st, body) = error_body(&f);
                 Response::json(st, body)

@@ -14,7 +14,7 @@ use crate::osuser;
 use crate::quarantine;
 use crate::viewer::{self, Viewer};
 use crate::wine::record::clean;
-use crate::{manifest, marks, sys};
+use crate::{manifest, marks, sys, views};
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -22,7 +22,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -130,6 +130,32 @@ pub(super) fn with_file(
     news: &Receiver<News>,
     step: &mut dyn FnMut(&str),
 ) -> Result<(At, Box<dyn Send>), String> {
+    let (at, held) = started(keys, internet, tell, news, step)?;
+    let put = format!("umask 077 && cat > \"$HOME/\"{0} && chmod 400 \"$HOME/\"{0}", quoted(name));
+    let mut ssh = Command::new("ssh");
+    ssh.args(keys.ssh(&at)).arg(put).stdin(content).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut ssh = Window::start(ssh)?;
+    let mut dangerous = false;
+    let end = ssh.wait(news, None, &mut |what| {
+        dangerous |= matches!(what, News::Held(_));
+        !dangerous
+    })?;
+    let end = end.ok_or(if dangerous { HELD_BEFORE } else { STOPPED })?;
+    if !end.success() {
+        return Err(format!("the file could not be handed to the guest: {}", ssh.said()));
+    }
+    step("it has the file");
+    Ok((at, held))
+}
+
+/// Starts a guest that answers: where it is, and what it lives by.
+pub(super) fn started(
+    keys: &Keys,
+    internet: bool,
+    tell: &Sender<News>,
+    news: &Receiver<News>,
+    step: &mut dyn FnMut(&str),
+) -> Result<(At, Box<dyn Send>), String> {
     // (the password can take its time, and a signal must end that too)
     let (key, answer) = (keys.make()?, tell.clone());
     std::thread::spawn(move || {
@@ -148,20 +174,6 @@ pub(super) fn with_file(
     keys.pin(&at)?;
     answers(&at, news)?;
     step("it answers");
-    let put = format!("umask 077 && cat > \"$HOME/\"{0} && chmod 400 \"$HOME/\"{0}", quoted(name));
-    let mut ssh = Command::new("ssh");
-    ssh.args(keys.ssh(&at)).arg(put).stdin(content).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut ssh = Window::start(ssh)?;
-    let mut dangerous = false;
-    let end = ssh.wait(news, None, &mut |what| {
-        dangerous |= matches!(what, News::Held(_));
-        !dangerous
-    })?;
-    let end = end.ok_or(if dangerous { HELD_BEFORE } else { STOPPED })?;
-    if !end.success() {
-        return Err(format!("the file could not be handed to the guest: {}", ssh.said()));
-    }
-    step("it has the file");
     Ok((at, held))
 }
 
@@ -324,7 +336,9 @@ fn at(line: &str) -> Result<At, String> {
 pub(super) enum News {
     /// A signal: this process is to end.
     Stop,
-    /// The service's connection is closed: the guest is gone.
+    /// The service has taken the guest down.
+    Down,
+    /// The service's connection is closed.
     Gone,
     /// Its hold's level.
     Held(String),
@@ -333,6 +347,16 @@ pub(super) enum News {
     Guest(Result<Guest, String>),
     /// What the guest sends is of no use (cli/harmless.rs).
     Useless,
+}
+
+/// This side of the service's connection. Once it is closed the service takes the guest down, says so ([`News::Down`]) and
+/// closes its own ([`News::Gone`]).
+struct Held(UnixStream);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
 }
 
 /// The connection that the guest lives by.
@@ -368,7 +392,7 @@ impl Guest {
             r.read_line(&mut line).map_err(failed)?;
         }
         if status == "200" {
-            return Ok(Guest { lines: Box::new(r), held: Box::new(s) });
+            return Ok(Guest { lines: Box::new(r), held: Box::new(Held(s)) });
         }
         let mut body = vec![];
         let _ = r.take(64 << 10).read_to_end(&mut body);
@@ -408,6 +432,8 @@ impl Guest {
             while self.lines.read_line(&mut line).is_ok_and(|n| n > 0) {
                 if let Some(level) = text(&line, "held") {
                     let _ = tell.send(News::Held(level));
+                } else if line == views::GONE {
+                    let _ = tell.send(News::Down);
                 }
                 line.clear();
             }
@@ -602,10 +628,15 @@ impl Window {
                 let mut b = vec![];
                 let _ = (&mut e).take(8 << 10).read_to_end(&mut b);
                 let _ = std::io::copy(&mut e, &mut std::io::sink());
-                clean(String::from_utf8_lossy(&b).trim_end().replace('\n', "; ").as_bytes(), 500)
+                clean(String::from_utf8_lossy(&b).trim_end().replace('\r', "").replace('\n', "; ").as_bytes(), 500)
             })
         });
         Ok(Window { child, guard, said })
+    }
+
+    /// What it is told, for whoever asks first.
+    pub(super) fn input(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
     }
 
     /// What it prints, for whoever asks first.
@@ -623,13 +654,31 @@ impl Window {
         self.said.take().and_then(|t| t.join().ok()).unwrap_or_default()
     }
 
+    /// Ends it, unless it has ended: what it printed as its error.
+    pub(super) fn stop(mut self) -> String {
+        let said = self.said.take();
+        drop(self);
+        said.and_then(|t| t.join().ok()).unwrap_or_default()
+    }
+
+    /// How it ends, when it does within that time.
+    pub(super) fn ends(&mut self, within: Duration) -> Option<ExitStatus> {
+        let by = Instant::now() + within;
+        loop {
+            match self.child.try_wait() {
+                Ok(None) if Instant::now() < by => std::thread::sleep(Duration::from_millis(10)),
+                r => return r.ok().flatten(),
+            }
+        }
+    }
+
     /// Until it ends (how), or this is told to stop, by a signal or by `tell` (None). `shows`: it is a window's, which has to be there within that time.
     pub(super) fn wait(
         &mut self,
         news: &Receiver<News>,
         shows: Option<Duration>,
         tell: &mut dyn FnMut(News) -> bool,
-    ) -> Result<Option<std::process::ExitStatus>, String> {
+    ) -> Result<Option<ExitStatus>, String> {
         let mut by = shows.map(|s| Instant::now() + s);
         loop {
             if let Some(end) = self.child.try_wait().map_err(|e| sys::go_err(&e))? {

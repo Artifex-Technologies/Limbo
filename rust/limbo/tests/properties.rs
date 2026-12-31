@@ -154,6 +154,15 @@ fn fuzz_harmless_smoke() {
 }
 
 #[test]
+fn fuzz_harmless_text_smoke() {
+    let head = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n";
+    let row = |level: u32, at: &str, text: &str| format!("{level}\t1\t1\t1\t1\t1\t{at}\t96.5\t{text}\n");
+    let line = row(4, "0\t0\t90\t20", "") + &row(5, "1\t2\t30\t9", "https://a.example/") + &row(5, "40\t2\t30\t9", "שלום");
+    let seeds = [format!("{head}{line}"), format!("{head}{}", row(5, "9\t9\t9\t9", "WWW.Ａ＠b"))];
+    smoke(fuzzing::harmless_text, &[seeds[0].as_bytes(), seeds[1].as_bytes()]);
+}
+
+#[test]
 fn fuzz_sinkhole_smoke() {
     smoke(
         fuzzing::sinkhole,

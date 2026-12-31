@@ -1,0 +1,13 @@
+#!/bin/sh
+# The words on a page's picture, which comes in, as tesseract's table: for a harmless copy with text (src/harmless/text.rs).
+# $1: dots per inch, $2: the most seconds.
+export LC_ALL=C OMP_THREAD_LIMIT=1
+# (Latin first, else its letters are taken for the other script's that look the same. What build.sh installed for a script begins with a
+# capital, what is for one language does not)
+all=Latin
+for f in /usr/share/tesseract-ocr/*/tessdata/[A-Z]*.traineddata; do
+	f=${f##*/}
+	[ "$f" = Latin.traineddata ] || all=$all+${f%.traineddata}
+done
+# (no exec: ssh would take the signal that a crash ends with for a broken connection)
+timeout "$2" tesseract - - -l "$all" --dpi "$1" --psm 3 tsv

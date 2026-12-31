@@ -25,6 +25,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "harmless_text"
+path = "fuzz_targets/harmless_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_request"
 path = "fuzz_targets/http_request.rs"
 test = false

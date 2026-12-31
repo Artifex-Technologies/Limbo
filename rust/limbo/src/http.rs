@@ -93,8 +93,9 @@ pub struct Response {
     pub stays: Option<Stays>,
 }
 
-/// Asked again and again while a connection stays open: what is new to send (nothing: empty), or None to end it.
-pub type Stays = Box<dyn FnMut() -> Option<String> + Send>;
+/// Asked again and again while a connection stays open: what is new to send (nothing: empty), or None to end it. And once with `true` when it
+/// ends, whoever ended it: the last to be sent.
+pub type Stays = Box<dyn FnMut(bool) -> Option<String> + Send>;
 
 impl Response {
     /// How long whoever asked may take to read it, when a short one has the time `short`.

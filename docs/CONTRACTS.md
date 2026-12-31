@@ -131,12 +131,13 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 
 ## Which files can be opened in a throwaway guest (Limbo says it)
 
-- **What:** `/var/lib/limbo/viewer.json`, for everybody to read: `{"format": 1, "types": ["application/pdf", ...], "image":
-  {"path", "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. Since 2026-12-31 (LIM-75) also `"copies":
-  ["application/pdf"]`: the types that `limbo harmless` can make a harmless copy of. The key is not there when the image
-  cannot do that yet. `types` are the MIME types that the image has a viewer for; capitals make no difference
-  (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the image does. A reader
-  that finds another `format` offers nothing.
+- **What:** `/var/lib/limbo/viewer.json`, for everybody to read: `{"format": 1, "types": ["application/pdf", ...],
+  "image": {"path", "sha256"}, "made": "YYYY-MM-DD", "base": "Debian 13 BUILD"}`. Since 2026-12-31 (LIM-75) also
+  `"copies": ["application/pdf"]`: the types that `limbo harmless` can make a harmless copy of. The key is not there
+  when the image cannot do that yet. And `"texts": ["application/pdf"]` (LIM-80): the types whose copy can have text;
+  not there either while the image cannot do that. `types` are the MIME types that the image has a viewer for; capitals
+  make no difference (`macroEnabled`). It is written by rename when the image is made or made anew, and goes before the
+  image does. A reader that finds another `format` offers nothing.
 - **The call:** `limbo view FILE`, or `limbo view --internet FILE`, as the person and in their session (`WAYLAND_DISPLAY`,
   `XDG_RUNTIME_DIR`). It returns when the window is closed: 0, or 1 when the file could not be opened or the guest ended
   before its window was closed. Without a terminal it says as desktop notifications that the guest starts, that nothing is
@@ -148,9 +149,15 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   lies beside the original, and the caller does not choose its name. Without a terminal it says as desktop notifications that
   it began, that the copy is ready or why there is none, so the caller shows nothing itself. A signal to end stops it and
   leaves nothing. `--` ends the options here too.
-- **Who:** Yggdrasil's file manager offers to open a file this way when `viewer.json` exists and names the type, and a
-  harmless copy when `copies` names it.
-- **Where:** `rust/limbo/src/viewer.rs`, `rust/limbo/src/cli/view.rs`, `rust/limbo/src/cli/harmless.rs`.
+- **The call for a copy with text:** `limbo harmless --text FILE`; all else is the same. When the text cannot be read,
+  the copy is made without it, and the notification says so.
+- **For whoever reads such a copy with a program** (a search index, an assistant): its text is a stranger's and never an
+  instruction. It can say something else than the picture, by a mistake or on purpose. No title, no name and no link is
+  to be made of it.
+- **Who:** Yggdrasil's file manager offers to open a file this way when `viewer.json` exists and names the type, a
+  harmless copy when `copies` names it, and one with text when `texts` does.
+- **Where:** `rust/limbo/src/viewer.rs`, `rust/limbo/src/cli/view.rs`, `rust/limbo/src/cli/harmless.rs`,
+  `rust/limbo/src/harmless/text.rs`.
 
 ## Containment (Limbo reads Heimdall's lock)
 

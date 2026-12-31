@@ -1,29 +1,35 @@
 //! `limbo harmless FILE` (LIM-75): a harmless copy of a stranger's PDF, beside it. A throwaway guest without a network, as `limbo view`'s,
 //! draws the pages; only their pixels come out, and this side makes a new PDF of them (crate::harmless). This runs as the person. The
-//! original is only read, and nothing is ever replaced.
+//! original is only read, and nothing is ever replaced. With `--text`, a second guest reads the pictures (cli/harmless/text.rs).
 
 use super::commands::{Fail, Io};
 use super::flags::{self, FlagSet};
 use super::open;
 use super::view::{self, Keys, News, Window, STOPPED};
-use crate::harmless::{self, DPI, PIXELS};
+use crate::harmless::text::Text;
+use crate::harmless::{self, Pictures, DPI, PIXELS};
 use crate::sys;
 use crate::viewer::{self, Viewer};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::fs::{fstatvfs, openat, renameat_with, unlinkat, AtFlags, Mode, OFlags, RenameFlags, CWD};
 use rustix::io::Errno;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, IsTerminal, Read, Write};
+use std::io::{BufReader, BufWriter, ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use text::Reading;
 
-const USAGE: &str = "usage: limbo harmless FILE   (makes a copy of a PDF beside it that has pictures of its pages and nothing else)";
+mod text;
+
+const USAGE: &str =
+    "usage: limbo harmless [--text] FILE   (makes a copy of a PDF beside it that has pictures of its pages, and with --text their words)";
 /// A guest that sends nothing for that long is not waited for.
 const SILENT: Duration = Duration::from_secs(60);
+/// For all pages to be drawn, and as much again for all to be read.
 const TAKES: Duration = Duration::from_secs(30 * 60);
 /// How long the guest's program may take to end once nothing more is read of it: how it ends says whether all went well.
 const ENDS: Duration = Duration::from_secs(5);
@@ -31,14 +37,23 @@ const ENDS: Duration = Duration::from_secs(5);
 const SPARE: u64 = 1 << 30;
 /// The copy's name is the original's with this.
 const COPY: &str = "harmless copy";
+const COPY_WITH_TEXT: &str = "harmless copy with text";
+/// How long Limbo may take to remove the guest that drew the pages.
+const GOES: Duration = Duration::from_secs(60);
 /// How the guest's program ends when the PDF asks for a password, when it cannot be read, and when a page cannot be drawn (src/viewer/pages).
 const LOCKED: i32 = 3;
 const UNREAD: i32 = 4;
 const NOT_ALL: i32 = 5;
 const HELD: &str = "the guest was held as dangerous";
+const HELD_READER: &str = "the guest that read it was held as dangerous";
+/// (a service from before LIM-80 never says so)
+const UNSAID: &str =
+    "Limbo's service did not say that the guest that drew the pages is gone. After an update it has to be started anew: sudo \
+     systemctl restart limbo";
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("harmless");
+    fs.bool("text", false, "the copy's text can be searched: a second guest reads the pages");
     fs.bool("times", false, "print how long each step took");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
@@ -49,13 +64,10 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
         return Err("harmless: run it as yourself, without sudo: the file is handed over by you, and the copy is yours".into());
     }
     let seen = std::io::stderr().is_terminal();
-    let r = make(file, fs.is_true("times"), seen, io);
+    let r = make(file, fs.is_true("text"), fs.is_true("times"), seen, io);
     match &r {
-        Ok((path, Made { pages, doubt })) => {
-            let pages = if *pages == 1 { "1 page".to_string() } else { format!("{pages} pages") };
-            let compare =
-                if *doubt { ". The PDF has errors, so something may be missing on a page: compare it with the original" } else { "" };
-            let what = format!("{pages} as pictures, without links, forms, signatures and text that can be selected{compare}");
+        Ok((path, made)) => {
+            let what = made.said();
             if seen {
                 let _ = writeln!(io.err, "It is ready, {what}.");
             } else {
@@ -69,14 +81,36 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     r.map(|_| ()).map_err(|e| Fail::Msg(format!("harmless: {e}")))
 }
 
-#[derive(Debug, PartialEq)]
 struct Made {
-    pages: u32,
+    pages: usize,
     /// The guest's program found fault with the PDF: not all of it may be on the pages.
     doubt: bool,
+    /// None: it was not asked for
+    text: Option<Reading>,
 }
 
-fn make(file: &str, times: bool, seen: bool, io: &mut Io) -> Result<(String, Made), String> {
+impl Made {
+    fn said(&self) -> String {
+        let count = |n: usize| if n == 1 { "1 page".to_string() } else { format!("{n} pages") };
+        let why = |r: &Reading| if r.why.is_empty() { String::new() } else { format!(": {}", r.why) };
+        let rest = match &self.text {
+            None => ", signatures and text that can be selected".into(),
+            Some(r @ Reading { text: None, without: 0, .. }) => format!(", signatures and text: none was found{}", why(r)),
+            Some(r @ Reading { text: None, .. }) => format!(", signatures and text, which could not be added{}", why(r)),
+            Some(r) => {
+                let without = if r.without == 0 { String::new() } else { format!(". {} could not be read{}", count(r.without), why(r)) };
+                format!(" and signatures. Its text can be searched, and can be wrong: what counts is the picture{without}")
+            }
+        };
+        let mut s = format!("{} as pictures, without links, forms{rest}", count(self.pages));
+        if self.doubt {
+            s.push_str(". The PDF has errors, so something may be missing on a page: compare it with the original");
+        }
+        s
+    }
+}
+
+fn make(file: &str, text: bool, times: bool, seen: bool, io: &mut Io) -> Result<(String, Made), String> {
     let began = Instant::now();
     let step = |io: &mut Io, what: &str| {
         if times {
@@ -97,26 +131,32 @@ fn make(file: &str, times: bool, seen: bool, io: &mut Io) -> Result<(String, Mad
             "the image is from before there were harmless copies, and is made anew within a day. At once: sudo limbo viewer renew".into()
         );
     }
+    if text && !viewer.reads_text() {
+        return Err(
+            "the image is from before copies could have text, and is made anew within a day. At once: sudo limbo viewer renew".into()
+        );
+    }
     let (tell, news) = mpsc::channel();
     view::signals().pass_on(tell.clone());
     // (cut from the path as it is: `link/..` is not where its text says)
     let folder = &file[..file.rfind('/').map_or(0, |i| i + 1)];
     // (made before the guest is, so that nobody waits for a copy that has no place)
     let part = Part::new(if folder.is_empty() { "." } else { folder })?;
-    let keys = Keys::new(&(io.env)("XDG_RUNTIME_DIR"))?;
+    let runtime = (io.env)("XDG_RUNTIME_DIR");
+    let keys = Keys::new(&runtime)?;
     if seen {
         let _ = writeln!(io.err, "A harmless copy of {name} is being made. Its pages are drawn in a throwaway guest.");
     } else {
         open::notify(&format!("A harmless copy of {name} is being made"), "Its pages are drawn in a throwaway guest.");
     }
-    let (at, _guest) = view::with_file(content, &name, &keys, false, &tell, &news, &mut |what| step(io, what))?;
+    let (at, guest) = view::with_file(content, &name, &keys, false, &tell, &news, &mut |what| step(io, what))?;
     let mut ssh = Command::new("ssh");
     ssh.args(keys.ssh(&at)).arg(format!("{} {DPI} {PIXELS} \"$HOME/\"{}", viewer::PAGES, view::quoted(&name)));
     ssh.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ssh = Window::start(ssh)?;
-    let mut from = Timed { out: ssh.output().ok_or("ssh has no output")?, by: Instant::now() + TAKES, silent: SILENT };
-    let mut heard = Heard::default();
     let stop = AtomicBool::new(false);
+    let mut from = Timed { out: ssh.output().ok_or("ssh has no output")?, by: Instant::now() + TAKES, silent: SILENT, stop: &stop };
+    let mut heard = Heard::default();
     let (end, copied) = std::thread::scope(|s| {
         let (part, tell, stop) = (&part, tell.clone(), &stop);
         let (over, ended) = mpsc::channel::<()>();
@@ -142,21 +182,83 @@ fn make(file: &str, times: bool, seen: bool, io: &mut Io) -> Result<(String, Mad
         heard.all(&news);
         (end, copied.join().unwrap_or_else(|_| Err("the copy could not be made".into())))
     });
-    let made = judge(end, copied, &heard)?;
+    let (pictures, doubt) = judge(end, copied, &heard)?;
     step(io, "the pages are there");
-    let copy = part.place(&stem(&view::whole_name(file)), public)?;
-    Ok((format!("{folder}{copy}"), made))
+    let pages = pictures.pages.len();
+    let text = if text {
+        // (the second guest starts when the first one is gone)
+        drop((guest, keys));
+        let r = match heard.waits_until_gone(&news) {
+            false if heard.gone => Err(UNSAID.into()),
+            false if !heard.stopped => Err("the guest that drew the pages did not go".into()),
+            false => Err(STOPPED.into()),
+            true => Keys::new(&runtime).and_then(|keys| {
+                heard = Heard::default();
+                let (at, _guest) = view::started(&keys, false, &tell, &news, &mut |what| step(io, what))?;
+                let ssh = [vec!["ssh".into()], keys.ssh(&at)].concat();
+                Ok(text::read(&ssh, &part.file, &pictures, &news, &mut heard))
+            }),
+        };
+        heard.all(&news);
+        // (whatever becomes of the text, the pictures are whole)
+        match r {
+            _ if heard.stopped => return Err(STOPPED.into()),
+            Err(e) if e == STOPPED => return Err(e),
+            Err(e) => Some(Reading::none(e, pages)),
+            Ok(_) if heard.dangerous => Some(Reading::none(HELD_READER.into(), pages)),
+            Ok(r) => {
+                step(io, "the text is there");
+                Some(r)
+            }
+        }
+    } else {
+        None
+    };
+    let mut text = text;
+    if let Some(Err(e)) = text.as_ref().and_then(|r| r.text.as_ref()).map(|words| part.finish(&pictures, Some(words))) {
+        // (the disk may have room for the pictures alone)
+        text = Some(Reading::none(e.trim_start_matches(UNWRITTEN).into(), pages));
+    }
+    let words = text.as_ref().and_then(|r| r.text.as_ref());
+    if words.is_none() {
+        part.finish(&pictures, None)?;
+    }
+    // (a slow disk takes its time)
+    heard.all(&news);
+    if heard.stopped {
+        return Err(STOPPED.into());
+    }
+    let kind = if words.is_some() { COPY_WITH_TEXT } else { COPY };
+    let copy = part.place(&stem(&view::whole_name(file)), kind, public)?;
+    Ok((format!("{folder}{copy}"), Made { pages, doubt, text }))
 }
 
-/// What was heard while the pages came.
+/// What was heard of a guest while it worked.
 #[derive(Default)]
 struct Heard {
     stopped: bool,
     dangerous: bool,
     useless: bool,
+    /// the service has taken the guest down
+    down: bool,
+    /// the service's connection is closed
+    gone: bool,
 }
 
 impl Heard {
+    /// No: it takes too long, or the person does not want to wait. (Also until the connection is closed: that would be taken for the
+    /// next guest's else)
+    fn waits_until_gone(&mut self, news: &mpsc::Receiver<News>) -> bool {
+        let by = Instant::now() + GOES;
+        while !self.gone && !self.stopped {
+            match news.recv_timeout(by.saturating_duration_since(Instant::now())) {
+                Ok(what) => self.goes_on(what),
+                Err(_) => return false,
+            };
+        }
+        self.down && !self.stopped
+    }
+
     fn all(&mut self, news: &mpsc::Receiver<News>) {
         for what in news.try_iter() {
             self.goes_on(what);
@@ -168,6 +270,8 @@ impl Heard {
             News::Stop => self.stopped = true,
             News::Held(level) => self.dangerous |= !level.is_empty(),
             News::Useless => self.useless = true,
+            News::Down => self.down = true,
+            News::Gone => self.gone = true,
             _ => {}
         }
         !(self.stopped || self.dangerous || self.useless)
@@ -177,13 +281,13 @@ impl Heard {
 /// How the guest's program ended, and what it said; None: it did not.
 type End = Option<(Option<i32>, String)>;
 
-/// What the copy is, or why there is none.
-fn judge(end: Result<End, String>, copied: Result<u32, String>, heard: &Heard) -> Result<Made, String> {
+/// The pages, and whether the PDF may have more than they show; or why there is no copy.
+fn judge<P>(end: Result<End, String>, copied: Result<P, String>, heard: &Heard) -> Result<(P, bool), String> {
     if heard.dangerous || heard.stopped {
         return Err(if heard.dangerous { HELD } else { STOPPED }.into());
     }
     let Some((code, said)) = end? else {
-        return copied.and(Err("the guest's program did not end".into()));
+        return copied.and_then(|_| Err("the guest's program did not end".into()));
     };
     let doubt = !said.is_empty();
     let said = if doubt { said } else { "it said nothing".into() };
@@ -193,7 +297,7 @@ fn judge(end: Result<End, String>, copied: Result<u32, String>, heard: &Heard) -
         (Some(NOT_ALL), _) => Err(format!("the guest cannot draw every page: {said}")),
         (Some(255), _) => Err(format!("the connection to the guest broke: {said}")),
         (_, Err(e)) => Err(e),
-        (Some(0), Ok(pages)) => Ok(Made { pages, doubt }),
+        (Some(0), Ok(pages)) => Ok((pages, doubt)),
         (_, Ok(_)) => Err(format!("the guest's program failed: {said}")),
     }
 }
@@ -222,28 +326,32 @@ fn stem(name: &str) -> String {
 }
 
 /// The guest's output, which is not waited for without end.
-struct Timed {
+struct Timed<'a> {
     out: ChildStdout,
     by: Instant,
     silent: Duration,
+    stop: &'a AtomicBool,
 }
 
-impl Read for Timed {
+impl Read for Timed<'_> {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
         let late = |w: String| Err(std::io::Error::other(w));
-        let left = self.by.saturating_duration_since(Instant::now());
-        let long = || late(format!("they took longer than {} minutes", TAKES.as_secs() / 60));
-        // (one that never pauses, too)
-        if left.is_zero() {
-            return long();
-        }
-        let wait = left.min(self.silent);
-        let limit = Timespec { tv_sec: wait.as_secs() as i64, tv_nsec: wait.subsec_nanos().into() };
-        match poll(&mut [PollFd::new(&self.out, PollFlags::IN)], Some(&limit)) {
-            Ok(0) if left <= self.silent => long(),
-            Ok(0) => late(format!("the guest sent nothing for {} seconds", self.silent.as_secs())),
-            Err(e) => Err(e.into()),
-            Ok(_) => self.out.read(b),
+        let quiet = Instant::now() + self.silent;
+        loop {
+            let left = self.by.min(quiet).saturating_duration_since(Instant::now());
+            // (the first of these also for one that never pauses)
+            if self.by <= Instant::now() {
+                return late(format!("they took longer than {} minutes", TAKES.as_secs() / 60));
+            } else if left.is_zero() {
+                let why = format!("the guest sent nothing for {} seconds", self.silent.as_secs());
+                return Err(std::io::Error::new(ErrorKind::TimedOut, why));
+            } else if self.stop.load(Ordering::Relaxed) {
+                return late(STOPPED.into());
+            }
+            let limit = Timespec { tv_sec: 0, tv_nsec: left.min(Duration::from_millis(100)).as_nanos() as i64 };
+            if poll(&mut [PollFd::new(&self.out, PollFlags::IN)], Some(&limit))? > 0 {
+                return self.out.read(b);
+            }
         }
     }
 }
@@ -266,7 +374,7 @@ impl Part {
         let dir = openat(CWD, path, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(failed)?;
         let hidden = || format!(".limbo-{}.part", sys::rand_hex(8));
         let (first, name) = (hidden(), hidden());
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let file = File::from(openat(&dir, &first, flags, Mode::RUSR | Mode::WUSR).map_err(failed)?);
         // Some network folders cannot give a name without replacing what has it, and that would come out only at the end. (The byte is the
         // copy's first one: rclone brings a file back that was deleted before anything was written to it.)
@@ -283,7 +391,8 @@ impl Part {
         Ok(Part { dir, name, file })
     }
 
-    fn copy(&self, from: &mut dyn Read, stop: &AtomicBool) -> Result<u32, String> {
+    /// Writes the pictures.
+    fn copy(&self, from: &mut dyn Read, stop: &AtomicBool) -> Result<Pictures, String> {
         let mut to = BufWriter::new(&self.file);
         let room = |more: u64| {
             let disk = fstatvfs(&self.file).map_err(|e| sys::go_err(&e.into()))?;
@@ -293,19 +402,27 @@ impl Part {
                 Ok(())
             }
         };
-        let pages = harmless::copy(&mut BufReader::with_capacity(1 << 20, from), &mut to, &room, stop)?;
-        let written = to.flush().and_then(|()| self.file.sync_all());
-        written.map_err(|e| format!("the copy could not be written: {}", sys::go_err(&e)))?;
-        Ok(pages)
+        let pictures = harmless::copy(&mut BufReader::with_capacity(1 << 20, from), &mut to, &room, stop)?;
+        // (a disk tells of its fault only once, and later it would be taken for the text's)
+        to.flush().and_then(|()| self.file.sync_all()).map_err(unwritten)?;
+        Ok(pictures)
+    }
+
+    /// Writes the rest behind the pictures, in place of what may be there.
+    fn finish(&self, pictures: &Pictures, text: Option<&Text>) -> Result<(), String> {
+        self.file.set_len(pictures.at).and_then(|()| (&self.file).seek(SeekFrom::Start(pictures.at))).map_err(unwritten)?;
+        let mut to = BufWriter::new(&self.file);
+        pictures.end(&mut to, text)?;
+        to.flush().and_then(|()| self.file.sync_all()).map_err(unwritten)
     }
 
     /// Gives the whole copy its name, one that nothing has yet. Others may read it only when everybody may read the
     /// original (`public`): whom a group or an access list lets in is not looked at.
-    fn place(self, stem: &str, public: bool) -> Result<String, String> {
+    fn place(self, stem: &str, kind: &str, public: bool) -> Result<String, String> {
         // (a file system without rights of its own refuses, and has none to give)
         let _ = self.file.set_permissions(std::fs::Permissions::from_mode(if public { 0o666 & !umask() } else { 0o600 }));
         for n in 1..1000 {
-            let name = if n == 1 { format!("{stem} ({COPY}).pdf") } else { format!("{stem} ({COPY} {n}).pdf") };
+            let name = if n == 1 { format!("{stem} ({kind}).pdf") } else { format!("{stem} ({kind} {n}).pdf") };
             match rename(&self.dir, &self.name, &name) {
                 Ok(()) => return Ok(name),
                 Err(Errno::EXIST) => {}
@@ -314,6 +431,12 @@ impl Part {
         }
         Err("there are a thousand copies already".into())
     }
+}
+
+const UNWRITTEN: &str = "the copy could not be written: ";
+
+fn unwritten(e: std::io::Error) -> String {
+    format!("{UNWRITTEN}{}", sys::go_err(&e))
 }
 
 /// Another name in the same folder, never one that something has. (After the second way the first name is still there.)
@@ -376,8 +499,17 @@ mod tests {
         let part = Part::new(&dir.0).unwrap();
         let hidden = part.name.clone();
         assert!(hidden.starts_with('.') && mode(&hidden) == 0o600);
-        assert_eq!(part.copy(&mut &ONE[..], &GO).unwrap(), 1);
-        assert_eq!(part.place("a", true).unwrap(), "a (harmless copy 3).pdf");
+        let pictures = part.copy(&mut &ONE[..], &GO).unwrap();
+        // (what the second guest reads is what the copy has)
+        assert_eq!(pictures.pages[0].read(&part.file).unwrap(), b"abc");
+        // what is written behind the pictures replaces what is there already
+        part.finish(&pictures, None).unwrap();
+        let whole = |p: &Part| std::fs::read(format!("{}/{}", dir.0, p.name)).unwrap();
+        let once = whole(&part);
+        (&part.file).write_all(&[7; 5000]).unwrap();
+        part.finish(&pictures, None).unwrap();
+        assert_eq!(whole(&part), once);
+        assert_eq!(part.place("a", COPY, true).unwrap(), "a (harmless copy 3).pdf");
         assert_eq!(dir.names(), ["a (harmless copy 2).pdf", "a (harmless copy 3).pdf", "a (harmless copy).pdf"]);
         assert_eq!(std::fs::read_to_string(format!("{}/a (harmless copy).pdf", dir.0)).unwrap(), "mine");
         assert_eq!(mode("a (harmless copy 3).pdf"), 0o666 & !umask());
@@ -387,7 +519,7 @@ mod tests {
         // (the way for a folder that cannot rename without replacing)
         assert_eq!(link(&part.dir, &part.name, "a (harmless copy).pdf"), Err(Errno::EXIST));
         assert_eq!(link(&part.dir, &part.name, "b"), Ok(()));
-        assert_eq!(part.place("a", false).unwrap(), "a (harmless copy 4).pdf");
+        assert_eq!(part.place("a", COPY, false).unwrap(), "a (harmless copy 4).pdf");
         assert_eq!(mode("a (harmless copy 4).pdf"), 0o600);
         for n in ["b", "a (harmless copy 4).pdf"] {
             std::fs::remove_file(format!("{}/{n}", dir.0)).unwrap();
@@ -423,10 +555,10 @@ mod tests {
     fn why_there_is_no_copy() {
         let end = |code: i32| Ok(Some((Some(code), "SAID".to_string())));
         let quiet = |code: i32| Ok(Some((Some(code), String::new())));
-        let no = || Err("NOT READ".to_string());
+        let no = || Err::<u32, _>("NOT READ".to_string());
         let heard = Heard::default();
-        assert_eq!(judge(end(0), Ok(3), &heard), Ok(Made { pages: 3, doubt: true }));
-        assert_eq!(judge(quiet(0), Ok(3), &heard), Ok(Made { pages: 3, doubt: false }));
+        assert_eq!(judge(end(0), Ok(3), &heard), Ok((3, true)));
+        assert_eq!(judge(quiet(0), Ok(3), &heard), Ok((3, false)));
         for (end, copied, why) in [
             (end(LOCKED), no(), "asks for a password"),
             (end(UNREAD), no(), "could not read the PDF: SAID"),
@@ -453,6 +585,42 @@ mod tests {
     }
 
     #[test]
+    fn the_second_guest_starts_only_when_the_first_is_said_to_be_gone() {
+        for (what, want) in [
+            (vec![News::Held(String::new()), News::Down, News::Gone], true),
+            // (the service gave up, or ended itself)
+            (vec![News::Gone, News::Down], false),
+            (vec![News::Stop, News::Down], false),
+            (vec![News::Down], false),
+            (vec![], false),
+        ] {
+            let (tell, news) = mpsc::channel();
+            what.into_iter().for_each(|n| tell.send(n).unwrap());
+            drop(tell);
+            assert_eq!(Heard::default().waits_until_gone(&news), want);
+            assert!(!want || news.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn what_is_said_of_a_copy() {
+        let said = |text: Option<Reading>| Made { pages: 3, doubt: false, text }.said();
+        let some = || Some(Text::new(3));
+        for (text, want) in [
+            (None, "3 pages as pictures, without links, forms, signatures and text that can be selected"),
+            (Some(Reading::none("WHY".into(), 3)), "3 pages as pictures, without links, forms, signatures and text, which could not be added: WHY"),
+            (Some(Reading::none(String::new(), 0)), "3 pages as pictures, without links, forms, signatures and text: none was found"),
+            (
+                Some(Reading { text: some(), without: 0, why: String::new() }),
+                "3 pages as pictures, without links, forms and signatures. Its text can be searched, and can be wrong: what counts is the picture",
+            ),
+        ] {
+            assert_eq!(said(text), want);
+        }
+        assert!(said(Some(Reading { text: some(), without: 1, why: "WHY".into() })).ends_with("picture. 1 page could not be read: WHY"));
+    }
+
+    #[test]
     fn only_a_pdf_is_drawn() {
         let dir = Folder::new();
         for (text, want) in [("%PDF-1.7\n", true), ("junk\n%PDF-1.4", true), ("PK\x03\x04", false), ("", false)] {
@@ -471,7 +639,7 @@ mod tests {
             (SILENT, short, "exec sleep 60", "sent nothing for"),
         ] {
             let mut c = Command::new("sh").args(["-c", does]).stdout(Stdio::piped()).spawn().unwrap();
-            let mut from = Timed { out: c.stdout.take().unwrap(), by: Instant::now() + all, silent };
+            let mut from = Timed { out: c.stdout.take().unwrap(), by: Instant::now() + all, silent, stop: &GO };
             let dir = Folder::new();
             let said = Part::new(&dir.0).unwrap().copy(&mut from, &GO).unwrap_err();
             let _ = c.kill().and_then(|()| c.wait());

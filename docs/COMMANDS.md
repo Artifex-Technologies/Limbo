@@ -12,6 +12,7 @@ limbo viewer setup                           # the image that files of strangers
 limbo view FILE                              # opens a stranger's file in a guest that is gone when its window is closed
 limbo view --internet FILE                   # the same with the internet, for the password each time
 limbo harmless FILE                          # a copy of a stranger's PDF beside it: pictures of its pages, drawn in such a guest
+limbo harmless --text FILE                   # the same, and its text can be searched: a second guest reads the pictures
 limbo launch NAME                            # a terminal in that guest, as a window on this desktop
 limbo plan examples/analysis-linux.json      # safe anywhere: prints what `up` would apply
 sudo limbo up examples/analysis-linux.json   # Linux host with libvirt + nftables
