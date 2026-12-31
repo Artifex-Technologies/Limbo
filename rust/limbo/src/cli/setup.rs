@@ -108,7 +108,8 @@ fn skipped_profiles(images: bool) -> Vec<runs::Skipped> {
     m.skipped_all()
 }
 
-/// The lines for a firewall of this computer that keeps guests from getting an address (LIM-76); none when there is no such.
+/// The lines for a firewall of this computer that keeps guests from getting an address (LIM-76) or from getting out (LIM-78); none
+/// when there is no such.
 fn firewall_lines(root: bool) -> String {
     let ufw = hostfw::ufw_active();
     // without nft no guest starts, which is said above; ufw is opened for each guest
@@ -122,7 +123,9 @@ fn firewall_lines(root: bool) -> String {
     let args = ["-j", "-t", "list", "ruleset"].map(String::from);
     let (out, r) = goexec::output("nft", &args);
     let conf = std::fs::read_to_string("/etc/libvirt/network.conf").unwrap_or_default();
-    match r.and_then(|()| foreign::blocks(&out, ufw, foreign::libvirt_by_iptables(&conf))) {
+    let way_out = foreign::way_out();
+    let host = foreign::Host { ufw, by_iptables: foreign::libvirt_by_iptables(&conf), way_out: way_out.as_deref() };
+    match r.and_then(|()| foreign::blocks(&out, host)) {
         Ok(found) => found.iter().map(|b| note(&blocked(b))).collect(),
         Err(e) => note(&format!("its rules could not be read: nft {}: {e}", args.join(" "))),
     }
@@ -154,11 +157,14 @@ fn blocked(b: &foreign::Block) -> String {
         false => ("keeps", ""),
     };
     // a chain for bridges sees the frames of a guest's tap
-    let from = if b.chain.starts_with("bridge ") { "vl-*" } else { "lb-*" };
-    format!(
-        "{} {does} guests from getting an address{but}: let udp 67 and 53 in from {from}, and forward from there (docs/HOST-FIREWALL.md)",
-        crate::wine::record::clean(b.chain.as_bytes(), 200)
-    )
+    let guest = if b.chain.starts_with("bridge ") { "vl-*" } else { "lb-*" };
+    let (what, todo) = match b.need {
+        foreign::Need::Address => ("getting an address", format!("let udp 67 and 53 in from {guest}")),
+        foreign::Need::Answer => ("getting an address", format!("let udp 68 out to {guest}")),
+        foreign::Need::Internet => ("getting out", format!("let through what comes from {guest}, and the answers to it")),
+    };
+    let chain = crate::wine::record::clean(b.chain.as_bytes(), 200);
+    format!("{chain} {does} guests from {what}{but}: {todo} (docs/HOST-FIREWALL.md)")
 }
 
 /// The lines for the validation profiles: those not offered, and those whose base image was not read (LIM-59).
@@ -503,16 +509,22 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
-    /// LIM-76
+    /// LIM-76, LIM-78
     #[test]
-    fn doctor_names_a_firewall_that_keeps_guests_from_their_address() {
-        let line = |unsure| blocked(&foreign::Block { chain: "inet a\u{1b} input".into(), unsure });
-        let todo = "let udp 67 and 53 in from lb-*, and forward from there (docs/HOST-FIREWALL.md)";
-        assert_eq!(line(false), format!("inet a? input keeps guests from getting an address: {todo}"));
+    fn doctor_names_a_firewall_that_keeps_guests_back() {
+        let line = |chain: &str, need, unsure| blocked(&foreign::Block { chain: chain.into(), need, unsure });
+        let (address, internet) = (foreign::Need::Address, foreign::Need::Internet);
         assert_eq!(
-            line(true),
-            format!("inet a? input seems to keep guests from getting an address (not every rule of it can be read): {todo}")
+            line("inet a\u{1b} input", address, false),
+            "inet a? input keeps guests from getting an address: let udp 67 and 53 in from lb-* (docs/HOST-FIREWALL.md)"
         );
+        assert_eq!(
+            line("ip filter FORWARD", internet, true),
+            "ip filter FORWARD seems to keep guests from getting out (not every rule of it can be read): \
+             let through what comes from lb-*, and the answers to it (docs/HOST-FIREWALL.md)"
+        );
+        assert!(line("inet t out", foreign::Need::Answer, false).contains("getting an address: let udp 68 out to lb-* ("));
+        assert!(line("bridge b i", internet, false).contains("what comes from vl-*"));
     }
 
     /// LIM-59: a base image that nobody read is named, with how to have it checked, apart from the profiles that are not offered.

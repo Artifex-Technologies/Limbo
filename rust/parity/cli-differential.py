@@ -1022,10 +1022,12 @@ def setup_cases():
     groups = "limbo-heimdall limbo-agent limbo-users"
 
     def firewall_check(said, stdout):
-        """LIM-76: what doctor says of this computer's firewall, given what the fake nft `said`: nothing at all, an empty ruleset, or one
-        that drops all."""
+        """LIM-76, LIM-78: what doctor says of this computer's firewall, given what the fake nft `said`: nothing at all, an empty
+        ruleset, or one that drops all that comes in or all that is forwarded."""
         here = [l for l in stdout.splitlines() if l.startswith("  NOTE     host firewall ")]
-        want = ["could not be read"] if said is None else ["inet t in keeps guests"] if "drop" in said else []
+        want = ["could not be read"] if said is None else []
+        if "drop" in (said or ""):
+            want = ["inet t in keeps guests from getting " + ("out" if '"forward"' in said else "an address")]
         if len(here) != len(want) or any(w not in l for w, l in zip(want, here)):
             return [f"about the firewall: {here}, not {want}"]
         return []
@@ -1055,7 +1057,7 @@ def setup_cases():
 
     ours = "|".join(only_ours + ("viewer-image",))
     windows_norm = [(rf"  (ok  |NOTE)     ({ours}) [^\n]*\n", ""), (rf" ({ours})\b", ""),
-                    # the firewall of this computer (LIM-76), which Go's doctor does not look at
+                    # the firewall of this computer (LIM-76, LIM-78), which Go's doctor does not look at
                     (r"  NOTE     host firewall [^\n]*\n", ""), (r"nft -j -t list ruleset\n", ""),
                     # nor at what happens to a guest's table (LIM-77)
                     (r"nft -c add table inet limbo_doctor [^\n]*\n", ""),
@@ -1076,6 +1078,7 @@ def setup_cases():
     chain = ', {"chain": {"family": "inet", "table": "t", "name": "in", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}'
     D("doctor no firewall", "doctor", [], full, {"FAKE_SAY_nft": none % ""})
     D("doctor a firewall that drops", "doctor", [], full, {"FAKE_SAY_nft": none % chain})
+    D("doctor a firewall that forwards nothing", "doctor", [], full, {"FAKE_SAY_nft": none % chain.replace('"input"', '"forward"')})
     D("doctor some missing", "doctor", [], some)
     D("doctor nothing", "doctor", [], {"bin/": ""})
     D("doctor no groups", "doctor", [], full, {"FAKE_GROUPS": "limbo-agent limbo-users"})
