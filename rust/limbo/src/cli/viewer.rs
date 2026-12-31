@@ -72,6 +72,9 @@ fn show(file: &str, io: &mut Io) -> Result<(), Fail> {
             io.out,
             "Files can be opened with limbo view{}. The image was made on {} from {}; it is made anew every {DAYS} days.\n{}",
             match (v.makes_copies(), v.reads_text()) {
+                (true, true) if v.copies_documents() => {
+                    ", and limbo harmless makes a harmless copy of a PDF or a document, with --text one that can be searched"
+                }
                 (true, true) => ", and limbo harmless makes a harmless copy of a PDF, with --text one that can be searched",
                 (true, false) => ", and limbo harmless makes a harmless copy of a PDF",
                 _ => "",
@@ -113,7 +116,7 @@ fn set_up(state: &str, io: &mut Io) -> Result<(), Fail> {
     if image.path.starts_with(&format!("{cache}/")) {
         let _ = std::fs::remove_file(&image.path);
     }
-    let _ = writeln!(io.out, "Done. Open a file with: limbo view FILE\nMake a harmless copy of a PDF with: limbo harmless FILE\nOne whose text can be searched: limbo harmless --text FILE");
+    let _ = writeln!(io.out, "Done. Open a file with: limbo view FILE\nMake a harmless copy of a PDF or a document with: limbo harmless FILE\nOne whose text can be searched: limbo harmless --text FILE");
     Ok(())
 }
 
@@ -141,8 +144,8 @@ fn install(image: &str, sha256: &str, build: &str, io: &mut Io) -> Result<(), Fa
 
 fn renew(io: &mut Io) -> Result<(), Fail> {
     let Some(v) = Viewer::load(viewer::FILE)? else { return Ok(()) };
-    // (one from before LIM-75 cannot make harmless copies, and one from before LIM-80 none with text)
-    if !v.older_than(DAYS, &gotime::Time::now()) && v.reads_text() {
+    // (one from before LIM-75, LIM-80 or LIM-81 cannot make every harmless copy)
+    if !v.older_than(DAYS, &gotime::Time::now()) && v.is_complete() {
         return Ok(());
     }
     let new = on_this_computer(|host, ctx| host.build(ctx, &host.alone()?, &v.image, &v.base, true));

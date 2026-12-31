@@ -565,6 +565,7 @@ an answer) needs no entry when no fixture or case reaches it.
   in it. `tests/properties.rs` runs the fuzz target's body on whatever a guest could send.
 - 2026-12-31, `limbo harmless --text FILE` (LIM-80, docs/ARCHITECTURE.md "A harmless copy whose text can be searched") and
   the key `texts` in `/var/lib/limbo/viewer.json`: the same is true of them.
+- 2026-12-31, `limbo harmless` takes documents too (LIM-81, docs/ARCHITECTURE.md "A harmless copy of a document"): the same is true of it.
 
 ## The switch: why not a week of shadow mode
 

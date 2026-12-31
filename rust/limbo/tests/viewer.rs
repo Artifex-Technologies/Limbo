@@ -136,7 +136,7 @@ fn the_image_is_made_in_a_guest_and_said_to_everybody() {
     for part in ["\"format\": 1,", "\"application/pdf\"", "\"base\": \"Debian 13 20261217-2695\""] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(!v.older_than(30, &gotime::Time::now()) && v.makes_copies() && v.reads_text());
+    assert!(!v.older_than(30, &gotime::Time::now()) && v.is_complete());
     assert!(std::fs::read(&v.image.path).unwrap().ends_with(b"the first image"));
     // cloud-init's account did it, through sudo, and the guest was waited for
     let told = t.w.told.lock().unwrap().remove(0);
@@ -231,9 +231,14 @@ fn a_foreign_image_is_never_deleted() {
     .unwrap();
     let v = Viewer::load(&t.file()).unwrap().unwrap();
     // (as one from before LIM-75)
-    assert!(v.older_than(30, &gotime::Time::now()) && !v.makes_copies() && !v.reads_text());
+    assert!(v.older_than(30, &gotime::Time::now()) && !v.makes_copies() && !v.reads_text() && !v.copies_documents());
     assert!(viewer::remove(&t.file()).unwrap());
     assert_eq!(t.images(), ["debian-1.qcow2"]);
+    // (as one from before LIM-81)
+    let pdf = r#"["application/pdf"]"#;
+    std::fs::write(t.file(), format!(r#"{{"format":1,"types":{pdf},"copies":{pdf},"texts":{pdf},"image":{{"path":"/x"}}}}"#)).unwrap();
+    let v = Viewer::load(&t.file()).unwrap().unwrap();
+    assert!(v.makes_copies() && v.reads_text() && !v.copies_documents() && !v.is_complete());
     // one of another kind is not guessed at, and can be taken away
     for strange in ["{", r#"{"format":2,"image":{"path":"/x"}}"#, "{}"] {
         std::fs::write(t.file(), strange).unwrap();
@@ -267,6 +272,7 @@ fn the_guest_gets_every_file_whole() {
         ("usr/lib/limbo/open", "open"),
         ("usr/lib/limbo/pages", "pages"),
         ("usr/lib/limbo/words", "words"),
+        ("usr/lib/libreoffice/share/registry/limbo.xcd", "limbo.xcd"),
         ("etc/systemd/system/limbo-enter.service", "limbo-enter.service"),
         ("etc/systemd/network/10-limbo.network", "limbo.network"),
         ("etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ristretto.xml", "ristretto.xml"),

@@ -1,11 +1,67 @@
 #!/bin/sh
-# Each page of a PDF as plain pixels on the output, for the harmless copy (src/harmless.rs): first how many there are, then what pdftoppm
-# draws. $1: dots per inch, $2: the most pixels of a page, $3: the PDF.
+# Each page of a PDF or a document as plain pixels on the output, for the harmless copy (src/harmless.rs): first how many there are, then
+# what pdftoppm draws. $1: dots per inch, $2: the most pixels of a page, $3: the file. How it ends: src/cli/harmless.rs.
 export LC_ALL=C
-if ! info=$(pdfinfo -f 1 -l 1000000 "$3" 2>&1); then
-	printf '%s\n' "$info" >&2
+fail() {
+	printf '%s\n' "$2" >&2
+	exit "$1"
+}
+# $1: the most seconds, $2: the kind of file that LibreOffice is to make of the document $3 (alone in .out)
+office() {
+	rm -rf "$HOME/.out"
+	timeout -k 5 "$1" soffice --headless --nologo --norestore --nofirststartwizard --convert-to "$2" --outdir "$HOME/.out" "$3" >/dev/null 2>&1
+	end=$?
+	made=$(find "$HOME/.out" -type f 2>/dev/null)
+	[ $end = 0 ] && [ -n "$made" ]
+}
+# $1: a part of the document, which is a ZIP file
+part() { unzip -p "$file" "$1" 2>/dev/null </dev/null | head -c 1000000; }
+file=$3 pdf=$3 changes=
+# (the other side tells a PDF from a document the same way)
+if ! head -c 1024 "$3" | grep -aq '%PDF-'; then
+	type=$(file --brief --mime-type -- "$3")
+	starts=$(head -c 2 "$3")
+	case $type in
+	application/vnd.oasis.opendocument.* | application/vnd.openxmlformats-* | application/vnd.ms-word* | application/vnd.ms-excel* | \
+		application/vnd.ms-powerpoint* | application/vnd.ms-office | application/msword | application/x-ole-storage | \
+		application/CDFV2 | application/encrypted | application/zip | application/rtf | text/rtf) ;;
+	# (what it calls a new one whose parts are in an unusual order)
+	application/octet-stream) [ "$starts" = PK ] || fail 4 'it is no document that LibreOffice opens' ;;
+	*) fail 4 'it is no document that LibreOffice opens' ;;
+	esac
+	if [ "$starts" = PK ]; then
+		# (LibreOffice leaves out the damaged part of a table or of slides, and says nothing)
+		timeout 30 unzip -tqq "$3" >/dev/null 2>&1 </dev/null
+		case $? in 0 | 1 | 124) ;; *) fail 4 'it is damaged' ;; esac
+		# (a program that does not calculate writes 0 for each result, and asks for this)
+		if part xl/workbook.xml | grep -Eq "fullCalcOnLoad=[\"'](1|true)"; then
+			mkdir -p "$HOME/.config/libreoffice/4/user"
+			cat >"$HOME/.config/libreoffice/4/user/registrymodifications.xcu" <<-'EOF'
+				<?xml version="1.0" encoding="UTF-8"?>
+				<oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Calc/Formula/Load">
+				<prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item></oor:items>
+			EOF
+		fi
+	fi
+	# (tables and slides show no changes)
+	case $type in
+	*sheet* | *excel* | *presentation* | *powerpoint* | *graphics*) ;;
+	*) if office 60 fodt "$3" && grep -q '<text:changed-region' "$made"; then changes=yes; fi ;;
+	esac
+	if ! office 150 pdf "$3"; then
+		# (ended by timeout, or by the kernel because the memory was full)
+		case $end in 124 | 137) fail 4 'LibreOffice needs too long for it, or too much memory' ;; esac
+		case $type in
+		application/encrypted) exit 3 ;;
+		*opendocument*) if part META-INF/manifest.xml | grep -q encryption-data; then exit 3; fi ;;
+		esac
+		fail 4 'LibreOffice cannot open it. It is damaged, or asks for a password'
+	fi
+	pdf=$made
+fi
+if ! info=$(pdfinfo -f 1 -l 1000000 "$pdf" 2>&1); then
 	case $info in *'Incorrect password'*) exit 3 ;; esac
-	exit 4
+	fail 4 "$info"
 fi
 # (pdftoppm fails at neither: it draws a white dot for a page that is too large, and the one before again for one that is not there)
 printf '%s\n' "$info" | awk -v dpi="$1" -v most="$2" '
@@ -15,8 +71,9 @@ printf '%s\n' "$info" | awk -v dpi="$1" -v most="$2" '
 	}
 	END { if (why) { print why; exit 1 } }' >&2 || exit 5
 printf 'pages %s\n' "$(printf '%s\n' "$info" | sed -n 's/^Pages: *//p')"
-pdftoppm -r "$1" -cropbox "$3" 2>"$HOME/.said"
+pdftoppm -r "$1" -cropbox "$pdf" 2>"$HOME/.said"
 end=$?
 # (warnings are about how the PDF is written, the rest about what may not be on a page)
 grep -v 'Syntax Warning' "$HOME/.said" >&2
+if [ $end = 0 ] && [ -n "$changes" ]; then exit 6; fi
 exit $end

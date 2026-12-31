@@ -1,4 +1,4 @@
-//! `limbo harmless FILE` (LIM-75): a harmless copy of a stranger's PDF, beside it. A throwaway guest without a network, as `limbo view`'s,
+//! `limbo harmless FILE` (LIM-75): a harmless copy of a stranger's PDF or document (LIM-81), beside it. A throwaway guest without a network, as `limbo view`'s,
 //! draws the pages; only their pixels come out, and this side makes a new PDF of them (crate::harmless). This runs as the person. The
 //! original is only read, and nothing is ever replaced. With `--text`, a second guest reads the pictures (cli/harmless/text.rs).
 
@@ -26,9 +26,11 @@ use text::Reading;
 mod text;
 
 const USAGE: &str =
-    "usage: limbo harmless [--text] FILE   (makes a copy of a PDF beside it that has pictures of its pages, and with --text their words)";
+    "usage: limbo harmless [--text] FILE   (makes a copy of a PDF or a document beside it, a PDF that has pictures of its pages, and with --text their words)";
 /// A guest that sends nothing for that long is not waited for.
 const SILENT: Duration = Duration::from_secs(60);
+/// The same for its first word on a document: LibreOffice works as long as src/viewer/pages lets it, and says nothing.
+const SILENT_AT_FIRST: Duration = Duration::from_secs(300);
 /// For all pages to be drawn, and as much again for all to be read.
 const TAKES: Duration = Duration::from_secs(30 * 60);
 /// How long the guest's program may take to end once nothing more is read of it: how it ends says whether all went well.
@@ -40,10 +42,12 @@ const COPY: &str = "harmless copy";
 const COPY_WITH_TEXT: &str = "harmless copy with text";
 /// How long Limbo may take to remove the guest that drew the pages.
 const GOES: Duration = Duration::from_secs(60);
-/// How the guest's program ends when the PDF asks for a password, when it cannot be read, and when a page cannot be drawn (src/viewer/pages).
+/// How the guest's program ends when the file asks for a password, when it cannot be read, when a page cannot be drawn, and when
+/// all went well and the document has tracked changes (src/viewer/pages).
 const LOCKED: i32 = 3;
 const UNREAD: i32 = 4;
 const NOT_ALL: i32 = 5;
+const CHANGES: i32 = 6;
 const HELD: &str = "the guest was held as dangerous";
 const HELD_READER: &str = "the guest that read it was held as dangerous";
 /// (a service from before LIM-80 never says so)
@@ -83,8 +87,10 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
 
 struct Made {
     pages: usize,
-    /// The guest's program found fault with the PDF: not all of it may be on the pages.
+    /// The guest's program found fault with the file: not all of it may be on the pages.
     doubt: bool,
+    /// The document has tracked changes, which are on the pages unless it is set to hide them.
+    changes: bool,
     /// None: it was not asked for
     text: Option<Reading>,
 }
@@ -104,7 +110,10 @@ impl Made {
         };
         let mut s = format!("{} as pictures, without links, forms{rest}", count(self.pages));
         if self.doubt {
-            s.push_str(". The PDF has errors, so something may be missing on a page: compare it with the original");
+            s.push_str(". There were errors, so something may be missing on a page: compare it with the original");
+        }
+        if self.changes {
+            s.push_str(". The document has tracked changes, so there can be deleted text in the copy: look before you pass it on");
         }
         s
     }
@@ -118,8 +127,10 @@ fn make(file: &str, text: bool, times: bool, seen: bool, io: &mut Io) -> Result<
         }
     };
     let content = view::whole_file(file)?;
-    if !is_pdf(&content) {
-        return Err(format!("{} is not a PDF, and a harmless copy can be made of nothing else yet", crate::gotext::quote(file)));
+    let document = !is_pdf(&content);
+    if document && !is_document(&content) {
+        let file = crate::gotext::quote(file);
+        return Err(format!("{file} is neither a PDF nor a document of Word, Excel, PowerPoint or LibreOffice, and a harmless copy can be made of nothing else"));
     }
     let rights = content.metadata().map_err(|e| sys::go_path_error("stat", file, &e))?.permissions().mode();
     let public = rights & 0o044 == 0o044;
@@ -129,6 +140,12 @@ fn make(file: &str, text: bool, times: bool, seen: bool, io: &mut Io) -> Result<
     if !viewer.makes_copies() {
         return Err(
             "the image is from before there were harmless copies, and is made anew within a day. At once: sudo limbo viewer renew".into()
+        );
+    }
+    if document && !viewer.copies_documents() {
+        return Err(
+            "the image is from before there were copies of documents, and is made anew within a day. At once: sudo limbo viewer renew"
+                .into(),
         );
     }
     if text && !viewer.reads_text() {
@@ -155,7 +172,12 @@ fn make(file: &str, text: bool, times: bool, seen: bool, io: &mut Io) -> Result<
     ssh.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut ssh = Window::start(ssh)?;
     let stop = AtomicBool::new(false);
-    let mut from = Timed { out: ssh.output().ok_or("ssh has no output")?, by: Instant::now() + TAKES, silent: SILENT, stop: &stop };
+    let mut from = Timed {
+        out: ssh.output().ok_or("ssh has no output")?,
+        by: Instant::now() + TAKES,
+        silent: if document { SILENT_AT_FIRST } else { SILENT },
+        stop: &stop,
+    };
     let mut heard = Heard::default();
     let (end, copied) = std::thread::scope(|s| {
         let (part, tell, stop) = (&part, tell.clone(), &stop);
@@ -182,7 +204,7 @@ fn make(file: &str, text: bool, times: bool, seen: bool, io: &mut Io) -> Result<
         heard.all(&news);
         (end, copied.join().unwrap_or_else(|_| Err("the copy could not be made".into())))
     });
-    let (pictures, doubt) = judge(end, copied, &heard)?;
+    let (pictures, doubt, changes) = judge(end, copied, &heard)?;
     step(io, "the pages are there");
     let pages = pictures.pages.len();
     let text = if text {
@@ -230,7 +252,7 @@ fn make(file: &str, text: bool, times: bool, seen: bool, io: &mut Io) -> Result<
     }
     let kind = if words.is_some() { COPY_WITH_TEXT } else { COPY };
     let copy = part.place(&stem(&view::whole_name(file)), kind, public)?;
-    Ok((format!("{folder}{copy}"), Made { pages, doubt, text }))
+    Ok((format!("{folder}{copy}"), Made { pages, doubt, changes, text }))
 }
 
 /// What was heard of a guest while it worked.
@@ -281,8 +303,8 @@ impl Heard {
 /// How the guest's program ended, and what it said; None: it did not.
 type End = Option<(Option<i32>, String)>;
 
-/// The pages, and whether the PDF may have more than they show; or why there is no copy.
-fn judge<P>(end: Result<End, String>, copied: Result<P, String>, heard: &Heard) -> Result<(P, bool), String> {
+/// The pages, whether the file may have more than they show, and whether it has tracked changes; or why there is no copy.
+fn judge<P>(end: Result<End, String>, copied: Result<P, String>, heard: &Heard) -> Result<(P, bool, bool), String> {
     if heard.dangerous || heard.stopped {
         return Err(if heard.dangerous { HELD } else { STOPPED }.into());
     }
@@ -292,12 +314,12 @@ fn judge<P>(end: Result<End, String>, copied: Result<P, String>, heard: &Heard) 
     let doubt = !said.is_empty();
     let said = if doubt { said } else { "it said nothing".into() };
     match (code, copied) {
-        (Some(LOCKED), _) => Err("the PDF asks for a password. Open it with limbo view, which shows it without a copy".into()),
-        (Some(UNREAD), _) => Err(format!("the guest could not read the PDF: {said}")),
+        (Some(LOCKED), _) => Err("the file asks for a password. Open it with limbo view, which shows it without a copy".into()),
+        (Some(UNREAD), _) => Err(format!("the guest could not read the file: {said}")),
         (Some(NOT_ALL), _) => Err(format!("the guest cannot draw every page: {said}")),
         (Some(255), _) => Err(format!("the connection to the guest broke: {said}")),
         (_, Err(e)) => Err(e),
-        (Some(0), Ok(pages)) => Ok((pages, doubt)),
+        (Some(code @ (0 | CHANGES)), Ok(pages)) => Ok((pages, doubt, code == CHANGES)),
         (_, Ok(_)) => Err(format!("the guest's program failed: {said}")),
     }
 }
@@ -309,10 +331,20 @@ fn is_pdf(f: &File) -> bool {
     b[..n].windows(5).any(|w| w == b"%PDF-")
 }
 
+/// Whether it begins as documents do: a ZIP or an OLE file, or RTF. What it is, the guest finds out.
+fn is_document(f: &File) -> bool {
+    let mut b = [0u8; 8];
+    let n = f.read_at(&mut b, 0).unwrap_or(0);
+    [&b"PK\x03\x04"[..], b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"{\\rtf"].iter().any(|start| b[..n].starts_with(start))
+}
+
+/// How the names of the files end that a copy can be made of.
+const ENDINGS: [&str; 15] = ["pdf", "doc", "docx", "docm", "rtf", "odt", "xls", "xlsx", "xlsm", "ods", "ppt", "pptx", "pptm", "odp", "odg"];
+
 /// The original's name without its end, with room for what comes behind it.
 fn stem(name: &str) -> String {
-    let cut = name.len().saturating_sub(4);
-    let stem = if name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(".pdf") { &name[..cut] } else { name };
+    let known = |end: &str| ENDINGS.iter().any(|e| end.eq_ignore_ascii_case(e));
+    let stem = name.rsplit_once('.').filter(|(_, end)| known(end)).map_or(name, |(stem, _)| stem);
     // ('?' stands for what a name should not have, and is itself no name's on a USB stick)
     let mut stem = stem.replace('?', "_");
     while stem.len() > 200 {
@@ -350,6 +382,7 @@ impl Read for Timed<'_> {
             }
             let limit = Timespec { tv_sec: 0, tv_nsec: left.min(Duration::from_millis(100)).as_nanos() as i64 };
             if poll(&mut [PollFd::new(&self.out, PollFlags::IN)], Some(&limit))? > 0 {
+                self.silent = self.silent.min(SILENT);
                 return self.out.read(b);
             }
         }
@@ -368,7 +401,7 @@ impl Part {
         let failed = |e: Errno| {
             let why = sys::go_err(&e.into());
             format!(
-                "the copy goes beside the original, and nothing can be written there ({why}). Copy the PDF into a folder of yours first"
+                "the copy goes beside the original, and nothing can be written there ({why}). Copy the file into a folder of yours first"
             )
         };
         let dir = openat(CWD, path, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(failed)?;
@@ -541,6 +574,9 @@ mod tests {
             (".pdf", "file"),
             ("scan", "scan"),
             ("a.pdf.exe", "a.pdf.exe"),
+            ("Letter.DOCX", "Letter"),
+            ("v1.2 table.ods", "v1.2 table"),
+            ("v1.2", "v1.2"),
             ("ä.pdf", "ä"),
             ("€€", "€€"),
             ("a?[2Jb?fdp.pdf", "a_[2Jb_fdp"),
@@ -557,11 +593,13 @@ mod tests {
         let quiet = |code: i32| Ok(Some((Some(code), String::new())));
         let no = || Err::<u32, _>("NOT READ".to_string());
         let heard = Heard::default();
-        assert_eq!(judge(end(0), Ok(3), &heard), Ok((3, true)));
-        assert_eq!(judge(quiet(0), Ok(3), &heard), Ok((3, false)));
+        assert_eq!(judge(end(0), Ok(3), &heard), Ok((3, true, false)));
+        assert_eq!(judge(quiet(0), Ok(3), &heard), Ok((3, false, false)));
+        assert_eq!(judge(quiet(CHANGES), Ok(3), &heard), Ok((3, false, true)));
+        assert!(judge(quiet(CHANGES), no(), &heard).is_err());
         for (end, copied, why) in [
             (end(LOCKED), no(), "asks for a password"),
-            (end(UNREAD), no(), "could not read the PDF: SAID"),
+            (end(UNREAD), no(), "could not read the file: SAID"),
             (end(NOT_ALL), no(), "cannot draw every page: SAID"),
             (end(255), no(), "connection to the guest broke: SAID"),
             (quiet(255), no(), "connection to the guest broke: it said nothing"),
@@ -604,7 +642,7 @@ mod tests {
 
     #[test]
     fn what_is_said_of_a_copy() {
-        let said = |text: Option<Reading>| Made { pages: 3, doubt: false, text }.said();
+        let said = |text: Option<Reading>| Made { pages: 3, doubt: false, changes: false, text }.said();
         let some = || Some(Text::new(3));
         for (text, want) in [
             (None, "3 pages as pictures, without links, forms, signatures and text that can be selected"),
@@ -618,15 +656,27 @@ mod tests {
             assert_eq!(said(text), want);
         }
         assert!(said(Some(Reading { text: some(), without: 1, why: "WHY".into() })).ends_with("picture. 1 page could not be read: WHY"));
+        let both = Made { pages: 1, doubt: true, changes: true, text: None }.said();
+        assert!(both.contains(". There were errors, ") && both.ends_with("look before you pass it on"), "{both}");
     }
 
     #[test]
-    fn only_a_pdf_is_drawn() {
+    fn only_a_pdf_and_documents_are_drawn() {
         let dir = Folder::new();
-        for (text, want) in [("%PDF-1.7\n", true), ("junk\n%PDF-1.4", true), ("PK\x03\x04", false), ("", false)] {
+        for (text, want) in [
+            (&b"%PDF-1.7\n"[..], (true, false)),
+            (b"junk\n%PDF-1.4", (true, false)),
+            (b"PK\x03\x04 and more", (false, true)),
+            (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", (false, true)),
+            (b"{\\rtf1", (false, true)),
+            (b"\xd0\xcf\x11", (false, false)),
+            (b"a text", (false, false)),
+            (b"", (false, false)),
+        ] {
             let path = format!("{}/x", dir.0);
             std::fs::write(&path, text).unwrap();
-            assert_eq!(is_pdf(&File::open(&path).unwrap()), want, "{text}");
+            let f = File::open(&path).unwrap();
+            assert_eq!((is_pdf(&f), is_document(&f)), want, "{text:?}");
         }
     }
 
@@ -645,6 +695,15 @@ mod tests {
             let _ = c.kill().and_then(|()| c.wait());
             assert!(said.contains(why), "{said}");
         }
+    }
+
+    #[test]
+    fn only_the_first_word_may_take_longer() {
+        let mut c = Command::new("sh").args(["-c", "printf x; exec sleep 60"]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut from = Timed { out: c.stdout.take().unwrap(), by: Instant::now() + TAKES, silent: SILENT_AT_FIRST, stop: &GO };
+        let n = from.read(&mut [0; 9]).unwrap();
+        let _ = c.kill().and_then(|()| c.wait());
+        assert_eq!((n, from.silent), (1, SILENT));
     }
 
     /// The guest's program, with stand-ins for what draws.
@@ -666,6 +725,7 @@ mod tests {
             let head = "[ \"$*\" = '-f 1 -l 1000000 /a b.pdf' ] || exit 9; echo 'Title:  x'; echo 'Pages:           2'";
             bin("pdfinfo", &format!("{head}; echo 'Page    1 size:  400 x 500 pts'; {rest}"));
         };
+        bin("head", "echo %PDF-1.7");
         bin("pdftoppm", "echo \"$*\"; echo 'Syntax Warning: odd' >&2");
         info("echo 'Page    2 size:  240 x 480 pts'");
         assert_eq!(run(), (Some(0), "pages 2\n-r 150 -cropbox /a b.pdf\n".into(), String::new()));
@@ -679,5 +739,72 @@ mod tests {
         assert_eq!(run().0, Some(LOCKED));
         bin("pdfinfo", "echo 'Syntax Error: no trailer' >&2; exit 1");
         assert_eq!(run(), (Some(UNREAD), String::new(), "Syntax Error: no trailer\n".into()));
+    }
+
+    /// The same of a document, with stand-ins for LibreOffice too.
+    #[test]
+    fn what_the_guests_program_says_of_a_document() {
+        let dir = Folder::new();
+        let bin = |name: &str, text: &str| {
+            let path = format!("{}/{name}", dir.0);
+            std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let file = format!("{}/a b", dir.0);
+        let run = |kind: &str, content: &[u8]| {
+            std::fs::write(&file, content).unwrap();
+            bin("file", &format!("echo '{kind}'"));
+            let mut c = Command::new("sh");
+            c.args([concat!(env!("CARGO_MANIFEST_DIR"), "/src/viewer/pages"), "150", "1000000", &file]);
+            let o = c.env("HOME", &dir.0).env("PATH", format!("{}:{}", dir.0, std::env::var("PATH").unwrap())).output().unwrap();
+            (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+        };
+        // (it is asked for "--convert-to KIND --outdir DIR FILE" last)
+        let office = |fodt: &str, pdf: &str| {
+            let to = "while [ $# -gt 5 ]; do shift; done; [ \"$1$3\" = --convert-to--outdir ] || exit 9; mkdir -p \"$4\"";
+            bin("soffice", &format!("{to}; case $2 in fodt) {fodt} ;; pdf) {pdf} ;; esac"));
+        };
+        bin("pdfinfo", "echo 'Pages: 1'; echo 'Page    1 size:  400 x 500 pts'");
+        bin("pdftoppm", "cat \"$4\"");
+        bin("unzip", "echo '<manifest:encryption-data>'");
+        let (word, sheet) = ("application/msword", "application/vnd.oasis.opendocument.spreadsheet");
+        let (old, zip) = (b"\xd0\xcf\x11\xe0", b"PK\x03\x04");
+        let drawn = "pages 1\nTHE PDF\n";
+
+        office("echo '<text:changed-region x>' > \"$4/a.fodt\"", "echo THE PDF > \"$4/a.pdf\"");
+        assert_eq!(run(word, old), (Some(CHANGES), drawn.into(), String::new()));
+        // (a table is not asked for changes)
+        assert_eq!(run(sheet, zip), (Some(0), drawn.into(), String::new()));
+        // what cannot be asked for them is drawn all the same
+        office("exit 1", "echo THE PDF > \"$4/a.pdf\"");
+        assert_eq!(run(word, old), (Some(0), drawn.into(), String::new()));
+        // a part of a PDF is none
+        office("exit 1", "echo THE PDF > \"$4/a.pdf\"; exit 1");
+        let (code, out, said) = run(word, old);
+        assert!(code == Some(UNREAD) && out.is_empty() && said.contains("damaged, or asks for a password"), "{said}");
+        office("exit 1", "exit 0");
+        assert_eq!(run(word, old).0, Some(UNREAD));
+        office("exit 1", "kill -9 $$");
+        let (code, _, said) = run(word, old);
+        assert!(code == Some(UNREAD) && said.contains("too long for it, or too much memory"), "{said}");
+        // only what cannot be opened asks for a password (one macro of it may have one)
+        office("exit 1", "exit 1");
+        assert_eq!((run("application/encrypted", old).0, run(sheet, zip).0), (Some(LOCKED), Some(LOCKED)));
+        // none of these gets as far as LibreOffice
+        office("exit 1", "echo THE PDF > \"$4/a.pdf\"");
+        for kind in ["application/java-archive", "application/octet-stream"] {
+            assert!(run(kind, old).2.contains("no document that LibreOffice opens"));
+        }
+        assert_eq!(run("application/octet-stream", zip).0, Some(0));
+        bin("unzip", "[ $1 != -tqq ] || exit 3");
+        assert_eq!(run(sheet, zip), (Some(UNREAD), String::new(), "it is damaged\n".into()));
+        // a table that asks for it is calculated anew
+        let set = format!("{}/.config/libreoffice/4/user/registrymodifications.xcu", dir.0);
+        assert!(!std::path::Path::new(&set).exists());
+        bin("unzip", "echo '<calcPr calcId=\"1\" fullCalcOnLoad=\"1\"/>'");
+        assert_eq!(run(sheet, zip).0, Some(0));
+        assert!(std::fs::read_to_string(&set).unwrap().contains("OOXMLRecalcMode"));
+        // (but a PDF is one, whatever `file` calls it)
+        assert_eq!(run(word, b"%PDF-1.7"), (Some(0), "pages 1\n%PDF-1.7".into(), String::new()));
     }
 }

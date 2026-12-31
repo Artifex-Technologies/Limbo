@@ -19,13 +19,31 @@ const FORMAT: i64 = 1;
 pub const USER: &str = "limbo";
 /// The program in it that shows a file.
 pub const OPEN: &str = "/usr/lib/limbo/open";
-/// The program in it that draws the pages of a PDF for a harmless copy (crate::harmless).
+/// The program in it that draws the pages of a PDF or a document for a harmless copy (crate::harmless).
 pub const PAGES: &str = "/usr/lib/limbo/pages";
 /// The types that a harmless copy can be made of.
-pub const COPIES: [&str; 1] = ["application/pdf"];
+pub const COPIES: [&str; 16] = [
+    PDF,
+    "application/msword",
+    "application/rtf",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.oasis.opendocument.graphics",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-word.document.macroenabled.12",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
+    "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+    "text/rtf",
+];
+const PDF: &str = "application/pdf";
 /// The program in it that reads the words of a page for a harmless copy with text (crate::harmless::text), and the types that have one.
 pub const WORDS: &str = "/usr/lib/limbo/words";
-pub const TEXTS: [&str; 1] = COPIES;
+pub const TEXTS: [&str; 16] = COPIES;
 /// The scripts that it can read besides Latin, by the languages that are written in them. A letter outside of them is not taken from the
 /// guest (crate::harmless::text).
 const SCRIPTS: [(&str, &str); 27] = [
@@ -154,11 +172,12 @@ const SHOWN: usize = 500;
 const BUILD: &str = include_str!("viewer/build.sh");
 const FINISH: &str = include_str!("viewer/finish.sh");
 /// Files of the image: where, for whom, what.
-const FILES: [(&str, &str, &str); 7] = [
+const FILES: [(&str, &str, &str); 8] = [
     ("/usr/lib/limbo/enter", "755", include_str!("viewer/enter")),
     (OPEN, "755", include_str!("viewer/open")),
     (PAGES, "755", include_str!("viewer/pages")),
     (WORDS, "755", include_str!("viewer/words")),
+    ("/usr/lib/libreoffice/share/registry/limbo.xcd", "644", include_str!("viewer/limbo.xcd")),
     ("/etc/systemd/system/limbo-enter.service", "644", include_str!("viewer/limbo-enter.service")),
     ("/etc/systemd/network/10-limbo.network", "644", include_str!("viewer/limbo.network")),
     ("/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ristretto.xml", "644", include_str!("viewer/ristretto.xml")),
@@ -230,12 +249,22 @@ impl Viewer {
 
     /// Whether harmless copies can be made in it.
     pub fn makes_copies(&self) -> bool {
-        self.copies.iter().any(|t| COPIES.contains(&t.as_str()))
+        self.copies.iter().any(|t| t == PDF)
+    }
+
+    /// Whether also of documents; not in an image that is from before LIM-81.
+    pub fn copies_documents(&self) -> bool {
+        self.makes_copies() && COPIES.iter().all(|t| self.copies.iter().any(|c| c == t))
     }
 
     /// Whether these can have text.
     pub fn reads_text(&self) -> bool {
-        self.makes_copies() && self.texts.iter().any(|t| TEXTS.contains(&t.as_str()))
+        self.makes_copies() && self.texts.iter().any(|t| t == PDF)
+    }
+
+    /// Whether it can do all that this version of Limbo wants of it.
+    pub fn is_complete(&self) -> bool {
+        self.copies_documents() && self.reads_text()
     }
 
     /// Whether it was made that long ago, or nobody can say when.
