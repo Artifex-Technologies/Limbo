@@ -990,6 +990,10 @@ def setup_cases():
     libs = ("/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu")
     parts = {p: any(os.path.exists(f"{lib}/qemu/{so}") for lib in libs)
              for p, so in (("qemu-audio-spice", "audio-spice.so"), ("qemu-ui-spice-core", "ui-spice-core.so"))}
+    if not all(parts.values()):
+        print("QEMU's parts for SPICE are not here, and limbo setup installs them: its cases differ from Go's", file=sys.stderr)
+        if REQUIRE_ALL:
+            sys.exit("--require-all: audio-spice.so and ui-spice-core.so are missing (qemu-system-modules-spice)")
     only_ours = ("cryptsetup", "edk2-ovmf", "qemu-audio-spice", "qemu-ui-spice-core", "swtpm", "waypipe")
     some = {f"bin/{d}*": fake(d) for d in ["virsh", "nft", "ssh"] + admin}
     some["bin/getent*"] = GETENT
