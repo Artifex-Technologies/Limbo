@@ -604,7 +604,7 @@ impl Engine {
         }
         match &self.hardware {
             None => Err(EngineErr::NoPolicy),
-            Some(h) => h.ready(m).map_err(EngineErr::Hardware),
+            Some(h) => h.ready(m).and_then(|()| h.kept_for_guests(m)).map_err(EngineErr::Hardware),
         }
     }
 
