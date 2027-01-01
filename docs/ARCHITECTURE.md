@@ -148,6 +148,12 @@ real GPU.
   root-owned `/etc/limbo/host-policy.json` (`limbo serve` refuses to start if that
   file is not root-owned or is group/world-writable), must exist, must not be the
   boot display, and its IOMMU group may hold only requested devices and PCI bridges.
+- **A graphics card only when it is kept for guests (LIM-49).** What the host drew may still be in the card's memory when
+  libvirt moves it to the guest: neither libvirt nor Limbo clears it, and Limbo never writes to a graphics card. So a display-class
+  device (PCI class `0x03`) is refused, at the approval and at every start, unless it is on `vfio-pci` already. To keep a card for
+  guests, give its `vendor:device` numbers to `vfio-pci` before the graphics driver loads (`vfio-pci.ids=` on the kernel's command line,
+  with `vfio-pci` in the initramfs). Whether a card was on another driver earlier in the same boot cannot be seen, and what one
+  guest left in it the next one may find. Whether a card's memory really can be read that way is not checked on a real card.
 - **Agents cannot widen it.** The device list lives in the profile, in the
   root-only profile directory; `agent.sock` can name a profile, nothing more. A
   profile the host refuses is listed in `skipped` with code `hardware_denied`, and
@@ -201,7 +207,7 @@ real GPU.
   with `ID=labyrinth` (2026-10). The Labyrinth target machine has no integrated
   graphics in use: the RTX 2080 Ti is the boot display and the desktop's card, so the
   boot-display check refuses passing it through there, as it should; passthrough on
-  that machine needs a second card (or the iGPU enabled in the firmware).
+  that machine needs a second card (or the iGPU enabled in the firmware), kept for guests.
 
 Example `/etc/limbo/host-policy.json`:
 

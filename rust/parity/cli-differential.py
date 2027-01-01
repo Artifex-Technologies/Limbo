@@ -1355,7 +1355,7 @@ def passthrough_cases():
            "sysusb/2-1/busnum": "78\n", "sysusb/2-1/devnum": "9\n", "sysusb/usb1/idVendor": "1d6b\n",
            "sysusb/usb1/idProduct": "0002\n"}
     gpu = "syspci/0000:77:00.0/"
-    pci = {gpu + "vendor": "0x10de\n", gpu + "class": "0x030000\n", gpu + "boot_vga": "0\n",
+    pci = {gpu + "vendor": "0x10de\n", gpu + "class": "0x120000\n", gpu + "boot_vga": "0\n",
            gpu + "iommu_group/devices/0000:77:00.0/": "", gpu + "iommu_group/devices/0000:77:00.1/": "",
            gpu + "iommu_group/devices/0000:00:01.0/": "", gpu + "drm/card77/": "", gpu + "sound/card77/": "",
            "syspci/0000:77:00.1/class": "0x040300\n", "syspci/0000:77:00.1/iommu_group/devices/0000:77:00.0/": "",

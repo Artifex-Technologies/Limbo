@@ -73,6 +73,9 @@ pub struct Approval {
     pub by: String,
 }
 
+/// The driver that keeps a PCI device for guests.
+const FOR_GUESTS: &str = "vfio-pci";
+
 /// MaxApproval: how long one approval can last at most (2 hours, in nanoseconds).
 pub const MAX_APPROVAL: i64 = 2 * 3600 * 1_000_000_000;
 go_struct!(Approval as "hostpolicy.Approval" { devices: "devices" => "[]string", expires: "expires" => "time.Time", by: "by" => "string" });
@@ -183,6 +186,20 @@ impl Policy {
         Ok(())
     }
 
+    /// A graphics card that the host has used may still hold what it drew, and nothing clears its memory before a guest gets it
+    /// (LIM-49): only one that is kept for guests, on vfio-pci since the start, may be given. Asked before an approval and before
+    /// every start. (Whether it was on another driver earlier in this boot cannot be seen.)
+    pub fn kept_for_guests(&self, m: &Manifest) -> Result<(), Refused> {
+        for a in m.devices.pci() {
+            if self.read_trim(&format!("{PCI_REL}/{a}/class")).starts_with("0x03") && self.driver(a) != FOR_GUESTS {
+                return Err(deny(format!(
+                    "graphics card {a} is not kept for guests: its memory may still hold what this computer drew; have it on {FOR_GUESTS} from the start (ARCHITECTURE.md, section 4.1)"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn check_usb(&self, ids: &[String], allow: &[String]) -> Result<(), Refused> {
         let ok: HashSet<String> = allow.iter().map(|a| gotext::to_lower(a)).collect();
         for id in ids {
@@ -270,6 +287,7 @@ impl Policy {
         }
         let m = Manifest { devices: split(devs), ..Default::default() };
         self.check(&m)?;
+        self.kept_for_guests(&m)?;
         let who = self.busy(&m.devices);
         if !who.is_empty() {
             return Err(Refused::Busy(who));
@@ -467,7 +485,7 @@ impl Policy {
         for a in devices {
             let now = self.driver(a);
             let want = before.and_then(|b| b.get(a));
-            if want.is_some_and(|w| *w != now) || (want.is_none() && now == "vfio-pci") {
+            if want.is_some_and(|w| *w != now) || (want.is_none() && now == FOR_GUESTS) {
                 let why = format!("device {a} is bound to {} after teardown", gotext::quote(&now));
                 self.block(&why);
                 return Err(why);

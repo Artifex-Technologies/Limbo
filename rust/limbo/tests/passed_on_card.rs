@@ -489,3 +489,34 @@ fn no_guest_gets_the_card_when_its_driver_cannot_be_written_down() {
     let l = h.libvirt();
     assert!(l.calls.is_empty() && l.driver == "nvidia", "{:?}", l.calls);
 }
+
+/// LIM-49: what the host drew is still in a graphics card's memory when a guest gets it. So a guest gets only one that is kept for
+/// guests, and the card of the desktop is refused when a person approves it and when a guest or a run starts. Another kind of device goes
+/// from its driver to the guest as before.
+#[test]
+fn a_graphics_card_that_the_host_has_used_is_not_given_to_a_guest() {
+    for (class, driver, given) in [
+        ("0x030000", "nvidia", false),
+        ("0x030200", "nvidia", false),
+        ("0x030000", "", false),
+        ("0x030000", FOR_GUESTS, true),
+        ("0x040300", "snd_hda_intel", true),
+    ] {
+        let h = Host::new(driver);
+        std::fs::write(format!("{}/root/sys/bus/pci/devices/{CARD}/class", h.dir), format!("{class}\n")).unwrap();
+        let (eng, what) = (h.limbo(), format!("{class} on {driver:?}"));
+        let approved = h.policy().can_approve(&[CARD.to_string()]);
+        let started = up(&eng, &h.manifest("lab"));
+        if given {
+            assert!(approved.is_ok() && started.is_ok(), "{what}: {approved:?} {started:?}");
+            down(&eng, &h.manifest("lab"));
+            continue;
+        }
+        let why = approved.unwrap_err().to_string();
+        assert!(why.starts_with(&format!("hardware passthrough denied: graphics card {CARD} is not kept for guests")), "{what}: {why}");
+        assert!(started.unwrap_err().to_string().ends_with(&why), "{what}");
+        assert_eq!((h.libvirt().driver.as_str(), h.notes().len(), h.blocked()), (driver, 0, false), "{what}: nothing was begun");
+        let run = h.daemon().start_agent("card", "true", None, "", 30);
+        assert_eq!(run.unwrap_err().code, "hardware_denied", "{what}");
+    }
+}

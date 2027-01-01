@@ -93,7 +93,8 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
 
 - **What:** device passthrough (PCI and USB) is refused unconditionally when `/etc/os-release` has `ID=lykanos` (or the old
   `chymaera`); on `ID=labyrinth` it follows the root-owned `/etc/limbo/host-policy.json` (`pci_allow`, `usb_allow`,
-  `usb_standing`); any other OS or read error is a refusal.
+  `usb_standing`); any other OS or read error is a refusal. A graphics card (PCI class `0x03`) is given only when it is on `vfio-pci`
+  already, kept for guests (LIM-49): code `hardware_denied` as for the rest.
 - **Who:** provided by LykanOS and Labyrinth OS (their os-release IDs).
 - **Where:** `rust/limbo/src/hostpolicy.rs`.
 
