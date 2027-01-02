@@ -92,6 +92,7 @@
   [": must run as root (the guest's disk and libvirt are root's)", ": this needs an administrator (it reads the guest's disk or screen). Run it with sudo"],
   ["wine: profile {1} is writable by others ({2}); chmod go-w it", "wine: other accounts can change profile {1} ({2}). To stop that, run chmod go-w on it"],
   ["{user-data,meta-data}; add --iso PATH to build the seed disk", "{user-data,meta-data}; to build the seed disk, add --iso PATH"],
+  ["Wine is not installed (sudo pacman -S wine, or wine-staging)", "Wine isn't installed (sudo pacman -S wine, or wine-staging)"],
   ["no display and no sound: console programs in the background", "no display and no sound, for console apps in the background"],
   ["seconds the analysis may take (the profile's limit applies)", "how many seconds the analysis may take (the profile's limit still applies)"],
   ["the guest lacks {1} or waypipe (install them in its image)", "the guest doesn't have {1} or waypipe (install them in its image)"],
