@@ -40,8 +40,8 @@ limbo exchange take GUEST FILE DEST          # a file out of a guest's outbox, s
 sudo limbo net watch                         # guests' connections and refusals, live (serve logs them as net.* events)
 sudo limbo disks                             # the disks, base images and CDs that Limbo keeps: size, who uses each, what can go
 sudo limbo disks remove FILE                 # deletes one that nobody uses; asks first
-sudo limbo image list                        # base images proven by a full hash: a start skips the hash while unchanged
-sudo limbo image verify                      # hash each again (weekly by limbo-image-verify.timer); refuses any that changed
+sudo limbo image list                        # base images that were checked in full: a start skips the check while nothing changed
+sudo limbo image verify                      # checks each of them in full again (weekly by limbo-image-verify.timer); one that changed isn't trusted any longer
 limbo virtio-win fetch                       # the pinned CD of VirtIO drivers for Windows, checked by SHA-256; only when asked
 limbo seed --virtio-win CD.iso --iso SEED.iso WIN.json DIR   # a new Windows guest with VirtIO's faster disk and network card
 ```
@@ -101,7 +101,7 @@ nobody trusts go to `limbo analyze` (a sealed VM), not here.
   wrote. A passing run is evidence, never permission.
 - **Reports.** `limbo report` turns the audit log and quarantine records into a
   Markdown document, with everything from a guest escaped. With `--plain` its timeline says each event in a sentence
-  ("Guest lab was refused 192.0.2.10 port 22 (tcp, lan).") instead of its name and details: one sentence for every kind
+  ("Guest lab was blocked from reaching 192.0.2.10 port 22 (tcp, lan).") instead of its name and details: one sentence for every kind
   in docs/EVENTS.md (`rust/limbo/src/words.rs`, a test reads the list).
 
 ## Windows license

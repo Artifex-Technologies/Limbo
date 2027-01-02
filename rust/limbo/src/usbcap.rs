@@ -55,9 +55,9 @@ pub fn find(sys: &str, ids: &[String]) -> Result<Vec<Device>, String> {
             }
         }
         match found.len() {
-            0 => return Err(format!("usbcap: {id} is not plugged in")),
+            0 => return Err(format!("usbcap: {id} isn't plugged in")),
             1 => out.push(found.remove(0)),
-            k => return Err(format!("usbcap: {k} devices with ID {id} are plugged in")),
+            k => return Err(format!("usbcap: {k} devices with ID {id} are plugged in. Unplug all but one")),
         }
     }
     Ok(out)
@@ -145,7 +145,7 @@ pub fn capture(devs: &[Device], w: &mut dyn FnMut(&[u8]) -> Result<(), WriteErr>
     let b = first.bus;
     for d in devs {
         if d.bus != b {
-            return (0, Err(format!("usbcap: the devices are on different buses ({b} and {}); record one at a time", d.bus)));
+            return (0, Err(format!("usbcap: the devices are on different buses ({b} and {}). Record one at a time", d.bus)));
         }
     }
     // non-blocking: with no event waiting, the read says so at once, and the loop checks the stop between tries

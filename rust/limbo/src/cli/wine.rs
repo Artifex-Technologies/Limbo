@@ -47,7 +47,7 @@ pub fn shim_args(args: Vec<String>) -> Vec<String> {
     v
 }
 
-const USAGE: &str = "usage: limbo wine [options] [--] PROGRAM [ARGS]   (Windows programs with Wine, inside a sandbox)";
+const USAGE: &str = "usage: limbo wine [options] [--] PROGRAM [ARGS]   (runs Windows apps with Wine, in a sandbox)";
 
 /// The command.
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
@@ -61,14 +61,14 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
             // 2026-11-15, kept the bytes); any other is never read and never reaches the sandbox, so leaving it out
             // changes nothing
             (k, _) if k.is_some_and(reads) => {
-                return Err(Fail::Msg(format!("wine: ${} is not UTF-8; limbo reads it", k.unwrap_or_default())));
+                return Err(Fail::Msg(format!("wine: ${}, which limbo reads, isn't UTF-8", k.unwrap_or_default())));
             }
             _ => {}
         }
     }
     let cwd = match getwd() {
         Ok(Some(c)) => Ok(c),
-        Ok(None) => return Err("wine: the working folder's path is not UTF-8; run it from another folder".into()),
+        Ok(None) => return Err("wine: the path of the current folder isn't UTF-8. Run this from another folder".into()),
         Err(e) => Err(e),
     };
     wine_cmd(args, io, &environ, cwd)
@@ -122,41 +122,45 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         "",
         "the prefix ~/.local/share/limbo/wine/NAME, with its profile ~/.config/limbo/wine/NAME.json (default \"default\")",
     );
-    fs.bool("network", false, "share the host's network (default: no network at all)");
+    fs.bool("network", false, "share your computer's network (default: no network at all)");
     fs.bool(
         "internet",
         false,
-        "a network of the sandbox's own through pasta: the internet, not this computer's networks or its local services",
+        "give the sandbox its own network through pasta: it reaches the internet, but not your computer's networks or local services",
     );
-    fs.list("allow", "HOST[:PORT],... a network of the sandbox's own through pasta that reaches only these (repeatable)");
-    fs.list("share", "a folder (or file) the program may read, at the same path inside (repeatable)");
-    fs.list("share-rw", "a folder (or file) the program may read and write (repeatable)");
-    fs.list("env", "NAME=VALUE in the program's environment (repeatable)");
+    fs.list("allow", "HOST[:PORT],... give the sandbox its own network through pasta that only reaches these (repeatable)");
+    fs.list("share", "a folder (or file) the app can read, at the same path inside (repeatable)");
+    fs.list("share-rw", "a folder (or file) the app can read and change (repeatable)");
+    fs.list("env", "NAME=VALUE in the app's environment (repeatable)");
     fs.bool("no-gpu", false, "no graphics card (software rendering)");
     fs.bool("no-audio", false, "no sound");
-    fs.bool("no-x11", false, "Wayland only (an X11 program can read other X11 programs' windows and keys)");
-    fs.bool("no-display", false, "no display (console programs)");
-    fs.bool("headless", false, "no display and no sound: console programs in the background");
+    fs.bool("no-x11", false, "Wayland only (an X11 app can read the windows and keys of other X11 apps)");
+    fs.bool("no-display", false, "no display (for console apps)");
+    fs.bool("headless", false, "no display and no sound, for console apps in the background");
     fs.string(
         "windows",
         "",
         "the Windows version the prefix reports: win11, win10 (a new prefix's default), win81, win8, win7, vista, winxp64, winxp, win2k, win98",
     );
-    fs.string("arch", "", "a new prefix's architecture: win64 (the default; it runs 32-bit programs too) or win32");
-    fs.bool("trace", false, "record Wine's behaviour trace (processes, DLLs, network use, services) in the run's folder");
+    fs.string("arch", "", "a new prefix's architecture: win64 (the default; it runs 32-bit apps too) or win32");
+    fs.bool("trace", false, "record what the app does in Wine (processes, DLLs, network use, services) in the run's folder");
     fs.bool(
         "evidence",
         false,
-        "record what the program changed in its prefix (files added, removed, changed; registry keys and values) in the run's folder",
+        "record what the app changed in its prefix (files added, removed, or changed; registry keys and values) in the run's folder",
     );
-    fs.bool("dxvk", false, "DXVK (Direct3D 8 to 11 through Vulkan) in the prefix, from the release limbo wine-tools fetch keeps");
+    fs.bool(
+        "dxvk",
+        false,
+        "use DXVK (Direct3D 8 to 11 through Vulkan) in the prefix, from the release that limbo wine-tools fetch downloads",
+    );
     fs.bool(
         "vkd3d-proton",
         false,
-        "VKD3D-Proton (Direct3D 12 through Vulkan) in the prefix, from the release limbo wine-tools fetch keeps",
+        "use VKD3D-Proton (Direct3D 12 through Vulkan) in the prefix, from the release that limbo wine-tools fetch downloads",
     );
     fs.bool("dry-run", false, "print the sandbox and the steps; change nothing");
-    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log and the run folders");
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder, with the event log and the run folders");
     fs.bool("shim", false, "for Limbo's wine command on PATH: the prefix comes from WINEPREFIX");
     let mut stderr = vec![];
     let r = fs.parse(args, &mut stderr);
@@ -195,8 +199,7 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
         if log.is_some() || dry {
             return Ok(());
         }
-        let l =
-            events::Logger::open_go(&log_path).map_err(|e| format!("wine: the event log could not be opened, so nothing was run: {e}"))?;
+        let l = events::Logger::open_go(&log_path).map_err(|e| format!("wine: couldn't open the event log, so nothing was run: {e}"))?;
         *log = Some(l);
         Ok(())
     };
@@ -216,7 +219,7 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
 
     let mut name = fs.str("prefix");
     if shim && !name.is_empty() {
-        return Err("wine: --shim takes the prefix from WINEPREFIX; leave out --prefix".into());
+        return Err("wine: --shim takes the prefix from WINEPREFIX, so leave out --prefix".into());
     } else if shim {
         let wp = environ_get(io, "WINEPREFIX");
         name = wine::shim_prefix(&wp, &dirs).map_err(|e| refuse(&mut log, "wine", e))?;
@@ -241,7 +244,7 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
     } else if let Some(p) = p.as_ref().filter(|p| !p.program.is_empty()) {
         (p.program.clone(), p.args.clone().unwrap_or_default())
     } else if shim {
-        return Err("usage: wine PROGRAM [ARGS]   (Limbo's wine: it runs in Limbo's sandbox; see limbo wine --help)".into());
+        return Err("usage: wine PROGRAM [ARGS]   (this is Limbo's wine, which runs apps in Limbo's sandbox; see limbo wine --help)".into());
     } else {
         (String::new(), vec![])
     };
@@ -278,7 +281,7 @@ fn wine_cmd(args: &[String], io: &mut Io, environ: &BTreeMap<String, String>, cw
 }
 
 const TOOLS_USAGE: &str =
-    "usage: limbo wine-tools fetch [dxvk] [vkd3d-proton]   (the pinned DXVK and VKD3D-Proton releases for limbo wine --dxvk and --vkd3d-proton)";
+    "usage: limbo wine-tools fetch [dxvk] [vkd3d-proton]   (downloads the pinned DXVK and VKD3D-Proton releases for limbo wine --dxvk and --vkd3d-proton)";
 
 /// The event of a fetch (LIM-9), in the person's own log.
 pub const WINE_FETCH: &str = "wine.fetch";
@@ -290,7 +293,7 @@ pub const WINE_FETCH: &str = "wine.fetch";
 pub fn tools(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("wine-tools");
     fs.usage_header(TOOLS_USAGE);
-    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log");
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder, with the event log");
     let mut stderr = vec![];
     let r = fs.parse(args, &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -298,7 +301,7 @@ pub fn tools(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let Some(("fetch", names)) = rest.split_first().map(|(a, b)| (a.as_str(), b)) else { return Err(TOOLS_USAGE.into()) };
     let mut rels: Vec<&wine::dx::Release> = vec![];
     for n in names {
-        let rel = wine::dx::by_name(n).ok_or_else(|| format!("wine-tools: {} is not dxvk or vkd3d-proton", crate::gotext::quote(n)))?;
+        let rel = wine::dx::by_name(n).ok_or_else(|| format!("wine-tools: {} isn't dxvk or vkd3d-proton", crate::gotext::quote(n)))?;
         if !rels.iter().any(|r| r.name == rel.name) {
             rels.push(rel);
         }
@@ -310,7 +313,8 @@ pub fn tools(args: &[String], io: &mut Io) -> Result<(), Fail> {
     fetch("wine-tools", WINE_FETCH, &rels, &fs.str("state-dir"), io)
 }
 
-const VIRTIO_USAGE: &str = "usage: limbo virtio-win fetch   (the pinned CD of VirtIO drivers for Windows, for limbo seed --virtio-win)";
+const VIRTIO_USAGE: &str =
+    "usage: limbo virtio-win fetch   (downloads the pinned CD with VirtIO drivers for Windows, for limbo seed --virtio-win)";
 
 /// The event of a fetch of the drivers (LIM-55), in the person's own log.
 pub const VIRTIO_FETCH: &str = "virtio-win.fetch";
@@ -319,7 +323,7 @@ pub const VIRTIO_FETCH: &str = "virtio-win.fetch";
 pub fn virtio_win(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("virtio-win");
     fs.usage_header(VIRTIO_USAGE);
-    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the event log");
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder, with the event log");
     let mut stderr = vec![];
     let r = fs.parse(args, &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -328,28 +332,28 @@ pub fn virtio_win(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
     fetch("virtio-win", VIRTIO_FETCH, &[("virtio-win", &virtio::VIRTIO_WIN)], &fs.str("state-dir"), io)?;
     let _ =
-        writeln!(io.out, "its drivers go onto a Windows guest's seed CD: limbo seed --virtio-win THAT_FILE --iso SEED.iso MANIFEST DIR");
+        writeln!(io.out, "To put its drivers on a Windows guest's seed CD: limbo seed --virtio-win THAT_FILE --iso SEED.iso MANIFEST DIR");
     Ok(())
 }
 
 /// Fetches pinned files into Limbo's folder in the person's cache, as the person, and logs each as `event`.
 fn fetch(cmd: &str, event: &str, pins: &[(&str, &Pinned)], state: &str, io: &mut Io) -> Result<(), Fail> {
     if io.euid == 0 {
-        return Err(Fail::Msg(format!("{cmd}: refusing to fetch as root; run it as yourself")));
+        return Err(Fail::Msg(format!("{cmd}: run this without sudo, so the files belong to you")));
     }
     let home = (io.env)("HOME");
     if !home.starts_with('/') || home == "/" {
-        return Err(Fail::Msg(format!("{cmd}: no home folder ($HOME), so no cache to keep the files in")));
+        return Err(Fail::Msg(format!("{cmd}: you have no home folder ($HOME) to keep the files in")));
     }
     let store = wine::dx::store(&Dirs::default_dirs(io.env, &home, state));
     let log_path = sys::join(&[state, "events.jsonl"]);
     let log =
-        events::Logger::open_go(&log_path).map_err(|e| format!("{cmd}: the event log could not be opened, so nothing was fetched: {e}"))?;
+        events::Logger::open_go(&log_path).map_err(|e| format!("{cmd}: couldn't open the event log, so nothing was downloaded: {e}"))?;
     let mut failed = false;
     for (name, pin) in pins {
         let curl = pin.curl();
         let say = |url: &str, f: &std::fs::File| {
-            eprintln!("limbo {cmd}: fetching {} from {url} ({} bytes)...", pin.label(), pin.size);
+            eprintln!("limbo {cmd}: downloading {} from {url} ({} bytes)...", pin.label(), pin.size);
             curl(url, f)
         };
         let r = pin.fetch(&store, &say);
@@ -358,9 +362,10 @@ fn fetch(cmd: &str, event: &str, pins: &[(&str, &Pinned)], state: &str, io: &mut
             crate::detail([("name", name), ("version", pin.version), ("url", pin.url), ("sha256", pin.sha256), ("path", &path)]);
         match &r {
             Ok(how) => {
-                let what = if *how == Fetched::Present { "already here" } else { "fetched" };
-                d.insert("result".into(), what.replace(' ', "_"));
-                let _ = writeln!(io.out, "{}: {what}, SHA-256 {} as pinned: {path}", pin.label(), pin.sha256);
+                let (what, result) =
+                    if *how == Fetched::Present { ("already downloaded", "already_here") } else { ("downloaded", "fetched") };
+                d.insert("result".into(), result.into());
+                let _ = writeln!(io.out, "{}: {what}, and its SHA-256 {} is the pinned one: {path}", pin.label(), pin.sha256);
             }
             Err(e) => {
                 d.insert("result".into(), "refused".into());

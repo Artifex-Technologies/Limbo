@@ -155,7 +155,7 @@ pub const TYPES: [&str; 50] = [
 
 /// Why a guest that runs may not answer: Limbo makes room for it in ufw, and in no other firewall.
 pub const SILENT: &str =
-    "A firewall of this computer other than ufw, one that drops what comes in, can keep a guest from getting its address (docs/HOST-FIREWALL.md)";
+    "If your computer has a firewall other than ufw, it might be keeping guests from getting an address (docs/HOST-FIREWALL.md)";
 /// How long the updates and the programs may take over a slow line.
 const BUILD_TAKES: Duration = Duration::from_secs(3600);
 const STARTS: Duration = Duration::from_secs(180);
@@ -299,7 +299,7 @@ pub struct Alone(#[allow(dead_code)] sys::FileLock);
 pub fn alone(state: &str) -> Result<Alone, String> {
     let lock = sys::join(&[state, "viewer.lock"]);
     let held = sys::try_lock_file(&lock).map_err(|e| sys::go_path_error("open", &lock, &e))?;
-    held.map(Alone).ok_or_else(|| "the image is being made at the moment; try again when that is over".into())
+    held.map(Alone).ok_or_else(|| "the image is being made right now. Try again when that's finished".into())
 }
 
 /// The name of a copy of the distribution's image that is only there while the image is made from it.
@@ -342,7 +342,7 @@ impl Host<'_> {
                 ..Default::default()
             });
             let ctx = Ctx::background().with_timeout(TAKES_DOWN);
-            e.down_and_forget(&ctx, &m, true).map_err(|err| format!("the guest that an earlier try left cannot be stopped: {err}"))?;
+            e.down_and_forget(&ctx, &m, true).map_err(|err| format!("couldn't stop the guest left from an earlier try: {err}"))?;
             let _ = std::fs::remove_dir_all(sys::join(&[&e.state_dir, "runs", &id]));
         }
         let _ = std::fs::remove_file(&note);
@@ -381,7 +381,7 @@ impl Host<'_> {
         let free = sys::free_bytes(&dir).map_err(|e| sys::go_path_error("statfs", &dir, &e))?;
         if free < ROOM {
             let size = |n: u64| crate::cli::text::size(n as i64);
-            return Err(format!("making the image needs {} on the disk of {dir}, and {} are free", size(ROOM), size(free)));
+            return Err(format!("making the image needs {} on the disk of {dir}, but only {} is free", size(ROOM), size(free)));
         }
         let old = Viewer::load(self.file).unwrap_or_default();
         // named as a run, with a run's folder: what a crash leaves of it goes when limbo serve next starts (Manager::reap_orphans), or with
@@ -457,20 +457,20 @@ impl Host<'_> {
         let (user, sh) = if renewed { ("root", "sh -s") } else { (USER, "sudo -n sh -s") };
         let starts = ctx.with_timeout(STARTS);
         self.exec.wait_ready(&starts, &ip, user, &key).map_err(|e| match ctx.done() || !starts.done() {
-            true => format!("the guest did not start: {}", e.text),
-            false => format!("the guest did not answer within {} seconds. {SILENT}", STARTS.as_secs()),
+            true => format!("the guest didn't start: {}", e.text),
+            false => format!("the guest didn't respond within {} seconds. {SILENT}", STARTS.as_secs()),
         })?;
         let (out, err) = self.exec.run(ctx, &ip, user, &key, sh, Some(script(self.script).as_bytes()), 1 << 20);
         if err.is_some() || out.2 != 0 {
             let why = if out.1.trim().is_empty() { err.map(|e| e.text).unwrap_or(out.0) } else { out.1 };
             let end = why.trim_end().char_indices().rev().nth(SHOWN).map_or(0, |(i, _)| i);
             let why = crate::wine::record::clean(&why.trim_end().as_bytes()[end..], 2 * SHOWN);
-            return Err(format!("the programs could not be installed in the guest: {why}"));
+            return Err(format!("couldn't install the apps in the guest: {why}"));
         }
         let by = Instant::now() + GOES_OFF;
         while e.running_domains(ctx).map_err(|e| e.text)?.contains(&virt::domain_name(m)) {
             if Instant::now() > by || ctx.done() {
-                return Err("the guest did not switch itself off".into());
+                return Err("the guest didn't shut down".into());
             }
             std::thread::sleep(Duration::from_millis(500));
         }

@@ -264,14 +264,14 @@ fn analyze_copies_the_file_out_and_checks_it() {
     let (r, said, asked) = analyze(&sum, "limit", &out);
     assert_eq!(r, Ok(()));
     assert!(asked.contains(r#"{"capture":true,"command":"#), "{asked}");
-    assert!(said.contains(&format!("{out}: 0 packets, sha256 {sum}; the guest's own data, untrusted")), "{said}");
-    assert!(said.contains("the recording stopped at its largest size (24 bytes)"), "{said}");
+    assert!(said.contains(&format!("{out}: 0 packets, sha256 {sum}; this is the guest's own data, untrusted")), "{said}");
+    assert!(said.contains("the recording stopped at its size limit (24 bytes)"), "{said}");
     assert_eq!(std::fs::read(&out).unwrap(), netcap::header());
     // a file that is there already is not written over, and no guest is booted for it
     let (r, _, asked) = analyze(&sum, "run_end", &out);
     assert!(r.unwrap_err().ends_with("file exists") && asked.is_empty());
     // another file than the one that was recorded is not handed out
     let (r, ..) = analyze("ab", "run_end", &format!("{d}/other.pcap"));
-    assert!(r.unwrap_err().contains("is not what was recorded"));
+    assert!(r.unwrap_err().contains("isn't what was recorded"));
     assert!(!std::path::Path::new(&format!("{d}/other.pcap")).exists());
 }

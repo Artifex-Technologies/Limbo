@@ -1,5 +1,5 @@
 [Unit]
-Description=End Limbo's throwaway guests at a shutdown
+Description=End Limbo's throwaway guests when your computer shuts down
 Documentation=https://github.com/Artifex-Technologies/Limbo
 # Started with each such guest. What is started later stops first, so these guests end while libvirt still answers, and before
 # libvirt-guests saves the guests that run with their memory on the disk.

@@ -129,8 +129,8 @@ fn a_shortcut_is_written_and_removed() {
             "GET /v1/instances/lab HTTP/1.1"
         ]
     );
-    // a name that is not an instance name never reaches the socket or the file system
-    assert!(msg(run(&sock, &dir.join("data"), &["shortcut", "../x"]).0).contains("is not an instance name"));
+    // a name that isn't a valid instance name never reaches the socket or the file system
+    assert!(msg(run(&sock, &dir.join("data"), &["shortcut", "../x"]).0).contains("isn't a valid instance name"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -220,7 +220,7 @@ fn a_guests_screen_opens_on_a_socket_with_its_name_and_color() {
     let (given, err) = open();
     drop(desktop);
     assert_eq!(given, "wayland-1||:7\n");
-    assert!(err.contains("nothing on the desktop marks lab's windows as a guest's"), "{err}");
+    assert!(err.contains("nothing marks lab's windows as a guest's"), "{err}");
     server.join().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -239,7 +239,7 @@ fn open_refuses_a_guest_without_a_screen_or_held() {
     let no = msg(run(&sock, &dir, &["open", "win11"]).0);
     assert!(no.contains(r#""display": true"#) && no.contains("sudo limbo instance add"), "{no}");
     let no = msg(run(&sock, &dir, &["open", "win11"]).0);
-    assert_eq!(no, r#""win11" is held in quarantine: see sudo limbo quarantine show q-1a2b3c4d"#);
+    assert_eq!(no, r#""win11" is held in quarantine. To see why: sudo limbo quarantine show q-1a2b3c4d"#);
     // a stopped instance is started first; a start that fails is the API's error, and nothing is opened
     assert_eq!(msg(run(&sock, &dir, &["open", "win11"]).0), r#"instance "win11" did not start: no"#);
     let seen = server.join().unwrap();
@@ -253,7 +253,7 @@ fn open_refuses_a_guest_without_a_screen_or_held() {
         ]
     );
     for args in [&["open", "win11", "--label", "x"][..], &["start", "win11", "--remove"]] {
-        assert_eq!(msg(run(&sock, &dir, args).0), "--label and --remove go with shortcut");
+        assert_eq!(msg(run(&sock, &dir, args).0), "--label and --remove only work with shortcut");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

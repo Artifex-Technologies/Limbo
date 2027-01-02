@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::{FileExt, MetadataExt};
 
 const USAGE: &str =
-    "usage: limbo disks [--json] | limbo disks remove FILE [--yes]   (root; the disks, base images and CDs that Limbo keeps)";
+    "usage: limbo disks [--json] | limbo disks remove FILE [--yes]   (with sudo; the disks, base images, and CDs that Limbo keeps)";
 
 /// Folders that are not looked into: evidence, what waits for a verdict, and what people and guests gave each other.
 const APART: [&str; 6] = ["evidence", "exchange", "exchange-held", "inbox", "quarantine", "samples"];
@@ -343,8 +343,8 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("disks");
     fs.string("state-dir", &default_state_dir(io), "Limbo's state folder");
     fs.bool("json", false, "print JSON");
-    fs.bool("yes", false, "remove: do not ask");
-    fs.bool("i-know", false, "allow a state folder other than the daemon's");
+    fs.bool("yes", false, "remove: don't ask");
+    fs.bool("i-know", false, "allow a state folder other than the service's");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -355,7 +355,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
         _ => return Err(USAGE.into()),
     };
     if io.euid != 0 {
-        return Err("disks: must run as root (the guests' disks are root's)".into());
+        return Err("disks: this needs an administrator. Run it with sudo".into());
     }
     let state = sys::clean(&fs.str("state-dir"));
     check_root_state_dir(io, &state, fs.is_true("i-know"))?;
@@ -387,22 +387,22 @@ fn list(json: bool, p: &Places, runner: &dyn Runner, io: &mut Io) -> Result<(), 
             n => format!(" (with {n} snapshots inside)"),
         };
         let size = if k.named_twice { "shared".into() } else { text::size(k.bytes) };
-        let who = k.stays.as_deref().map_or("nobody: it can go", |s| s.strip_prefix("used by ").unwrap_or(s));
+        let who = k.stays.as_deref().map_or("nothing (you can delete it)", |s| s.strip_prefix("used by ").unwrap_or(s));
         table += &format!("{size}\t{}\t{}\t{who}{more}\n", k.kind.text(), shown(&k.path));
     }
     if files.is_empty() {
-        let _ = writeln!(io.out, "Limbo keeps no disks, base images or CDs here.");
+        let _ = writeln!(io.out, "Limbo doesn't keep any disks, base images, or CDs here.");
     } else {
         let _ = io.out.write_all(&tabw::format(table.as_bytes()));
-        let _ = writeln!(io.out, "\nTogether {}.", text::size(files.iter().map(|k| k.bytes).sum()));
+        let _ = writeln!(io.out, "\nTotal: {}.", text::size(files.iter().map(|k| k.bytes).sum()));
     }
     let free: Vec<&Kept> = files.iter().filter(|k| k.stays.is_none()).collect();
     if !free.is_empty() {
         let bytes = text::size(free.iter().map(|k| k.bytes).sum());
-        let _ = writeln!(io.out, "{bytes} of it can go: sudo limbo disks remove FILE");
+        let _ = writeln!(io.out, "You can free {bytes} of it: sudo limbo disks remove FILE");
     }
     if kept.apart > 0 {
-        let _ = writeln!(io.out, "Not listed: evidence, samples and shared folders ({}).", text::size(kept.apart));
+        let _ = writeln!(io.out, "Not listed: evidence, samples, and shared folders ({}).", text::size(kept.apart));
     }
     Ok(())
 }
@@ -420,9 +420,9 @@ fn shown(path: &str) -> String {
 /// The file as it can go now, or why it cannot.
 fn can_go(file: &str, p: &Places, runner: &dyn Runner) -> Result<Kept, Fail> {
     let kept = look(p, runner)?.files.into_iter().find(|k| k.path == file);
-    let k = kept.ok_or_else(|| format!("disks: {} is none of the files that limbo disks lists; nothing is deleted", quote(file)))?;
+    let k = kept.ok_or_else(|| format!("disks: {} isn't one of the files that limbo disks lists. Nothing was deleted", quote(file)))?;
     match &k.stays {
-        Some(why) => Err(format!("disks: {} stays: {why}", quote(file)).into()),
+        Some(why) => Err(format!("disks: couldn't delete {}: {why}", quote(file)).into()),
         None => Ok(k),
     }
 }
@@ -441,11 +441,11 @@ fn delete(file: &str, yes: bool, p: &Places, runner: &dyn Runner, io: &mut Io) -
         match find(root, &path, what) {
             Ok(Some(f)) => plan.push(f),
             Ok(None) => {}
-            Err(why) => return Err(format!("disks: {}: {why}; nothing is deleted", quote(&path)).into()),
+            Err(why) => return Err(format!("disks: couldn't delete {}: {why}. Nothing was deleted", quote(&path)).into()),
         }
     }
     if plan.last().is_none_or(|f| f.id != k.id) {
-        return Err(format!("disks: {} is another file now; nothing is deleted", quote(file)).into());
+        return Err(format!("disks: {} was replaced by another file. Nothing was deleted", quote(file)).into());
     }
     let _ = writeln!(io.out, "This deletes:");
     for f in &plan {
@@ -458,23 +458,23 @@ fn delete(file: &str, yes: bool, p: &Places, runner: &dyn Runner, io: &mut Io) -
         }
         None => writeln!(
             io.out,
-            "No guest that Limbo knows uses it. A manifest in somebody's own folder may still name it; its guest would not start any more."
+            "No guest that Limbo knows about uses it. If a manifest in someone's own folder names it, that guest won't start anymore."
         ),
     };
     let _ = match k.named_twice {
-        true => writeln!(io.out, "Nothing is freed: the file has another name too."),
+        true => writeln!(io.out, "This doesn't free any space, because the file also has another name."),
         false => writeln!(io.out, "This frees {}.", text::size(k.bytes)),
     };
     let _ = io.out.flush();
     if !yes {
-        let _ = write!(io.err, "Type yes to go on: ");
+        let _ = write!(io.err, "You can't undo this. Type yes to continue: ");
         let _ = io.err.flush();
         if trim_space(&commands::read_line(io.stdin, usize::MAX)) != b"yes" {
-            return Err("disks: not confirmed; nothing is deleted".into());
+            return Err("disks: canceled. Nothing was deleted".into());
         }
         // the question may have waited for long
         if can_go(file, p, runner)?.id != k.id {
-            return Err(format!("disks: {} is another file now; nothing is deleted", quote(file)).into());
+            return Err(format!("disks: {} was replaced by another file. Nothing was deleted", quote(file)).into());
         }
     }
     let who = [(io.env)("SUDO_USER"), (io.env)("USER")].into_iter().find(|u| !u.is_empty()).unwrap_or_default();
@@ -483,9 +483,9 @@ fn delete(file: &str, yes: bool, p: &Places, runner: &dyn Runner, io: &mut Io) -
     let d = detail([("path", file), ("what", k.kind.text()), ("bytes", &bytes), ("user", &who)]);
     log.emit(events::DISK_REMOVE, k.guest().as_deref().unwrap_or_default(), d).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
     for f in &plan {
-        f.delete().map_err(|e| format!("disks: {e}; the rest is still there, run it again"))?;
+        f.delete().map_err(|e| format!("disks: {e}. The rest is still there. Run the command again"))?;
     }
-    let _ = writeln!(io.out, "deleted");
+    let _ = writeln!(io.out, "Deleted.");
     Ok(())
 }
 
@@ -646,8 +646,8 @@ mod tests {
         assert!(h.why("images/base.qcow2").contains("instance lab"));
         assert!(h.why("images/windows.iso").contains("never deletes one"));
         let (_, out) = h.with("", &|p, io| list(false, p, &h, io));
-        assert!(out.contains("612.0 KiB of it can go") || out.contains("612 KiB of it can go"), "{out}");
-        assert!(out.contains("Not listed: evidence, samples and shared folders"), "{out}");
+        assert!(out.contains("You can free 612 KiB of it"), "{out}");
+        assert!(out.contains("Not listed: evidence, samples, and shared folders"), "{out}");
     }
 
     #[test]
@@ -689,7 +689,9 @@ mod tests {
         (l.l_type, l.l_start, l.l_len) = (libc::F_RDLCK as _, 100, 1);
         assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::F_OFD_SETLK, &l) }, 0);
         assert_eq!(h.why("images/old.qcow2"), "a program has it open");
-        drop(f);
+        // (let go of by name: a program that another test starts at this moment has the file open, too, until its own begins)
+        l.l_type = libc::F_UNLCK as _;
+        assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::F_OFD_SETLK, &l) }, 0);
         assert_eq!(h.why("images/old.qcow2"), "");
     }
 
@@ -698,7 +700,7 @@ mod tests {
         let h = Host::new("delete");
         let old = "images/old.qcow2";
         let (r, out) = h.delete(old, Some("no\n"));
-        assert!(r.unwrap_err().contains("not confirmed") && h.has(old));
+        assert!(r.unwrap_err().contains("canceled") && h.has(old));
         assert!(out.contains("\"ROOT/images/old.qcow2\"  (base image)") && out.contains("This frees 500 KiB"), "{out}");
         assert!(!h.has("state/events.jsonl"));
         h.delete(old, Some("yes\n")).0.unwrap();
@@ -714,10 +716,10 @@ mod tests {
             ("images/base.qcow2", "used by"),
             ("state/lab.disk.qcow2", "used by instance lab"),
             ("images/windows.iso", "never deletes one"),
-            ("samples/disk.qcow2", "none of the files"),
-            ("state/evidence/q1/disk.qcow2", "none of the files"),
-            ("../etc/instances/lab.json", "none of the files"),
-            ("images/../images/tools.qcow2", "none of the files"),
+            ("samples/disk.qcow2", "isn't one of the files"),
+            ("state/evidence/q1/disk.qcow2", "isn't one of the files"),
+            ("../etc/instances/lab.json", "isn't one of the files"),
+            ("images/../images/tools.qcow2", "isn't one of the files"),
         ] {
             assert!(h.delete(f, None).0.unwrap_err().contains(why), "{f}");
         }
@@ -734,6 +736,6 @@ mod tests {
         std::fs::hard_link(format!("{}/images/old.qcow2", h.root), format!("{}/../elsewhere/second.qcow2", h.root)).unwrap();
         let (r, out) = h.delete("images/old.qcow2", None);
         r.unwrap();
-        assert!(out.contains("Nothing is freed") && h.has("../elsewhere/second.qcow2"), "{out}");
+        assert!(out.contains("This doesn't free any space") && h.has("../elsewhere/second.qcow2"), "{out}");
     }
 }

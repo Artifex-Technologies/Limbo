@@ -120,7 +120,7 @@ pub fn lock_prefix(d: &super::Dirs, name: &str) -> Result<File, String> {
             false => "another process".into(),
         };
         return Err(format!(
-            "wine: prefix {} is already running in another limbo wine ({holder}), and Wine cannot share a prefix between two sandboxes: wait for it to finish (or stop it), or use another --prefix ({ERR_BUSY})",
+            "wine: another limbo wine is using prefix {} ({holder}), and two sandboxes can't share one. Wait until it's finished, stop it, or use another --prefix ({ERR_BUSY})",
             quote(name)
         ));
     }
@@ -140,7 +140,7 @@ pub fn ensure_dir(p: &str) -> Result<(), String> {
     sys::go_mkdir_all(p, 0o700)?;
     let m = std::fs::symlink_metadata(p).map_err(|e| sys::go_path_error("lstat", p, &e))?;
     if !m.is_dir() {
-        return Err(format!("wine: {p} is not a folder (a symlink is not accepted)"));
+        return Err(format!("wine: {p} isn't a folder (a symlink isn't allowed)"));
     }
     let uid = rustix::process::getuid().as_raw();
     if m.uid() != uid {

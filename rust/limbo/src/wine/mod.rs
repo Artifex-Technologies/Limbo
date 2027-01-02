@@ -47,7 +47,7 @@ pub fn valid_name(name: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!("wine: prefix name {} must match {NAME_RE} (lowercase letters, digits, - and _)", quote(name)))
+        Err(format!("wine: prefix name {} must match {NAME_RE} (lowercase letters, digits, -, and _)", quote(name)))
     }
 }
 
@@ -65,7 +65,7 @@ pub fn valid_windows(v: &str) -> Result<(), String> {
     if WINDOWS_VERSIONS.contains(&v) {
         return Ok(());
     }
-    Err(format!("wine: Windows version {} is not one of {}", quote(v), WINDOWS_VERSIONS.join(", ")))
+    Err(format!("wine: Windows version {} isn't one of {}", quote(v), WINDOWS_VERSIONS.join(", ")))
 }
 
 pub fn valid_arch(a: &str) -> Result<(), String> {
@@ -87,7 +87,7 @@ pub fn valid_network(n: &str) -> Result<(), String> {
     if [NET_NONE, NET_HOST, NET_INTERNET, NET_ALLOW].contains(&n) {
         return Ok(());
     }
-    Err(format!("wine: network must be {}, {}, {} or {}", quote(NET_NONE), quote(NET_INTERNET), quote(NET_ALLOW), quote(NET_HOST)))
+    Err(format!("wine: network must be {}, {}, {}, or {}", quote(NET_NONE), quote(NET_INTERNET), quote(NET_ALLOW), quote(NET_HOST)))
 }
 
 /// Where Limbo keeps each prefix and what must never be shared into a sandbox.
@@ -212,7 +212,7 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
         Options { prefix: prefix.into(), network: NET_NONE.into(), gpu: true, audio: true, display: true, x11: true, ..Options::default() };
     let (mut ro, mut rw): (Vec<String>, Vec<String>) = (vec![], vec![]);
     if [f.network, f.internet, !f.allow.is_empty()].iter().filter(|b| **b).count() > 1 {
-        return Err("wine: --network, --internet and --allow each choose the network; give one of them".into());
+        return Err("wine: --network, --internet, and --allow each choose the network, so use only one of them".into());
     }
     if let Some(p) = p {
         if !p.network.is_empty() {
@@ -253,7 +253,7 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
     if o.network == NET_ALLOW {
         let entries = net::parse_list(&o.allow)?;
         if entries.is_empty() {
-            return Err("wine: network allow needs at least one HOST[:PORT] (for no network at all, none)".into());
+            return Err("wine: network allow needs at least one HOST[:PORT] (for no network at all, use none)".into());
         }
         o.allow = entries.into_iter().map(|e| e.given).collect();
     }
@@ -281,7 +281,7 @@ pub fn merge(prefix: &str, p: Option<&Profile>, f: &Flags, cwd: &str, home: &str
     o.vkd3d_proton = o.vkd3d_proton || f.vkd3d_proton;
     for kv in &f.env {
         let Some((k, v)) = kv.split_once('=') else {
-            return Err(format!("wine: --env {} is not NAME=VALUE", quote(kv)));
+            return Err(format!("wine: --env {} isn't NAME=VALUE", quote(kv)));
         };
         sandbox::valid_env_name(k)?;
         o.env.insert(k.into(), v.into());
@@ -318,7 +318,7 @@ pub fn shim_prefix(wineprefix: &str, d: &Dirs) -> Result<String, String> {
         return Ok(sys::base(&p));
     }
     Err(format!(
-        "wine: WINEPREFIX={wineprefix} is not one of Limbo's prefixes, and Wine runs only through Limbo, in its own: set WINEPREFIX={}/NAME (made on first use), or run limbo wine --prefix NAME",
+        "wine: WINEPREFIX={wineprefix} isn't one of Limbo's prefixes, and Wine only runs through Limbo, in those. Set WINEPREFIX={}/NAME (it's made on first use), or run limbo wine --prefix NAME",
         d.root
     ))
 }
@@ -326,14 +326,14 @@ pub fn shim_prefix(wineprefix: &str, d: &Dirs) -> Result<String, String> {
 /// ResolveShare: relative paths from cwd, the source with every symlink resolved; a folder or a regular file.
 pub fn resolve_share(given: &str, cwd: &str, writable: bool) -> Result<Share, String> {
     if given.is_empty() {
-        return Err("wine: an empty share".into());
+        return Err("wine: a share has no path".into());
     }
     let p = if given.starts_with('/') { given.to_string() } else { sys::join(&[cwd, given]) };
     let p = sys::clean(&p);
     let src = paths::eval_symlinks(&p).map_err(|e| format!("wine: share {given}: {e}"))?;
     let m = std::fs::metadata(&src).map_err(|e| format!("wine: share {given}: {}", sys::go_path_error("stat", &src, &e)))?;
     if !m.is_dir() && !m.is_file() {
-        return Err(format!("wine: share {given} is not a folder or a regular file"));
+        return Err(format!("wine: share {given} isn't a folder or a regular file"));
     }
     Ok(Share { path: p, source: src, writable })
 }
@@ -341,25 +341,25 @@ pub fn resolve_share(given: &str, cwd: &str, writable: bool) -> Result<Share, St
 /// CheckShare: both the path as given and the resolved source.
 pub fn check_share(sh: &Share, home: &str, d: &Dirs) -> Result<(), String> {
     for p in [&sh.path, &sh.source] {
-        check_share_path(p, sh.writable, home, d).map_err(|e| format!("wine: share {} refused: {e}", sh.path))?;
+        check_share_path(p, sh.writable, home, d).map_err(|e| format!("wine: can't share {}: {e}", sh.path))?;
     }
     Ok(())
 }
 
 fn check_share_path(p: &str, writable: bool, home: &str, d: &Dirs) -> Result<(), String> {
     if !p.starts_with('/') || sys::clean(p) != p {
-        return Err("not an absolute, clean path".into());
+        return Err("it isn't an absolute, clean path".into());
     }
     if within(home, p) {
-        return Err("it is your home folder or holds it".into());
+        return Err("it's your home folder, or contains it".into());
     }
     for s in ["/proc", "/sys", "/dev", "/run"] {
         if within(p, s) {
-            return Err(format!("it is a live system folder ({s})"));
+            return Err(format!("it's a live system folder ({s})"));
         }
     }
     if p == "/tmp" || p == "/var/tmp" {
-        return Err("it is the whole shared temporary folder (other programs' files and sockets); share a folder inside it".into());
+        return Err("it's the temporary folder, which has files and sockets of other apps. Share a folder inside it instead".into());
     }
     let mut hidden = String::new();
     if let Ok(rel) = paths::rel(home, p) {
@@ -368,21 +368,23 @@ fn check_share_path(p: &str, writable: bool, home: &str, d: &Dirs) -> Result<(),
             if first.starts_with('.') {
                 hidden = first.to_string();
                 if rel == first {
-                    return Err(format!("it is a whole hidden folder of your home ({first} holds settings, secrets or startup files)"));
+                    return Err(format!(
+                        "it's a whole hidden folder in your home folder ({first} has settings, secrets, or startup files)"
+                    ));
                 }
                 if first == ".ssh" || first == ".gnupg" {
-                    return Err(format!("it is inside {first} (keys)"));
+                    return Err(format!("it's inside {first}, which has your keys"));
                 }
             }
         }
     }
     for own in [&d.root, &d.cache, &d.config, &d.state] {
         if !own.is_empty() && (within(p, own) || within(own, p)) {
-            return Err(format!("it overlaps Limbo's own folder {own} (prefixes, profiles or the event log)"));
+            return Err(format!("it overlaps Limbo's own folder {own} (prefixes, profiles, or the event log)"));
         }
     }
     if !hidden.is_empty() && writable {
-        return Err(format!("a writable share inside a hidden folder of your home ({hidden}) could leave behind something the host runs"));
+        return Err(format!("it's inside a hidden folder in your home folder ({hidden}), and if the app can change it, it could leave something there that your computer runs"));
     }
     Ok(())
 }

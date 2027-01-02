@@ -117,7 +117,7 @@ fn not_public(a: Ipv4Addr, host_nets: &[(Ipv4Addr, u8)]) -> Option<String> {
             return Some(why.into());
         }
     }
-    host_nets.iter().any(|&(n, p)| in_net(a, n, p)).then(|| "one of this computer's own networks".into())
+    host_nets.iter().any(|&(n, p)| in_net(a, n, p)).then(|| "one of your computer's own networks".into())
 }
 
 /// A host name as DNS allows it (letters, digits, hyphens; labels of 1 to 63; 253 at most), not all digits at the end (a
@@ -142,7 +142,7 @@ pub fn parse_entry(s: &str) -> Result<Entry, String> {
         return bad("is empty or longer than 260 bytes");
     }
     if s.starts_with('[') || s.matches(':').count() > 1 {
-        return bad("is an IPv6 address: the sandbox's networks are IPv4 only");
+        return bad("is an IPv6 address, and the sandbox's networks only have IPv4");
     }
     let (host, port) = match s.split_once(':') {
         Some((h, p)) => match p.parse::<u16>() {
@@ -153,10 +153,10 @@ pub fn parse_entry(s: &str) -> Result<Entry, String> {
     };
     if let Ok(a) = host.parse::<Ipv4Addr>() {
         if let Some(why) = never(a) {
-            return bad(&format!("is a {why} address, which no sandbox may be given"));
+            return bad(&format!("is a {why} address, which Limbo never allows"));
         }
     } else if !valid_host_name(host) {
-        return bad("is not a host name or an IPv4 address (no wildcards, no address ranges)");
+        return bad("isn't a host name or an IPv4 address (no wildcards, no address ranges)");
     }
     Ok(Entry { given: s.into(), host: host.to_ascii_lowercase(), port })
 }
@@ -198,14 +198,14 @@ pub fn resolve(
         }
         let mut d = Dest { given: e.given.clone(), name: e.host.clone(), addrs: vec![], port: e.port };
         if let Some(lookup) = lookup {
-            let found =
-                lookup(&e.host).map_err(|err| format!("wine: allow entry {}: {} could not be resolved: {err}", quote(&e.given), e.host))?;
+            let found = lookup(&e.host)
+                .map_err(|err| format!("wine: allow entry {}: couldn't find the address of {}: {err}", quote(&e.given), e.host))?;
             let mut v4: Vec<Ipv4Addr> = found.iter().filter_map(|a| if let IpAddr::V4(a) = a { Some(*a) } else { None }).collect();
             v4.sort();
             v4.dedup();
             if v4.is_empty() {
                 return Err(format!(
-                    "wine: allow entry {}: {} has no IPv4 address (the sandbox's networks are IPv4 only)",
+                    "wine: allow entry {}: {} has no IPv4 address (the sandbox's networks only have IPv4)",
                     quote(&e.given),
                     e.host
                 ));
@@ -213,7 +213,7 @@ pub fn resolve(
             for a in &v4 {
                 if let Some(why) = not_public(*a, host_nets) {
                     return Err(format!(
-                        "wine: allow entry {}: {} resolves to {a} ({why}); a name may only stand for public addresses: give a local machine by its address",
+                        "wine: allow entry {}: {} has the address {a} ({why}), but a name can only stand for public addresses. For a local device, use its address",
                         quote(&e.given),
                         e.host
                     ));
@@ -234,7 +234,7 @@ pub fn host_networks() -> Result<Vec<(Ipv4Addr, u8)>, String> {
     // SAFETY: getifaddrs fills a list freed below with freeifaddrs; each entry is read only while the list lives
     unsafe {
         if libc::getifaddrs(&mut ifap) != 0 {
-            return Err(format!("wine: this computer's own networks could not be read: {}", sys::go_err(&std::io::Error::last_os_error())));
+            return Err(format!("wine: couldn't read your computer's own networks: {}", sys::go_err(&std::io::Error::last_os_error())));
         }
         let mut p = ifap;
         while !p.is_null() {
@@ -362,7 +362,7 @@ pub fn pasta_args(network: &str, pid: &str, pid_file: &str) -> Vec<String> {
 /// open: the network of the namespaces `pid` has just made (its user namespace maps the person to root): the maps, the
 /// filter, then pasta. The child becomes bwrap only after this returns Ok.
 pub fn open(pid: i32, network: &str, dests: &[Dest], pid_file: &str) -> Result<(), String> {
-    let fail = |what: &str, e: String| format!("wine: the sandbox's network ({what}): {e}; nothing was run");
+    let fail = |what: &str, e: String| format!("wine: couldn't set up the sandbox's network ({what}): {e}. Nothing was run");
     let (uid, gid) = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
     for (file, text) in [("setgroups", "deny".to_string()), ("uid_map", format!("0 {uid} 1\n")), ("gid_map", format!("0 {gid} 1\n"))] {
         let p = format!("/proc/{pid}/{file}");
@@ -423,7 +423,7 @@ fn start_pasta(network: &str, pid: i32, pid_file: &str) -> Result<(), String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{PASTA_PATH} did not set the network up within 20 seconds"));
+                return Err(format!("{PASTA_PATH} didn't set up the network within 20 seconds"));
             }
             Err(e) => return Err(format!("{PASTA_PATH}: {}", sys::go_err(&e))),
         }
@@ -518,10 +518,10 @@ mod tests {
         assert_eq!((d[1].name.as_str(), d[1].addrs.len()), ("", 1));
         for (name, why) in [
             ("lan.example", "private"),
-            ("mine.example", "this computer's own networks"),
+            ("mine.example", "your computer's own networks"),
             ("blocked.example", "this network"),
             ("v6.example", "no IPv4 address"),
-            ("gone.example", "could not be resolved"),
+            ("gone.example", "couldn't find the address of"),
         ] {
             let e = resolve(&parse_list(&[name]).unwrap(), &host, Some(&fake)).unwrap_err();
             assert!(e.contains(why), "{name}: {e}");

@@ -416,7 +416,7 @@ impl Before {
             .open(out)
             .and_then(|mut f| f.write_all(r.to_json().as_bytes()));
         if let Err(e) = written {
-            s.error = format!("the evidence could not be written to {out}: {}", sys::go_err(&e));
+            s.error = format!("couldn't write the evidence to {out}: {}", sys::go_err(&e));
         }
         s
     }

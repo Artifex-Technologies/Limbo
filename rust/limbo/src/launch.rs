@@ -25,7 +25,7 @@ pub fn known_hosts_line(m: &Manifest) -> Result<String, String> {
     let f = fields(&m.provision.host_key);
     if f.len() < 2 || !manifest::host_key_ok(&m.provision.host_key) {
         return Err(format!(
-            "launch: {} has no pinned host key: run `limbo seed` for it, add the provision.host_key line it prints \
+            "launch: {} has no pinned host key. Run `limbo seed` for it, add the provision.host_key line it prints \
              to the manifest, and rebuild the guest from that seed (launch never trusts a key on first use)",
             m.name
         ));
@@ -40,8 +40,8 @@ pub fn build(m: &Manifest, known_hosts: &str) -> Result<Command, String> {
         manifest::OS_LINUX => {
             if m.clipboard != manifest::CLIP_TEXT {
                 return Err(format!(
-                    "launch: a Linux app's window comes through waypipe, which shares the clipboard and cannot switch it off; \
-                     set \"clipboard\": {} in {}'s manifest to accept that",
+                    "launch: waypipe, which shows a Linux app's window, shares your clipboard with the guest and can't turn that off. \
+                     To accept that, set \"clipboard\": {} in {}'s manifest",
                     quote(manifest::CLIP_TEXT),
                     m.name
                 ));
@@ -100,7 +100,7 @@ pub fn with_identity(c: Command, identity: &str) -> Command {
 /// A Linux launch as a plain ssh running `remote` instead of the application.
 pub fn check_args(c: &Command, remote: &str) -> Result<Vec<String>, String> {
     if c.args.len() < 4 || c.args[0] != "waypipe" || c.args[1] != "ssh" {
-        return Err("launch: only a Linux (waypipe) launch can be checked this way".into());
+        return Err("launch: --check only works with Linux guests".into());
     }
     let mut args = vec!["ssh".to_string()];
     args.extend_from_slice(&c.args[2..c.args.len() - 1]);

@@ -27,7 +27,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: limbo view [--internet] FILE   (opens FILE in a guest that is gone when its window is closed)";
+const USAGE: &str = "usage: limbo view [--internet] FILE   (opens FILE in a throwaway guest, which is deleted when you close its window)";
 /// What the desktop writes at the guest's windows.
 const NAME: &str = "throwaway";
 /// The largest file: the guest has a disk of 20 GB, and films are the only ones that come near.
@@ -40,7 +40,7 @@ const PICTURE: u64 = 200 << 10;
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("view");
-    fs.bool("internet", false, "the guest may use the internet; asks for the password, each time");
+    fs.bool("internet", false, "let the guest use the internet; this asks for your password each time");
     fs.bool("times", false, "print how long each step took");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
@@ -48,13 +48,13 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let pos = r.map_err(Fail::Msg)?;
     let [file] = &pos[..] else { return Err(USAGE.into()) };
     if io.euid == 0 {
-        return Err("view: run it as yourself, without sudo: the file is handed over by you, and the window is yours".into());
+        return Err("view: run this without sudo, so the window opens on your desktop".into());
     }
     let seen = std::io::stderr().is_terminal();
     let mut shown = false;
     let r = view(file, fs.is_true("internet"), fs.is_true("times"), seen, &mut shown, io);
     if let (Err(e), false) = (&r, seen) {
-        open::notify(if shown { "The throwaway guest has ended" } else { "The file was not opened" }, e);
+        open::notify(if shown { "The throwaway guest has ended" } else { "Couldn't open the file" }, &cap(e));
     }
     r.map_err(|e| Fail::Msg(format!("view: {e}")))
 }
@@ -69,22 +69,31 @@ fn view(file: &str, internet: bool, times: bool, seen: bool, shown: &mut bool, i
     let content = whole_file(file)?;
     let name = plain_name(file);
     if Viewer::load(viewer::FILE)?.is_none() {
-        return Err("the image that files are opened in is not there yet. Make it once with: limbo viewer setup".into());
+        return Err("the viewer image isn't set up yet. Set it up once with: limbo viewer setup".into());
     }
-    goexec::look_path("waypipe").map_err(|_| "waypipe is not installed, which shows the guest's window: sudo limbo setup")?;
+    goexec::look_path("waypipe").map_err(|_| "waypipe, which shows the guest's window, isn't installed. Run: sudo limbo setup")?;
     let (tell, news) = mpsc::channel();
     signals().pass_on(tell.clone());
     let (socket, why) = marks::socket(NAME, marks::color(NAME, ""), true, io.env);
     let socket = socket.ok_or_else(|| {
-        let why = why.unwrap_or_else(|| "there is no Wayland desktop here".into());
-        format!("the window needs a desktop that keeps the clipboard from it, as Yggdrasil does ({})", why.trim_start_matches("limbo: "))
+        let why = why.unwrap_or_else(|| "there is no Wayland desktop".into());
+        format!(
+            "the window needs a desktop that keeps the guest away from your clipboard, such as Yggdrasil ({})",
+            why.trim_start_matches("limbo: ")
+        )
     })?;
     marks::closed(&socket)?;
     let keys = Keys::new(&(io.env)("XDG_RUNTIME_DIR"))?;
     if !seen {
-        open::notify(&format!("{name} opens in a throwaway guest"), "What you change in it is not kept, and it is gone when you close it.");
+        open::notify(
+            &format!("Opening {name} in a throwaway guest"),
+            "Changes aren't saved, and the guest is deleted when you close the window.",
+        );
     } else {
-        let _ = writeln!(io.err, "{name} opens in a throwaway guest: what you change in it is not kept, and it is gone when you close it.");
+        let _ = writeln!(
+            io.err,
+            "Opening {name} in a throwaway guest. Changes aren't saved, and the guest is deleted when you close the window."
+        );
     }
     let (at, _guest) = with_file(content, &name, &keys, internet, &tell, &news, &mut |what| step(io, what))?;
     let mut waypipe = Command::new("waypipe");
@@ -113,9 +122,9 @@ fn view(file: &str, internet: bool, times: bool, seen: bool, shown: &mut bool, i
     match end {
         None if before => Err(HELD_BEFORE.into()),
         None => Ok(()),
-        Some(end) if !*shown => Err(format!("the program in the guest ended without a window ({end}): {}", window.said())),
+        Some(end) if !*shown => Err(format!("the app in the guest closed without showing a window ({end}): {}", window.said())),
         // (ssh's own failure; what a viewer ends with says nothing)
-        Some(end) if end.code() == Some(255) => Err(format!("the connection to the guest broke: {}", window.said())),
+        Some(end) if end.code() == Some(255) => Err(format!("the connection to the guest was lost: {}", window.said())),
         Some(_) => Ok(()),
     }
 }
@@ -142,7 +151,7 @@ pub(super) fn with_file(
     })?;
     let end = end.ok_or(if dangerous { HELD_BEFORE } else { STOPPED })?;
     if !end.success() {
-        return Err(format!("the file could not be handed to the guest: {}", ssh.said()));
+        return Err(format!("couldn't copy the file to the guest: {}", ssh.said()));
     }
     step("it has the file");
     Ok((at, held))
@@ -178,7 +187,7 @@ pub(super) fn started(
 }
 
 pub(super) const STOPPED: &str = "stopped";
-pub(super) const HELD_BEFORE: &str = "the guest was held as dangerous before it had shown anything";
+pub(super) const HELD_BEFORE: &str = "the guest was held as dangerous before it showed anything";
 
 /// A guest that is held can still be looked at. One that is cut off altogether does not hear that its window was closed, so the person
 /// gets another way to end it. No level: it is free again.
@@ -195,11 +204,11 @@ fn say_held(level: &str, seen: bool, io: &mut Io, tell: &Sender<News>, asks: &mu
     }
     let frozen = level != quarantine::LEVEL_RESTRICT;
     let what = match frozen {
-        true => "Its window does not move any more. You can still look at it. Once you end it, nothing of the guest is kept.",
-        false => "It is cut off from the network. You can still look at it. Once you close its window, nothing of the guest is kept.",
+        true => "Its window is frozen, but you can still look at it. When you end the guest, nothing from it is kept.",
+        false => "It's cut off from the network, but you can still look at it. When you close its window, nothing from the guest is kept.",
     };
     if seen {
-        let _ = writeln!(io.err, "The guest is held as dangerous. {what}{}", if frozen { " Ctrl-C ends it." } else { "" });
+        let _ = writeln!(io.err, "The guest is held as dangerous. {what}{}", if frozen { " To end it, press Ctrl+C." } else { "" });
     } else if !frozen {
         open::notify(HELD, what);
     } else {
@@ -248,7 +257,7 @@ impl Drop for Asks {
 /// Whether the person wants to end it; None: nobody can be asked, or it is over.
 fn asks_to_end(what: &str, state: &Mutex<Asked>) -> Option<bool> {
     let mut c = Command::new("notify-send");
-    c.args(["--app-name=Limbo", "--icon=computer", "--urgency=critical", "--action=end=End it", "--", HELD, what]);
+    c.args(["--app-name=Limbo", "--icon=computer", "--urgency=critical", "--action=end=End the guest", "--", HELD, what]);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut asked = {
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,10 +281,10 @@ pub(super) fn whole_file(path: &str) -> Result<File, String> {
     let f = f.map_err(|e| sys::go_path_error("open", path, &e))?;
     let m = f.metadata().map_err(|e| sys::go_path_error("stat", path, &e))?;
     if !m.is_file() {
-        return Err(format!("{} is not a file", quote(path)));
+        return Err(format!("{} isn't a file", quote(path)));
     }
     if m.len() > LARGEST {
-        return Err(format!("{} is larger than {} GiB, which is too much for the guest", quote(path), LARGEST >> 30));
+        return Err(format!("{} is larger than {} GiB, which is too big for the guest", quote(path), LARGEST >> 30));
     }
     Ok(f)
 }
@@ -323,7 +332,7 @@ fn text(line: &str, key: &str) -> Option<String> {
 }
 
 fn at(line: &str) -> Result<At, String> {
-    let wrong = || format!("the service's answer is not one that this limbo reads: {}", clean(line.as_bytes(), 200));
+    let wrong = || format!("this version of limbo can't read the answer of Limbo's service: {}", clean(line.as_bytes(), 200));
     let get = |k: &str| text(line, k).unwrap_or_default();
     let (guest, host_key) = (get("guest"), get("host_key"));
     match get("address").parse() {
@@ -373,15 +382,15 @@ impl Guest {
     fn ask_for(by: &str, sock: &str, key: &str, network: &str) -> Result<Guest, String> {
         let s = UnixStream::connect(sock).map_err(|e| match e.kind() {
             std::io::ErrorKind::PermissionDenied => {
-                "your account may not use Limbo: it is not in the group limbo-users (sudo limbo setup says how)".into()
+                "your account isn't in the limbo-users group, so it can't use Limbo. Join it (sudo gpasswd -a $USER limbo-users), then log out and sign in again".into()
             }
-            _ => format!("Limbo's service does not answer ({}): sudo systemctl start limbo", sys::go_err(&e)),
+            _ => format!("Limbo's service isn't responding ({}). To start it: sudo systemctl start limbo", sys::go_err(&e)),
         })?;
         let body = Obj::new().str("key", key).str("network", network);
         let body = if by.is_empty() { body } else { body.str("by", by) }.end();
         let head =
             format!("POST /v1/views HTTP/1.1\r\nHost: limbo\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len());
-        let failed = |e: std::io::Error| format!("Limbo's service broke off: {}", sys::go_err(&e));
+        let failed = |e: std::io::Error| format!("the connection to Limbo's service was lost: {}", sys::go_err(&e));
         (&s).write_all((head + &body).as_bytes()).map_err(failed)?;
         let mut r = BufReader::new(s.try_clone().map_err(failed)?);
         let mut line = String::new();
@@ -401,12 +410,12 @@ impl Guest {
 
     /// The same as root, who asks for a guest with the internet, behind the password window. It ends when its input does.
     fn with_password(key: &str) -> Result<Guest, String> {
-        let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("couldn't find limbo's own path: {e}"))?;
         let mut c = Command::new("pkexec");
         c.arg(exe).args(["viewer", "open", key]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         own_signals(&mut c);
         let mut child = c.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "pkexec is not installed, so there is no password window (sudo pacman -S polkit)".into(),
+            std::io::ErrorKind::NotFound => "couldn't ask for your password, because pkexec isn't installed (sudo pacman -S polkit)".into(),
             _ => format!("pkexec: {e}"),
         })?;
         let mut lines = BufReader::new(child.stdout.take().expect("piped"));
@@ -415,7 +424,7 @@ impl Guest {
             let _ = child.stderr.take().expect("piped").take(4 << 10).read_to_string(&mut why);
             return Err(match child.wait().ok().and_then(|s| s.code()) {
                 // pkexec's own: the window was closed or the action is not allowed, the password was wrong
-                Some(126 | 127) => "no password was given, and a file with the internet needs it each time".into(),
+                Some(126 | 127) => "no password was entered. Opening a file with internet access needs it each time".into(),
                 _ => clean(why.trim_start_matches("limbo: viewer open: ").as_bytes(), 500),
             });
         }
@@ -449,11 +458,11 @@ fn refused(body: &[u8]) -> String {
     match (get("message"), get("remedy"), get("error")) {
         (Some(Value::String(m)), Some(Value::String(r)), _) => format!("{m}. {}", cap(r)),
         (.., Some(Value::String(e))) => e.clone(),
-        _ => "Limbo's service refused it".into(),
+        _ => "Limbo's service didn't allow it".into(),
     }
 }
 
-fn cap(s: &str) -> String {
+pub(super) fn cap(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
@@ -492,7 +501,7 @@ pub(super) struct Keys {
 impl Keys {
     pub(super) fn new(runtime: &str) -> Result<Keys, String> {
         if !runtime.starts_with('/') || !std::path::Path::new(runtime).is_dir() {
-            return Err("there is no XDG_RUNTIME_DIR, so there is no place in memory for the guest's key".into());
+            return Err("XDG_RUNTIME_DIR isn't set, so there is no place in memory for the guest's key".into());
         }
         let all = sys::join(&[runtime, "limbo-view"]);
         let made = |d: &str, r: std::io::Result<()>| r.map_err(|e| sys::go_path_error("mkdir", d, &e));
@@ -510,7 +519,7 @@ impl Keys {
         made(&dir, std::fs::DirBuilder::new().mode(0o700).create(&dir))?;
         let lock = sys::join(&[&dir, "lock"]);
         let held = sys::try_lock_file(&lock).map_err(|e| sys::go_path_error("open", &lock, &e))?;
-        Ok(Keys { dir, _lock: held.ok_or("another limbo took the key's folder: try again")? })
+        Ok(Keys { dir, _lock: held.ok_or("another limbo is using the key's folder. Try again")? })
     }
 
     fn path(&self, name: &str) -> String {
@@ -581,10 +590,10 @@ fn answers(at: &At, news: &Receiver<News>) -> Result<(), String> {
             _ => {}
         }
     }
-    Err(format!("the guest did not answer within {} seconds. {}", ANSWERS.as_secs(), viewer::SILENT))
+    Err(format!("the guest didn't respond within {} seconds. {}", ANSWERS.as_secs(), viewer::SILENT))
 }
 
-const GONE: &str = "Limbo ended the guest: sudo limbo report --plain says why";
+const GONE: &str = "Limbo ended the guest. To see why: sudo limbo report --plain";
 
 /// The signals are blocked here, for the thread that takes them; a program that is started gets them.
 fn own_signals(c: &mut Command) {
@@ -646,7 +655,7 @@ impl Window {
 
     /// What it printed as its error, once it has ended.
     pub(super) fn said(&mut self) -> String {
-        Some(self.errors()).filter(|s| !s.is_empty()).unwrap_or_else(|| "it said nothing".into())
+        Some(self.errors()).filter(|s| !s.is_empty()).unwrap_or_else(|| "it gave no reason".into())
     }
 
     /// The same, empty when there was none.
@@ -689,7 +698,7 @@ impl Window {
                 tell(News::Shown);
             }
             if by.is_some_and(|by| Instant::now() > by) {
-                return Err(format!("the program in the guest showed no window within {} seconds", shows.unwrap_or_default().as_secs()));
+                return Err(format!("the app in the guest didn't show a window within {} seconds", shows.unwrap_or_default().as_secs()));
             }
             // (a window can be there for hours, all else is waited for)
             let nap = if shows.is_some() && by.is_none() { 250 } else { 25 };
@@ -810,7 +819,7 @@ mod tests {
         // (a pipe that nobody writes to is not waited for)
         assert!(Command::new("mkfifo").arg(path("pipe")).status().unwrap().success());
         for no in [path("pipe"), path(""), "/dev/null".into()] {
-            assert!(whole_file(&no).unwrap_err().ends_with("is not a file"), "{no}");
+            assert!(whole_file(&no).unwrap_err().ends_with("isn't a file"), "{no}");
         }
         File::create(path("big")).unwrap().set_len(LARGEST + 1).unwrap();
         assert!(whole_file(&path("big")).unwrap_err().contains("larger than 8 GiB"));
@@ -823,7 +832,7 @@ mod tests {
         let want = At { guest: "r0123abcd".into(), address: Ipv4Addr::new(10, 213, 1, 2), host_key: KEY.into() };
         assert_eq!(at(&line("10.213.1.2", KEY)), Ok(want));
         for no in [line("-oProxyCommand=x", KEY), line("10.213.1.2", "x"), "{}".into(), String::new()] {
-            assert!(at(&no).unwrap_err().contains("not one that this limbo reads"), "{no}");
+            assert!(at(&no).unwrap_err().contains("can't read the answer"), "{no}");
         }
         assert_eq!(refused(br#"{"code":"busy","error":"e","message":"4 are open","remedy":"close one"}"#), "4 are open. Close one");
         assert_eq!(refused(br#"{"code":"internal","error":"e"}"#), "e");
@@ -895,7 +904,7 @@ mod tests {
         drop(w);
         // no window: not waited for without end
         let mut w = holds(4096);
-        assert!(w.wait(&news, Some(Duration::from_millis(600)), &mut |_| true).unwrap_err().contains("showed no window"));
+        assert!(w.wait(&news, Some(Duration::from_millis(600)), &mut |_| true).unwrap_err().contains("didn't show a window"));
         // the service's connection is closed
         tell.send(News::Gone).unwrap();
         assert_eq!(w.wait(&news, None, &mut |_| true).unwrap_err(), GONE);

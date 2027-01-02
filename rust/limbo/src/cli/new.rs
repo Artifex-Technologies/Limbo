@@ -23,7 +23,7 @@ use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 
 const USAGE: &str = "usage: limbo new [DISTRIBUTION [NAME]] [--memory-mb N] [--cpus N] [--disk-gb N] [--no-internet] [--yes]   \
-                     (a new Linux guest; without a distribution it says which there are)";
+                     (sets up a new Linux guest; without a distribution, it lists the ones you can choose)";
 const MANIFEST: &str = "manifest.json";
 const IDENTITY: &str = "id_ed25519";
 /// The guest's own account.
@@ -67,11 +67,11 @@ pub fn by_name(name: &str, io: &Io) -> Option<(String, String)> {
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("new");
     fs.int("memory-mb", 0, "the guest's memory");
-    fs.int("cpus", 0, "how many processors it may use");
-    fs.int("disk-gb", 0, "how large its disk may become; it takes only what is in it");
-    fs.bool("no-internet", false, "no network at all; then nothing can be installed in it either");
-    fs.bool("yes", false, "ask nothing: what is not said here is as suggested");
-    fs.string("state-dir", &default_state_dir(io), "where the event log is");
+    fs.int("cpus", 0, "how many processors it can use");
+    fs.int("disk-gb", 0, "how large its disk can get, in GB; it only takes up what the guest stores");
+    fs.bool("no-internet", false, "no network at all; you can't install anything in the guest then");
+    fs.bool("yes", false, "don't ask; use the suggested value for everything you don't set here");
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder, with the event log");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -83,7 +83,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
         return Err(USAGE.into());
     }
     if io.euid == 0 {
-        return Err("new: run it as yourself, without sudo: the guest's files are yours. It asks for the password when it needs it".into());
+        return Err("new: run this without sudo, so the guest's files belong to you. It asks for your password when it needs it".into());
     }
     let ask = Ask {
         memory_mb: fs.num("memory-mb"),
@@ -107,7 +107,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
     if !pos.is_empty() && !missing.is_empty() {
         let names: Vec<&str> = missing.iter().map(|(c, _, _)| *c).collect();
-        return Err(format!("new: Limbo needs more on this computer first ({}). Run: sudo limbo setup", names.join(", ")).into());
+        return Err(format!("new: some of the software Limbo needs isn't installed ({}). Run: sudo limbo setup", names.join(", ")).into());
     }
     make(&pos, ask, &fs.str("state-dir"), &host, io)
 }
@@ -131,7 +131,7 @@ fn question(io: &mut Io, what: &str, suggested: &str) -> Result<String, Fail> {
     let line = commands::read_line(io.stdin, 256);
     if line.is_empty() {
         let _ = writeln!(io.out);
-        return Err("new: no answer; nothing was set up".into());
+        return Err("new: canceled. Nothing was set up".into());
     }
     let said = gotext::lossy(trim_space(&line));
     Ok(if said.is_empty() { suggested.into() } else { said })
@@ -139,7 +139,7 @@ fn question(io: &mut Io, what: &str, suggested: &str) -> Result<String, Fail> {
 
 fn number(io: &mut Io, given: i64, questions: bool, what: &str, suggested: i64, range: (i64, i64)) -> Result<i64, Fail> {
     let fits = |n: i64| (range.0..=range.1).contains(&n);
-    let wrong = |n: &str| format!("{what}: {n} is not a number from {} to {}", range.0, range.1);
+    let wrong = |n: &str| format!("{what}: {n} isn't a number from {} to {}", range.0, range.1);
     if given != 0 || !questions {
         let n = if given == 0 { suggested } else { given };
         return if fits(n) { Ok(n) } else { Err(format!("new: {}", wrong(&n.to_string())).into()) };
@@ -161,7 +161,7 @@ fn yes(io: &mut Io, what: &str) -> Result<bool, Fail> {
             "y" | "yes" => return Ok(true),
             "n" | "no" => return Ok(false),
             _ => {
-                let _ = writeln!(io.out, "yes or no?");
+                let _ = writeln!(io.out, "Type yes or no.");
             }
         }
     }
@@ -181,7 +181,7 @@ pub(super) fn image_cache(state: &str, io: &Io) -> String {
 /// The distribution's image, fetched and checked for the command `who`, with its line in the event log.
 pub(super) fn fetch(who: &str, distro: &Distro, cache: &str, kept: &str, web: &Web, state: &str, io: &mut Io) -> Result<Image, Fail> {
     let log = events::Logger::open_go(&sys::join(&[state, "events.jsonl"]))
-        .map_err(|e| format!("{who}: the event log could not be opened, so nothing was fetched: {e}"))?;
+        .map_err(|e| format!("{who}: couldn't open the event log, so nothing was downloaded: {e}"))?;
     let url = format!("{}{}", distro.folder, distro.file);
     let got = distro.image(cache, kept, web, &mut |s| {
         let _ = writeln!(io.err, "{s}");
@@ -201,10 +201,10 @@ pub(super) fn fetch(who: &str, distro: &Distro, cache: &str, kept: &str, web: &W
     log.emit(events::IMAGE_FETCH, "", d).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
     let image = got.map_err(|e| format!("{who}: {e}"))?;
     let _ = match &image.signed {
-        Some(day) => writeln!(io.out, "The image is the one {} lists, and its signature is right (signed on {day}).", distro.title),
+        Some(day) => writeln!(io.out, "The image matches the one {} lists, and its signature is valid (signed on {day}).", distro.title),
         None => writeln!(
             io.out,
-            "The image is the one {} lists. {} does not sign that list, so this rests on the secure connection to its server alone.",
+            "The image matches the one {} lists. {} doesn't sign that list, so only the secure connection to its server vouches for it.",
             distro.title, distro.title
         ),
     };
@@ -216,13 +216,13 @@ fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Resu
     let distro = match pos.first() {
         Some(id) => find(id).ok_or_else(|| {
             let ids: Vec<&str> = host.distros.iter().map(|d| d.id).collect();
-            format!("new: {} is not one of the distributions there are: {}", quote(id), ids.join(", "))
+            format!("new: {} isn't one of the distributions you can choose: {}", quote(id), ids.join(", "))
         })?,
         None => {
-            let _ = writeln!(io.out, "Linux distributions for a new guest:");
+            let _ = writeln!(io.out, "You can choose one of these Linux distributions for a new guest:");
             let _ = io.out.write_all(&choices(host.distros));
             if !ask.questions {
-                let _ = writeln!(io.out, "Set one up: limbo new DISTRIBUTION [NAME]");
+                let _ = writeln!(io.out, "To set one up: limbo new DISTRIBUTION [NAME]");
                 return Ok(());
             }
             loop {
@@ -234,7 +234,7 @@ fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Resu
             }
         }
     };
-    let all = guests(io).ok_or("new: no home folder ($HOME) to keep the guest's files in")?;
+    let all = guests(io).ok_or("new: you have no home folder ($HOME) to keep the guest's files in")?;
     // the suggested name is one of which nothing is there, not even a setup that was not finished
     let there = |name: &str| std::fs::symlink_metadata(sys::join(&[&all, name])).is_ok();
     let used = |name: &str| matches!((host.exists)(name), Ok(true));
@@ -250,38 +250,44 @@ fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Resu
             if manifest::name_ok(&n) && !used(&n) {
                 break n;
             }
-            let _ = writeln!(io.out, "A name has up to 12 small letters, digits and dashes, a letter first, and no other guest has it.");
+            let _ = writeln!(
+                io.out,
+                "Choose a name that no other guest has: up to 12 lowercase letters, digits, and dashes, starting with a letter."
+            );
         },
     };
     if !manifest::name_ok(&name) || crate::runs::run_id_ok(&name) {
-        return Err(
-            format!("new: {} cannot be a guest's name: up to 12 small letters, digits and dashes, a letter first", quote(&name)).into()
-        );
+        return Err(format!(
+            "new: {} can't be a guest's name. Use up to 12 lowercase letters, digits, and dashes, starting with a letter",
+            quote(&name)
+        )
+        .into());
     }
     if used(&name) {
-        return Err(format!("new: there is a guest {name} already (limbo instance show {name}); choose another name").into());
+        return Err(format!("new: there's already a guest called {name} (limbo instance show {name}). Choose another name").into());
     }
     let (cpus, mem) = host.limits;
     let q = ask.questions;
     let memory_mb = number(io, ask.memory_mb, q, "Memory in MB", (mem / 4 / 1024 * 1024).clamp(2048, 4096), (512, mem.max(512)))?;
     let cpus = number(io, ask.cpus, q, "Processors", (cpus / 4).clamp(1, 4), (1, cpus.clamp(1, 64)))?;
-    let what = "Largest size of its disk in GB (it takes only what is in it)";
+    let what = "Largest size of its disk in GB (it only takes up what the guest stores)";
     let disk_gb = number(io, ask.disk_gb, q, what, 20, (MIN_DISK_GB, manifest::MAX_DISK_GB))?;
-    let internet = !ask.no_internet && (!q || yes(io, "May it use the internet (your home network stays closed to it)")?);
+    let internet = !ask.no_internet && (!q || yes(io, "Let it use the internet (it can't reach your home network)")?);
 
     let _ = writeln!(
         io.out,
         "\nGuest {name}: {}, {memory_mb} MB of memory, {cpus} processor{}, a disk of up to {disk_gb} GB, {}.",
         distro.title,
         if cpus == 1 { "" } else { "s" },
-        if internet { "with internet" } else { "without a network" }
+        if internet { "with internet access" } else { "without a network" }
     );
     if !internet {
-        let _ = writeln!(io.out, "Without internet its first start can install nothing, so no window from it can be shown (limbo launch).");
+        let _ =
+            writeln!(io.out, "Without the internet, its first start can't install anything, so limbo launch can't show windows from it.");
     }
     let _ = writeln!(io.out, "Its image comes from {}{}", distro.folder, distro.file);
     if q && !yes(io, "Set it up")? {
-        return Err("new: nothing was set up".into());
+        return Err("new: canceled. Nothing was set up".into());
     }
     let _ = io.out.flush();
 
@@ -310,11 +316,11 @@ fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Resu
         ..Default::default()
     };
     prepare(&folder, m, io)?;
-    let _ = writeln!(io.out, "Limbo now takes over the guest; that needs your password.");
+    let _ = writeln!(io.out, "Limbo adds the guest now. This needs your password.");
     let _ = io.out.flush();
     (host.install)(&folder, &image.path).map_err(|e| {
         format!(
-            "new: {e}. The guest is not there yet, but everything is ready for it: sudo limbo new install {} {}",
+            "new: {e}. The guest isn't added yet, but everything is ready for it. To add it: sudo limbo new install {} {}",
             quote(&folder),
             quote(&image.path)
         )
@@ -327,13 +333,13 @@ fn make(pos: &[String], ask: Ask, state: &str, host: &Host, io: &mut Io) -> Resu
     }
     let _ = write!(
         io.out,
-        "Guest {name} is there.\n  Start it:                limbo instance start {name}\n  Open a terminal in it:   limbo launch {name}\n  \
+        "Guest {name} is ready.\n  Start it:                limbo instance start {name}\n  Open a terminal in it:   limbo launch {name}\n  \
          Stop it:                 limbo instance stop {name}\n"
     );
     if internet {
         let _ = writeln!(
             io.out,
-            "Its first start installs what windows need, which takes some minutes; limbo launch --check {name} says whether it is ready."
+            "Its first start installs what it needs to show windows, which takes a few minutes. To see if it's ready: limbo launch --check {name}"
         );
     }
     Ok(())
@@ -388,12 +394,12 @@ fn with_password(folder: &str, image: &str) -> Result<(), String> {
 }
 
 pub(super) fn as_root(args: &[&str]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("couldn't find limbo's own path: {e}"))?;
     let st = Command::new("pkexec").arg(exe).args(args).stdin(Stdio::null()).status();
     match st {
         Ok(s) if s.success() => Ok(()),
-        Ok(s) if matches!(s.code(), Some(126) | Some(127)) => Err("no password was given".into()),
-        Ok(_) => Err("Limbo did not take it".into()),
+        Ok(s) if matches!(s.code(), Some(126) | Some(127)) => Err("no password was entered".into()),
+        Ok(_) => Err("Limbo's administrator step failed".into()),
         Err(e) => Err(format!("pkexec: {}", sys::go_err(&e))),
     }
 }
@@ -402,14 +408,14 @@ pub(super) fn as_root(args: &[&str]) -> Result<(), String> {
 
 fn install_as_root(folder: &str, image: &str, io: &mut Io) -> Result<(), Fail> {
     if io.euid != 0 {
-        return Err("new install: must run as root (it is the last step of limbo new, which asks for the password itself)".into());
+        return Err("new install: this needs an administrator. It's the last step of limbo new, which asks for your password itself".into());
     }
     let mut owner = (io.env)("SUDO_USER");
     if owner.is_empty() {
         owner = crate::osuser::lookup_id(&(io.env)("PKEXEC_UID")).map(|u| u.0).unwrap_or_default();
     }
     if owner.is_empty() || owner == "root" {
-        return Err("new install: run it with sudo or pkexec from the account that the guest is for".into());
+        return Err("new install: run this with sudo from the account that the guest is for".into());
     }
     install(folder, image, &owner, instances::DEFAULT_LIMBO_ROOT, commands::ADMIN_SOCK, io)
 }
@@ -425,10 +431,12 @@ fn install(folder: &str, image: &str, owner: &str, limbo_root: &str, sock: &str,
     let seed_at = instances::seed_cd(limbo_root, &m.name);
     let plain_name = sys::clean(&m.image.path) == m.image.path && sys::dir(&m.image.path) == images && m.image.path.ends_with(".qcow2");
     if !plain_name || m.provision.seed_iso != seed_at || m.os != manifest::OS_LINUX || m.disposable {
-        return Err(not(format!("{path} is not one that limbo new wrote")));
+        return Err(not(format!("{path} wasn't written by limbo new")));
     }
-    if exists(sock, &m.name).map_err(|e| not(format!("Limbo's service cannot be asked ({e}): sudo systemctl enable --now limbo")))? {
-        return Err(not(format!("there is a guest {} already", m.name)));
+    if exists(sock, &m.name)
+        .map_err(|e| not(format!("couldn't ask Limbo's service ({e}). To turn it on: sudo systemctl enable --now limbo")))?
+    {
+        return Err(not(format!("there's already a guest called {}", m.name)));
     }
     let _ = writeln!(io.out, "Copying the image to {}", m.image.path);
     let _ = io.out.flush();
@@ -465,7 +473,7 @@ pub(super) fn put_image(from: &str, image: &manifest::Image) -> Result<bool, Str
         if there == image.sha256 {
             return Ok(false);
         }
-        return Err(format!("{to} is another image than this guest is for, and other guests may use it"));
+        return Err(format!("{to} isn't the image this guest is made for, and other guests might use it"));
     }
     let dir = sys::dir(to);
     sys::go_mkdir_all(&dir, 0o755)?;
@@ -474,12 +482,12 @@ pub(super) fn put_image(from: &str, image: &manifest::Image) -> Result<bool, Str
     let free = sys::free_bytes(&dir).map_err(|e| sys::go_path_error("statfs", &dir, &e))?;
     if free < size.saturating_add(SPARE) {
         let (size, free) = (text::size(size as i64), text::size(free as i64));
-        return Err(format!("the image takes {size}, and {dir} has only {free} free"));
+        return Err(format!("the image needs {size}, but {dir} only has {free} free"));
     }
     let (out, tmp) = sys::create_temp(&dir, ".new-*").map_err(|e| sys::go_path_error("open", &dir, &e))?;
     let r = copy(&src, size, &out).map_err(|e| sys::go_path_error("write", &tmp, &e)).and_then(|sum| {
         if sum != image.sha256 {
-            return Err(format!("{from} has SHA-256 {sum}, not {}: nothing was installed", image.sha256));
+            return Err(format!("{from} has the SHA-256 {sum}, not {}. Nothing was installed", image.sha256));
         }
         sys::chmod(&tmp, 0o644).and_then(|()| std::fs::rename(&tmp, to)).map_err(|e| sys::go_path_error("rename", &tmp, &e))
     });
@@ -612,7 +620,7 @@ mod tests {
                 limbo_root: &self.root(),
                 web: fake::web(),
                 exists: &|n| exists(&self.sock(), n),
-                install: &|f, i| if password { self.install(f, i) } else { Err("no password was given".into()) },
+                install: &|f, i| if password { self.install(f, i) } else { Err("no password was entered".into()) },
                 limits: (8, 32_000),
             };
             let ask = Ask { memory_mb: 0, cpus: 0, disk_gb: 0, no_internet: false, questions: typed.is_some() };
@@ -645,8 +653,8 @@ mod tests {
         let w = World::new("plain");
         let (r, out) = w.new_guest(&["arch"], None, true);
         assert_eq!(r, Ok(()), "{out}");
-        assert!(out.contains("4096 MB of memory, 2 processors, a disk of up to 20 GB, with internet"), "{out}");
-        assert!(out.contains("its signature is right (signed on 2026-12-30)") && out.contains("limbo launch arch"), "{out}");
+        assert!(out.contains("4096 MB of memory, 2 processors, a disk of up to 20 GB, with internet access"), "{out}");
+        assert!(out.contains("its signature is valid (signed on 2026-12-30)") && out.contains("limbo launch arch"), "{out}");
         // Limbo's copies, with the rights they need
         let mode = |p: String| std::fs::metadata(p).unwrap().mode() & 0o777;
         assert_eq!(mode(format!("{}/images/{IMAGE}", w.root())), 0o644);
@@ -679,7 +687,7 @@ mod tests {
         assert!(w.server.asked().is_empty());
         assert_eq!(w.files("limbo/seeds"), ["arch-2.iso", "arch.iso"]);
         let e = w.new_guest(&["arch", "arch"], None, true).0.unwrap_err();
-        assert!(e.contains("there is a guest arch already"), "{e}");
+        assert!(e.contains("there's already a guest called arch"), "{e}");
     }
 
     #[test]
@@ -689,7 +697,7 @@ mod tests {
         let typed = "7\narch\nMy Guest\nwork\n999999\n3000\n1\n\nno\nyes\n";
         let (r, out) = w.new_guest(&[], Some(typed), true);
         assert_eq!(r, Ok(()), "{out}");
-        assert!(out.contains("999999 is not a number from 512 to 32000") && out.contains("up to 12 small letters"), "{out}");
+        assert!(out.contains("999999 isn't a number from 512 to 32000") && out.contains("up to 12 lowercase letters"), "{out}");
         assert!(out.contains("Guest work: Test Linux, 3000 MB of memory, 1 processor, a disk of up to 20 GB, without a network"), "{out}");
         let m = manifest::load(&format!("{}/manifest.json", w.guest("work"))).unwrap();
         assert_eq!((m.network.mode.as_str(), m.provision.packages.is_none()), ("none", true));
@@ -697,13 +705,13 @@ mod tests {
         w.server.asked();
         for typed in ["arch\nx\n\n\n\n\nno\n", "arch\nx\n"] {
             let (r, _) = w.new_guest(&[], Some(typed), true);
-            assert!(r.unwrap_err().contains("nothing was set up"));
+            assert!(r.unwrap_err().contains("Nothing was set up"));
         }
         assert!(w.server.asked().is_empty() && !std::path::Path::new(&w.guest("x")).exists());
         // without a terminal and without a word: which there are
         let (r, out) = w.new_guest(&[], None, true);
         assert!(r.is_ok() && out.contains("Test Linux") && out.contains("limbo new DISTRIBUTION"), "{out}");
-        for (pos, why) in [(["gentoo", "x"], "not one of the distributions"), (["arch", "Has Space"], "cannot be a guest's name")] {
+        for (pos, why) in [(["gentoo", "x"], "isn't one of the distributions"), (["arch", "Has Space"], "can't be a guest's name")] {
             let e = w.new_guest(&pos, None, true).0.unwrap_err();
             assert!(e.contains(why), "{e}");
         }
@@ -714,7 +722,7 @@ mod tests {
         let w = World::new("unfinished");
         let (r, _) = w.new_guest(&["arch", "lab"], None, false);
         let e = r.unwrap_err();
-        assert!(e.contains("no password was given") && e.contains("sudo limbo new install"), "{e}");
+        assert!(e.contains("no password was entered") && e.contains("sudo limbo new install"), "{e}");
         assert!(w.files("limbo").is_empty());
         let key = std::fs::read(format!("{}/id_ed25519", w.guest("lab"))).unwrap();
         // the command it names, or the same command again
@@ -744,7 +752,7 @@ mod tests {
         {
             assert!(good.contains(from));
             std::fs::write(&manifest, good.replace(from, to)).unwrap();
-            nothing("is not one that limbo new wrote");
+            nothing("wasn't written by limbo new");
         }
         // a link in the place of the manifest
         std::fs::rename(&manifest, format!("{folder}/other")).unwrap();
@@ -756,13 +764,13 @@ mod tests {
         *w.no.lock().unwrap() = Some("not today");
         nothing("not today");
         w.there.lock().unwrap().push("lab".into());
-        nothing("there is a guest lab already");
+        nothing("there's already a guest called lab");
         w.there.lock().unwrap().clear();
         // the image was changed after it was checked, or is a link
         let mut b = fake::image();
         b[5000] ^= 1;
         std::fs::write(&cached, b).unwrap();
-        nothing("nothing was installed");
+        nothing("Nothing was installed");
         std::fs::remove_file(&cached).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", &cached).unwrap();
         nothing("not a plain file");
@@ -771,7 +779,7 @@ mod tests {
         // another file has the image's place: it stays, for the guests that may use it
         let at = format!("{}/images/{IMAGE}", w.root());
         std::fs::write(&at, "another").unwrap();
-        assert!(w.install(&folder, &cached).unwrap_err().contains("is another image"));
+        assert!(w.install(&folder, &cached).unwrap_err().contains("isn't the image this guest is made for"));
         assert_eq!(std::fs::read(&at).unwrap(), b"another");
         std::fs::remove_file(&at).unwrap();
         w.install(&folder, &cached).unwrap();

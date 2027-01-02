@@ -137,11 +137,11 @@ fn a_fetch_keeps_only_the_pinned_archive() {
     let rel2 = Box::leak(Box::new(Release { pin: Pinned { url: "https://example.invalid/other-9.9.tar.gz", ..rel2.pin }, ..clone(rel2) }));
     let e = rel2.pin.fetch(&dx::store(&d), &copy_of(other)).unwrap_err();
     assert!(
-        e.contains("has SHA-256") && e.contains(&format!("not the pinned {}", rel2.pin.sha256)) && e.ends_with("nothing was kept"),
+        e.contains("has SHA-256") && e.contains(&format!("not the pinned {}", rel2.pin.sha256)) && e.ends_with("Nothing was kept"),
         "{e}"
     );
     let e = rel2.pin.fetch(&dx::store(&d), &copy_of(&bytes[1..])).unwrap_err();
-    assert!(e.contains("not a file of the pinned"), "{e}");
+    assert!(e.contains("doesn't have the pinned size of"), "{e}");
     let e = rel2.pin.fetch(&dx::store(&d), &|_: &str, _: &std::fs::File| Err("the download failed".to_string())).unwrap_err();
     assert!(e.starts_with("the download failed"), "{e}");
     let left: Vec<String> = std::fs::read_dir(&store).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -202,7 +202,7 @@ fn unpacking_takes_only_folders_and_files_inside_the_release() {
         entries.extend(good("dxvk-9.9"));
         let (r, dest) = unpack(entries);
         let err = r.unwrap_err();
-        assert!(err.contains("is refused") && err.ends_with("so nothing of it is used"), "{what}: {err}");
+        assert!(err.contains("isn't allowed") && err.ends_with("so nothing from the archive is used"), "{what}: {err}");
         assert!(std::fs::metadata(format!("{dest}/x64/d3d11.dll")).is_err(), "{what}: written anyway");
     }
     for p in [format!("{root}/evil.dll"), format!("{}/evil.dll", dx::store(&d)), format!("{root}/cache/evil.dll")] {
@@ -220,7 +220,7 @@ fn unpacking_takes_only_folders_and_files_inside_the_release() {
     std::fs::write(&path, &bytes).unwrap();
     let dest = dx::unpack_dir(&d).unwrap();
     let err = dx::unpack(rel, &rel.pin.verify(&path).unwrap(), &dest).unwrap_err();
-    assert!(err.ends_with("the archive ends before its end"), "{err}");
+    assert!(err.ends_with("the archive is incomplete"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -350,17 +350,17 @@ fn a_run_takes_them_only_from_a_fetch() {
     let t = dry();
     assert!(
         t.contains(
-            "# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) is not fetched yet, so the run would refuse: limbo wine-tools fetch dxvk\n"
+            "# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) isn't downloaded yet, so the app wouldn't run. To download it: limbo wine-tools fetch dxvk\n"
         ),
         "{t}"
     );
-    assert!(t.contains("# VKD3D-Proton 3.1 (Direct3D 12 through Vulkan) is not fetched yet"), "{t}");
+    assert!(t.contains("# VKD3D-Proton 3.1 (Direct3D 12 through Vulkan) isn't downloaded yet"), "{t}");
     std::fs::create_dir_all(dx::store(&d)).unwrap();
     std::fs::write(dx::archive(&d, &dx::DXVK), b"checked when it is used").unwrap();
     let t = dry();
     assert!(
         t.contains(&format!(
-            "# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) would be put into the prefix from {}, checked against its pinned SHA-256 {} first\n",
+            "# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) would be installed in the prefix from {}, after a check against its pinned SHA-256 {}\n",
             dx::archive(&d, &dx::DXVK),
             dx::DXVK.pin.sha256
         )),
@@ -382,6 +382,6 @@ fn a_run_takes_them_only_from_a_fetch() {
     assert!(!t.contains("DXVK") && !t.contains("VKD3D-Proton"), "{t}");
     // an older version in the record is replaced
     prefix::write_prefix_record(&d.record_file("game"), &prefix::PrefixRecord { dxvk: "3.1".into(), ..rec }).unwrap();
-    assert!(dry().contains("# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) would be put into the prefix"));
+    assert!(dry().contains("# DXVK 3.2 (Direct3D 8 to 11 through Vulkan) would be installed in the prefix"));
     let _ = std::fs::remove_dir_all(&root);
 }

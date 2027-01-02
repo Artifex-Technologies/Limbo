@@ -1,5 +1,5 @@
 [Unit]
-Description=Limbo: weekly full re-check of proven base images
+Description=Limbo: check the base images in full every week
 Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
 
 [Timer]

@@ -28,7 +28,7 @@ pub fn probe(environ: &BTreeMap<String, String>) -> Result<Host, String> {
         }
     }
     if h.user.is_empty() || !h.home.starts_with('/') {
-        return Err("wine: cannot tell this account's name and home folder (set USER and HOME)".into());
+        return Err("wine: couldn't find your account's name and home folder (set USER and HOME)".into());
     }
     h.group = h.user.clone();
     if let Some(name) = osuser::lookup_group_id(&gid.to_string()) {

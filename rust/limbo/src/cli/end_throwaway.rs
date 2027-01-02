@@ -48,7 +48,7 @@ impl<E: Emitter> Emitter for Regardless<E> {
             Err(e) => Some(sys::go_err(e)),
         };
         if let Some(e) = not {
-            eprintln!("limbo end-throwaway: {guest}: {kind} is not in the event log: {e}");
+            eprintln!("limbo end-throwaway: {guest}: {kind} couldn't be written to the event log: {e}");
         }
         Ok(())
     }
@@ -74,7 +74,7 @@ fn end_all(eng: &Engine) -> Vec<String> {
         let ends: Vec<_> =
             guests.iter().map(|(name, m)| (name, all.spawn(|| eng.down_and_forget(ctx, m, true).map_err(|e| e.to_string())))).collect();
         let failed = ends.into_iter().filter_map(|(name, end)| {
-            let why = end.join().unwrap_or_else(|_| Err("it was not ended".into())).err()?;
+            let why = end.join().unwrap_or_else(|_| Err("it couldn't be ended".into())).err()?;
             Some(format!("{name}: {why}"))
         });
         failed.collect()

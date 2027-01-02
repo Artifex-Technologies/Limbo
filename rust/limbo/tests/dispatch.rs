@@ -32,7 +32,7 @@ fn non_utf8_command_lines_are_refused_not_a_panic() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
         assert!(out.stdout.is_empty(), "{args:?}");
-        assert!(err.starts_with("limbo: argument ") && err.contains("is not UTF-8"), "{args:?}: {err}");
+        assert!(err.starts_with("limbo: argument ") && err.contains("isn't UTF-8"), "{args:?}: {err}");
     }
 }
 
@@ -41,11 +41,11 @@ fn non_utf8_variables_that_are_read_are_refused() {
     for v in ["LIMBO_STATE_DIR", "SUDO_USER", "HOME", "XDG_DATA_HOME"] {
         let out = limbo(&[b"version"], &[(v, b"x\xff")]);
         assert_eq!(out.status.code(), Some(2), "{v}");
-        assert_eq!(String::from_utf8_lossy(&out.stderr), format!("limbo: ${v} is not UTF-8; limbo reads it\n"));
+        assert_eq!(String::from_utf8_lossy(&out.stderr), format!("limbo: ${v}, which limbo reads, isn't UTF-8\n"));
     }
     // limbo wine reads the whole environment: a variable it uses is refused, any other left out
     let out = limbo(&[b"wine", b"--bogus"], &[("DISPLAY", b":0\xff")]);
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "limbo: wine: $DISPLAY is not UTF-8; limbo reads it\n");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "limbo: wine: $DISPLAY, which limbo reads, isn't UTF-8\n");
     let out = limbo(&[b"wine", b"--bogus"], &[("SOME_OTHER_THING", b"\xff")]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with("flag provided but not defined: -bogus"), "{err}");
@@ -58,7 +58,10 @@ fn ported_commands_and_rs_version_run_here() {
     assert!(out.stdout.starts_with(format!("limbo-rs {} (every command in Rust)", limbo::api::VERSION).as_bytes()));
     for (args, want) in [
         (&[b"net".as_slice()][..], "limbo: usage: limbo net watch [--seconds N]"),
-        (&[b"capture"], "limbo: capture: manifest path required"),
+        (&[b"capture"], "limbo: capture: no manifest given. Usage: limbo capture MANIFEST FILE\n"),
+        (&[b"seed"], "limbo: seed: no manifest given. Usage: limbo seed MANIFEST FOLDER\n"),
+        (&[b"validate"], "limbo: validate: no manifest given. Usage: limbo validate MANIFEST\n"),
+        (&[b"--help"], "limbo: unknown command \"--help\". To see all commands, run: limbo\n"),
     ] {
         let out = limbo(args, &[]);
         assert_eq!(out.status.code(), Some(1), "{args:?}");

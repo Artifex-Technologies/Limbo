@@ -47,7 +47,7 @@ fn main() {
     let os_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let Some(args) = os_args.iter().map(|a| a.to_str().map(String::from)).collect::<Option<Vec<String>>>() else {
         let n = os_args.iter().position(|a| a.to_str().is_none()).unwrap_or(0);
-        eprintln!("limbo: argument {n} is not UTF-8 ({:?}); limbo reads its command line as UTF-8", os_args[n]);
+        eprintln!("limbo: argument {n} isn't UTF-8 ({:?}), and limbo only takes UTF-8", os_args[n]);
         std::process::exit(2);
     };
     // started by libvirt in virtiofsd's place (LIM-64)
@@ -78,7 +78,7 @@ fn main() {
         _ => {}
     }
     if let Some(v) = VARS.iter().find(|v| std::env::var_os(v).is_some_and(|x| x.to_str().is_none())) {
-        eprintln!("limbo: ${v} is not UTF-8; limbo reads it");
+        eprintln!("limbo: ${v}, which limbo reads, isn't UTF-8");
         std::process::exit(2);
     }
     std::process::exit(cli_command(first, args.get(2..).unwrap_or_default()));

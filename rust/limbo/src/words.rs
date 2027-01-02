@@ -15,34 +15,34 @@ pub fn sentence(e: &Event) -> Option<String> {
         "image.verified" => format!(
             "The base image of {guest} matched its checksum{}.",
             match d("check") {
-                "full" => " (hashed in full)",
-                "record" => " (vouched for by an earlier full hash, the file unchanged since)",
+                "full" => " (checked in full)",
+                "record" => " (checked in full earlier, and the file hasn't changed since)",
                 _ => "",
             }
         ),
         "image.rejected" if d("during") == "weekly check" => {
-            format!("The weekly check found a proven base image changed: {}.", or("reason", "no reason given"))
+            format!("The weekly check found that a base image has changed: {}.", or("reason", "no reason given"))
         }
         "image.rejected" => {
-            format!("{} was not started: its base image failed the check ({}).", cap(&guest), or("reason", "no reason given"))
+            format!("{} wasn't started: its base image failed the check ({}).", cap(&guest), or("reason", "no reason given"))
         }
         "image.fetch" if d("result") == "refused" => {
-            format!("The image of {} was not used: {}.", or("distribution", "a distribution"), or("reason", "no reason given"))
+            format!("The image of {} wasn't used: {}.", or("distribution", "a distribution"), or("reason", "no reason given"))
         }
-        "image.fetch" => format!("The image of {} was fetched from {}.", or("distribution", "a distribution"), or("url", "its server")),
+        "image.fetch" => format!("The image of {} was downloaded from {}.", or("distribution", "a distribution"), or("url", "its server")),
         "viewer.image" if d("result") == "failed" => {
-            format!("The image that files are opened in could not be made: {}.", or("reason", "no reason given"))
+            format!("The image for limbo view couldn't be made: {}.", or("reason", "no reason given"))
         }
-        "viewer.image" => format!("The image that files are opened in was made from {}.", or("base", "a distribution's")),
+        "viewer.image" => format!("The image for limbo view was made from {}.", or("base", "a distribution's")),
         "view.open" => format!(
-            "A file was opened in {guest}, a throwaway one ({}).",
+            "A file was opened in {guest}, a throwaway guest ({}).",
             if d("network") == "none" { "no network" } else { "with internet" }
         ),
         "view.close" if d("result") == "failed" => {
-            format!("The throwaway {guest} could not be taken down wholly: {}.", or("reason", "no reason given"))
+            format!("The throwaway {guest} couldn't be removed completely: {}.", or("reason", "no reason given"))
         }
-        "view.close" => format!("The throwaway {guest} is gone, and what was in it."),
-        "gate.blocked" => format!("{} was not started: {}.", cap(&guest), or("reason", "a gate refused it")),
+        "view.close" => format!("The throwaway {guest} is gone, with everything in it."),
+        "gate.blocked" => format!("{} wasn't started: {}.", cap(&guest), or("reason", "Limbo didn't allow it")),
         "guest.define" => {
             format!("{} was set up ({}, network {}).", cap(&guest), or("os", "its system"), or("network", "as its manifest says"))
         }
@@ -65,7 +65,7 @@ pub fn sentence(e: &Event) -> Option<String> {
         ),
         "quarantine.raise" => format!("The quarantine of {guest} was tightened ({}).", level(d("level"))),
         "quarantine.advisory" => {
-            format!("An opinion on the quarantine of {guest} was attached by {}; it changed nothing.", or("source", "someone"))
+            format!("{} added an opinion to the quarantine of {guest}. It changed nothing.", cap(&or("source", "someone")))
         }
         "quarantine.verdict" => match d("verdict") {
             "safe" => format!("{} was judged safe by {} and let out of quarantine.", cap(&guest), or("by", "a person")),
@@ -73,30 +73,34 @@ pub fn sentence(e: &Event) -> Option<String> {
             "closed" => format!("The quarantine record of {guest} was closed by {}.", or("by", "a person")),
             v => format!("A verdict ({v}) was given on {guest} by {}.", or("by", "a person")),
         },
-        "policy.restrict" => format!("{} was cut off: its firewall now refuses everything.", cap(&guest)),
+        "policy.restrict" => format!("{} was cut off: its firewall blocks everything now.", cap(&guest)),
         "policy.release" => format!("{} got its own firewall rules back.", cap(&guest)),
         "policy.restore" => match d("result") {
             "failed" => format!(
-                "Something else on this computer took away the firewall rules of {guest}, and they could not be loaded again: {}.",
+                "Something else on your computer removed the firewall rules of {guest}, and Limbo couldn't load them again: {}.",
                 or("reason", "no reason given")
             ),
-            _ => format!("Something else on this computer took away the firewall rules of {guest}, and Limbo loaded them again."),
+            _ => format!("Something else on your computer removed the firewall rules of {guest}, and Limbo loaded them again."),
         },
-        "link.down" => format!("The network cable of {guest} was pulled ({}).", or("interface", "its link")),
-        "link.up" => format!("The network cable of {guest} was plugged back in ({}).", or("interface", "its link")),
+        "link.down" => format!("The network link of {guest} was disconnected ({}).", or("interface", "its link")),
+        "link.up" => format!("The network link of {guest} was connected again ({}).", or("interface", "its link")),
         // validation runs
         "run.start" => format!(
             "A test run ({}) started with the profile {}{}.",
             e.guest,
             or("profile", "(none)"),
-            if d("share_dir").is_empty() { String::new() } else { format!(" and the host folder {} read-only", d("share_dir")) }
+            if d("share_dir").is_empty() {
+                String::new()
+            } else {
+                format!(" and the shared folder {}, which it can only read", d("share_dir"))
+            }
         ),
         "run.end" => format!(
             "The test run {} ended: {}{}{}{}.",
             e.guest,
             or("status", "no status"),
             if d("exit_code").is_empty() { String::new() } else { format!(", exit code {}", d("exit_code")) },
-            if d("teardown") == "failed" { "; its guest was not fully cleaned away" } else { "" },
+            if d("teardown") == "failed" { "; its guest couldn't be removed completely" } else { "" },
             if d("suggested").is_empty() {
                 String::new()
             } else {
@@ -104,29 +108,35 @@ pub fn sentence(e: &Event) -> Option<String> {
             }
         ),
         "run.error" if d("during") == "startup reap" => {
-            format!("A test run left over from before ({}) was cleaned away when Limbo started.", e.guest)
+            format!("A test run left over from before ({}) was cleaned up when Limbo started.", e.guest)
         }
-        "run.error" => format!("A test run ({}) was refused or failed: {}.", e.guest, or("code", "no code")),
+        "run.error" => format!("A test run ({}) wasn't allowed or failed: {}.", e.guest, or("code", "no code")),
         // the network a guest uses
-        "net.flow" => format!("{} first reached {} ({}, {}).", cap(&guest), dest(e), or("proto", "?"), or("scope", "somewhere")),
-        "net.blocked" => format!("{} was refused {} ({}, {}).", cap(&guest), dest(e), or("proto", "?"), or("scope", "somewhere")),
+        "net.flow" => {
+            format!("{} reached {} for the first time ({}, {}).", cap(&guest), dest(e), or("proto", "?"), or("scope", "somewhere"))
+        }
+        "net.blocked" => {
+            format!("{} was blocked from reaching {} ({}, {}).", cap(&guest), dest(e), or("proto", "?"), or("scope", "somewhere"))
+        }
         "net.anomaly" => format!(
-            "{}'s refused connections look like probing ({}): {} times, towards {}.",
+            "{}'s blocked connections look like probing ({}): {} times, toward {}.",
             cap(&guest),
             or("reason", "unusual"),
             or("count", "several"),
             dest(e)
         ),
         "net.capped" => {
-            format!("{} reached {} different destinations; further ones are not written down.", cap(&guest), or("limit", "the limit of"))
+            format!("{} reached {} different destinations. Any others aren't recorded.", cap(&guest), or("limit", "the limit of"))
         }
         // a sample run's sinkhole
-        "sinkhole.start" => format!("The sinkhole of {guest} started: every name it asks for leads back to Limbo, nothing leaves."),
+        "sinkhole.start" => {
+            format!("The sinkhole of {guest} started. Every name it asks for leads back to Limbo, and nothing leaves your computer.")
+        }
         "sinkhole.dns" => {
-            format!("{} asked for the name {} ({}); the guest's own words.", cap(&guest), or("name", "(none)"), or("type", "?"))
+            format!("{} asked for the name {} ({}). The guest chose that name.", cap(&guest), or("name", "(none)"), or("type", "?"))
         }
         "sinkhole.connect" => format!(
-            "{} tried to connect ({} port {}){}; it reached only the sinkhole.",
+            "{} tried to connect ({} port {}){}. It only reached the sinkhole.",
             cap(&guest),
             or("proto", "?"),
             or("dport", "?"),
@@ -137,7 +147,7 @@ pub fn sentence(e: &Event) -> Option<String> {
             }
         ),
         "sinkhole.capped" => {
-            format!("{} made more than {} sinkhole contacts; the rest were only counted.", cap(&guest), or("limit", "the limit of"))
+            format!("{} made more than {} sinkhole contacts. The rest were only counted.", cap(&guest), or("limit", "the limit of"))
         }
         "sinkhole.stop" => format!(
             "The sinkhole of {guest} stopped: {} name lookups, {} TCP and {} UDP contacts.",
@@ -146,20 +156,20 @@ pub fn sentence(e: &Event) -> Option<String> {
             or("udp", "0")
         ),
         // a sample run's traffic kept as a file
-        "capture.start" => format!("Limbo began to keep the network traffic of {guest} in a file."),
+        "capture.start" => format!("Limbo started recording the network traffic of {guest} in a file."),
         "capture.capped" => {
             format!(
-                "The file with the network traffic of {guest} is full ({} bytes); what came later is not in it.",
+                "The recording of the network traffic of {guest} is full ({} bytes), so later traffic isn't in it.",
                 or("limit", "its limit of")
             )
         }
         "capture.stop" => format!(
-            "The network traffic of {guest} is in {} ({} packets); it is the guest's own data.",
+            "The network traffic of {guest} is in {} ({} packets). It's the guest's own data, so don't trust it.",
             or("file", "a file"),
             or("packets", "some")
         ),
         "capture.remove" => {
-            format!("Limbo removed the recording {} to make room or because it was never finished.", or("file", "of a run"))
+            format!("Limbo removed the recording {}, to make room or because it was never finished.", or("file", "of a run"))
         }
         // instances, settings, licenses (Settings' Limbo page)
         "instance.request" => format!(
@@ -169,45 +179,45 @@ pub fn sentence(e: &Event) -> Option<String> {
             if d("network") == "none" { " without network" } else { "" },
             if d("password").is_empty() { String::new() } else { format!(" (password {})", d("password")) }
         ),
-        "instance.change" if d("changed") == "free_space" => format!("The disk of {guest} was emptied back to its base image."),
+        "instance.change" if d("changed") == "free_space" => format!("The disk of {guest} was reset to its base image."),
         "instance.change" => format!("The settings of {guest} were changed ({}).", or("changed", "something")),
         "instance.add" => {
             format!("{} was registered{}.", cap(&guest), if d("owner").is_empty() { String::new() } else { format!(" for {}", d("owner")) })
         }
         "instance.remove" => format!("{} was removed{}.", cap(&guest), if d("delete_disk") == "true" { ", with its disk" } else { "" }),
         "settings.change" if !d("default_cpus").is_empty() => {
-            let own = |v: &str, unit: &str| if v == "0" { "Limbo's own".to_string() } else { format!("{v}{unit}") };
+            let own = |v: &str, unit: &str| if v == "0" { "Limbo's default".to_string() } else { format!("{v}{unit}") };
             format!(
-                "A new guest's defaults were set: processors {}, memory {}.",
+                "The defaults for new guests were changed: processors {}, memory {}.",
                 own(d("default_cpus"), ""),
                 own(d("default_memory_mb"), " MiB")
             )
         }
         "settings.change" => {
-            format!("The password switch for Limbo changes was turned {}.", if d("ask_password") == "true" { "on" } else { "off" })
+            format!("Limbo was set {} for a password before changes.", if d("ask_password") == "true" { "to ask" } else { "not to ask" })
         }
         "license.add" => format!("A Windows license ({}) was stored.", or("id", "?")),
         "license.remove" => format!("A Windows license ({}) was removed.", or("id", "?")),
         "license.reveal" => format!("A Windows license ({}) was shown in full.", or("id", "?")),
-        "license.assign" => format!("A Windows license ({}) was given to {guest}.", or("id", "?")),
-        "license.unassign" => format!("A Windows license ({}) was taken from {guest}.", or("id", "?")),
+        "license.assign" => format!("A Windows license ({}) was assigned to {guest}.", or("id", "?")),
+        "license.unassign" => format!("A Windows license ({}) is no longer assigned to {guest}.", or("id", "?")),
         // files from a guest
         "exchange.file" => format!(
-            "A file left {guest}'s outbox, scanned clean ({} bytes); its name, the guest's words: {}.",
+            "A file was taken from {guest}'s outbox after ClamAV found nothing in it ({} bytes). The guest named it: {}.",
             or("size", "?"),
             or("path", "(none)")
         ),
         "exchange.held" => format!(
-            "A file in {guest}'s outbox was held: ClamAV knows it as {}; its name, the guest's words: {}.",
+            "A file in {guest}'s outbox was held, because ClamAV detected {} in it. The guest named it: {}.",
             or("signature", "malware"),
             or("path", "(none)")
         ),
         "exchange.fail" => {
-            format!("A file in {guest}'s outbox could not be scanned, so it stayed there ({}).", or("reason", "no reason given"))
+            format!("A file in {guest}'s outbox couldn't be scanned, so it stayed there ({}).", or("reason", "no reason given"))
         }
         // Windows programs on the desktop
         "wine.setup" if d("step") == "dxvk" || d("step") == "vkd3d-proton" => {
-            format!("{} {} was put into a Windows prefix ({}).", dx_title(d("step")), or("version", "?"), or("run", "?"))
+            format!("{} {} was installed in a Windows prefix ({}).", dx_title(d("step")), or("version", "?"), or("run", "?"))
         }
         "wine.setup" => format!(
             "A Windows prefix was {} ({}).",
@@ -220,23 +230,25 @@ pub fn sentence(e: &Event) -> Option<String> {
                 _ => ("The CD of VirtIO drivers for Windows", "limbo seed"),
             };
             match d("result") {
-                "refused" => format!("A download of {title} {} was refused: {}.", or("version", "?"), or("reason", "no reason given")),
-                "already_here" => format!("{title} {} was already fetched, its SHA-256 as pinned.", or("version", "?")),
-                _ => format!("{title} {} was fetched for {used}, its SHA-256 as pinned.", or("version", "?")),
+                "refused" => format!("The download of {title} {} wasn't used: {}.", or("version", "?"), or("reason", "no reason given")),
+                "already_here" => format!("{title} {} was already downloaded, and its SHA-256 is the pinned one.", or("version", "?")),
+                _ => format!("{title} {} was downloaded for {used}, and its SHA-256 is the pinned one.", or("version", "?")),
             }
         }
         "wine.start" => format!(
-            "A Windows program started in its sandbox (network {}, graphics card {}){}.",
+            "A Windows app started in its sandbox (network {}, graphics card {}){}.",
             or("network", "?"),
             or("gpu", "?"),
             if d("trace") == "on" { ", traced" } else { "" }
         ),
-        "wine.stop" => format!("A Windows program ended: {} after {} s.", or("status", "?"), or("seconds", "?")),
-        "wine.refused" => format!("A Windows program was not run: {}.", or("reason", "no reason given")),
+        "wine.stop" => format!("A Windows app ended: {} after {} s.", or("status", "?"), or("seconds", "?")),
+        "wine.refused" => format!("A Windows app wasn't run: {}.", or("reason", "no reason given")),
         // devices passed through
         "passthrough.approve" => format!("A device was approved for passthrough ({}) until {}.", or("devices", "?"), or("expires", "?")),
-        "passthrough.revoke" => format!("An approval for passthrough was taken back ({}).", or("devices", "?")),
-        "hardware.stuck" => format!("A device did not come back to the host after {guest}: {}. A reboot frees it.", or("reason", "?")),
+        "passthrough.revoke" => format!("An approval for passthrough was removed ({}).", or("devices", "?")),
+        "hardware.stuck" => {
+            format!("Your computer didn't get a device back from {guest}: {}. Restart your computer to free it.", or("reason", "?"))
+        }
         _ => return None,
     };
     Some(s)
@@ -258,8 +270,8 @@ fn dx_title(name: &str) -> &str {
 
 fn level(l: &str) -> &str {
     match l {
-        "restrict" => "its network cut to nothing",
-        "isolate" => "cut off and its link pulled",
+        "restrict" => "cut off from the network",
+        "isolate" => "cut off, with its network link disconnected",
         "" => "no level given",
         other => other,
     }
@@ -330,7 +342,7 @@ mod tests {
         assert_eq!(start(&[("profile", "repos")]), "A test run (r1234abcd) started with the profile repos.");
         assert_eq!(
             start(&[("profile", "repos"), ("share_dir", "/srv/limbo/repos/foo")]),
-            "A test run (r1234abcd) started with the profile repos and the host folder /srv/limbo/repos/foo read-only."
+            "A test run (r1234abcd) started with the profile repos and the shared folder /srv/limbo/repos/foo, which it can only read."
         );
     }
 
@@ -340,32 +352,38 @@ mod tests {
         let fetch = |kv: &[(&str, &str)]| sentence(&ev("wine.fetch", "", kv)).unwrap();
         assert_eq!(
             fetch(&[("name", "dxvk"), ("version", "3.2"), ("result", "fetched")]),
-            "DXVK 3.2 was fetched for limbo wine, its SHA-256 as pinned."
+            "DXVK 3.2 was downloaded for limbo wine, and its SHA-256 is the pinned one."
         );
         assert_eq!(
             fetch(&[("name", "vkd3d-proton"), ("version", "3.1"), ("result", "refused"), ("reason", "the download failed")]),
-            "A download of VKD3D-Proton 3.1 was refused: the download failed."
+            "The download of VKD3D-Proton 3.1 wasn't used: the download failed."
         );
         let cd = |result: &str| sentence(&ev("virtio-win.fetch", "", &[("version", "0.1.302"), ("result", result)])).unwrap();
-        assert_eq!(cd("fetched"), "The CD of VirtIO drivers for Windows 0.1.302 was fetched for limbo seed, its SHA-256 as pinned.");
-        assert_eq!(cd("already_here"), "The CD of VirtIO drivers for Windows 0.1.302 was already fetched, its SHA-256 as pinned.");
+        assert_eq!(
+            cd("fetched"),
+            "The CD of VirtIO drivers for Windows 0.1.302 was downloaded for limbo seed, and its SHA-256 is the pinned one."
+        );
+        assert_eq!(
+            cd("already_here"),
+            "The CD of VirtIO drivers for Windows 0.1.302 was already downloaded, and its SHA-256 is the pinned one."
+        );
         let setup = sentence(&ev("wine.setup", "wine:game", &[("step", "dxvk"), ("version", "3.2"), ("run", "r1")])).unwrap();
-        assert_eq!(setup, "DXVK 3.2 was put into a Windows prefix (r1).");
+        assert_eq!(setup, "DXVK 3.2 was installed in a Windows prefix (r1).");
     }
 
     #[test]
     fn some_sentences() {
         assert_eq!(
             sentence(&ev("quarantine.open", "lab", &[("level", "isolate"), ("source", "heimdall"), ("reason", "host probe")])).unwrap(),
-            "Guest lab was put under quarantine (cut off and its link pulled) by heimdall: host probe."
+            "Guest lab was put under quarantine (cut off, with its network link disconnected) by heimdall: host probe."
         );
         assert_eq!(
             sentence(&ev("net.blocked", "lab", &[("dst", "192.0.2.1"), ("dport", "22"), ("proto", "tcp"), ("scope", "lan")])).unwrap(),
-            "Guest lab was refused 192.0.2.1 port 22 (tcp, lan)."
+            "Guest lab was blocked from reaching 192.0.2.1 port 22 (tcp, lan)."
         );
         assert_eq!(
             sentence(&ev("run.end", "r1234abcd", &[("status", "finished"), ("exit_code", "0"), ("teardown", "failed")])).unwrap(),
-            "The test run r1234abcd ended: finished, exit code 0; its guest was not fully cleaned away."
+            "The test run r1234abcd ended: finished, exit code 0; its guest couldn't be removed completely."
         );
         assert_eq!(
             sentence(&ev("run.end", "r1234abcd", &[("status", "done"), ("exit_code", "0"), ("suggested", "T1055,T1055.008")])).unwrap(),
@@ -374,15 +392,15 @@ mod tests {
         );
         assert_eq!(
             sentence(&ev("image.rejected", "", &[("during", "weekly check"), ("reason", "base.qcow2 changed")])).unwrap(),
-            "The weekly check found a proven base image changed: base.qcow2 changed."
+            "The weekly check found that a base image has changed: base.qcow2 changed."
         );
         assert_eq!(
             sentence(&ev("settings.change", "", &[("ask_password", "true")])).unwrap(),
-            "The password switch for Limbo changes was turned on."
+            "Limbo was set to ask for a password before changes."
         );
         assert_eq!(
             sentence(&ev("settings.change", "", &[("default_cpus", "4"), ("default_memory_mb", "0")])).unwrap(),
-            "A new guest's defaults were set: processors 4, memory Limbo's own."
+            "The defaults for new guests were changed: processors 4, memory Limbo's default."
         );
     }
 }

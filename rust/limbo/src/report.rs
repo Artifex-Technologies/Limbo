@@ -44,7 +44,7 @@ pub fn render(inp: &Input) -> String {
     if inp.skipped > 0 {
         w!("");
         w!(
-            "> **{} line(s) in the event log could not be read and are not reflected here.** The log may be damaged or written by something else.",
+            "> **{} line(s) in the event log couldn't be read and aren't included here.** The log might be damaged, or something else wrote to it.",
             inp.skipped
         );
     }
@@ -62,7 +62,7 @@ pub fn render(inp: &Input) -> String {
     w!("| Image checksum rejections | {} |", c.image_rejected);
     if c.open > 0 {
         w!("");
-        w!("> **{} quarantine(s) are still open and awaiting a human verdict.**", c.open);
+        w!("> **{} quarantine(s) are still open and waiting for a person's verdict.**", c.open);
     }
 
     w!("");
@@ -85,12 +85,12 @@ pub fn render(inp: &Input) -> String {
         }
         match &r.verdict {
             Some(v) => w!("- **Verdict: {}** by {} at {}. Note: {}", md(&v.value), md(&v.by), v.time.utc().rfc3339(), md(&v.note)),
-            None => w!("- **No verdict yet.** A human must decide."),
+            None => w!("- **No verdict yet.** A person has to decide."),
         }
         for a in r.advisory.iter().flatten() {
             w!("");
             w!(
-                "Advisory from `{}` at {}. **Untrusted**: produced from guest-derived data by an automated reader, shown for information only. It did not change this record.",
+                "Advisory from `{}` at {}. **Untrusted**: an automated opinion based on data from the guest, shown for information only. It didn't change this record.",
                 md(&a.source),
                 a.time.utc().rfc3339()
             );
@@ -151,7 +151,7 @@ pub fn render(inp: &Input) -> String {
         w!("");
         w!("## Sinkhole");
         w!("");
-        w!("What guests in network mode sinkhole asked for. None of it left this computer. **Untrusted**: names and bytes chosen by the guest, shown escaped.");
+        w!("What guests in network mode sinkhole asked for. None of it left your computer. **Untrusted**: the guest chose these names and bytes. They're shown escaped.");
         w!("");
         w!("| Time | Guest | Asked for | What it sent |");
         w!("| --- | --- | --- | --- |");
@@ -159,7 +159,7 @@ pub fn render(inp: &Input) -> String {
             let g = |k: &str| e.get(k).unwrap_or("").to_string();
             let (asked, sent) = match e.kind.as_str() {
                 events::SINKHOLE_DNS => (format!("DNS {} {} ({})", g("type"), g("name"), g("proto")), String::new()),
-                events::SINKHOLE_CAPPED => (format!("more than {} records: the rest were counted, not listed", g("limit")), String::new()),
+                events::SINKHOLE_CAPPED => (format!("more than {} records: the rest were only counted", g("limit")), String::new()),
                 _ => {
                     let dst = if g("dst").is_empty() { "?".to_string() } else { g("dst") };
                     let mut sent = vec![];
@@ -188,7 +188,7 @@ pub fn render(inp: &Input) -> String {
         w!("## Recorded traffic");
         w!("");
         w!(
-            "Network traffic of sample runs, as files for Wireshark. **Untrusted**: the guest chose what is in them. The newest {} stay.",
+            "Network traffic of sample runs, as files for Wireshark. **Untrusted**: the guest chose what's in them. Limbo keeps the newest {}.",
             crate::netcap::KEEP
         );
         w!("");
@@ -199,7 +199,7 @@ pub fn render(inp: &Input) -> String {
             let whole = match (g("ended").as_str(), g("dropped").as_str()) {
                 ("run_end", "0") => "yes".to_string(),
                 ("run_end", n) => format!("{n} packets missing"),
-                ("limit", _) => "no: it reached its largest size".into(),
+                ("limit", _) => "no: it reached its size limit".into(),
                 (why, _) => format!("no: {why}"),
             };
             let row = [g("file"), g("packets"), g("sha256"), whole].map(|v| md(&clip(v.as_bytes(), 160)));
@@ -453,7 +453,7 @@ mod tests {
         assert!(r.contains("## Recorded traffic") && r.contains("**Untrusted**"), "{r}");
         assert!(r.contains(" | 9 | ab | yes |"), "{r}");
         assert!(render(&stop("run_end", "3")).contains(" | 9 | ab | 3 packets missing |"));
-        assert!(render(&stop("limit", "0")).contains("no: it reached its largest size |"));
+        assert!(render(&stop("limit", "0")).contains("no: it reached its size limit |"));
         let mut none = stop("run_end", "0");
         none.events.pop();
         assert!(!render(&none).contains("## Recorded traffic"));
@@ -478,7 +478,7 @@ mod tests {
         let r = render(&inp);
         assert!(r.contains("| Time | What happened |"), "{r}");
         assert!(r.contains("Guest r0000beef started."), "{r}");
-        assert!(r.contains("asked for the name call\\|home\\*.example (A); the guest's own words."), "{r}");
+        assert!(r.contains("asked for the name call\\|home\\*.example (A). The guest chose that name."), "{r}");
         assert!(r.contains("made.up x=1"), "{r}");
         assert!(!r.contains("| Time | Guest | Event | Detail |"));
     }

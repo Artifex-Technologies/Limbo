@@ -10,13 +10,13 @@ use crate::image::{self, FileState, Proofs, VerifyErr};
 use crate::{sys, tz};
 
 const USAGE: &str =
-    "usage: limbo image list | verify   (list: the base images proven by a full hash, and whether a start skips the hash now; \
-verify: hash each of them in full again and refuse any that changed; root)";
+    "usage: limbo image list | verify   (list: the base images that were checked in full, and whether a start can skip the check; \
+verify, with sudo: check each of them in full again, and stop trusting any that changed)";
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("image");
-    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder: the record of proven images and the event log");
-    fs.bool("i-know", false, "as root, allow a state folder other than the daemon's");
+    fs.string("state-dir", &default_state_dir(io), "Limbo's state folder, with the record of checked images and the event log");
+    fs.bool("i-know", false, "with sudo, allow a state folder other than the service's");
     let mut stderr = vec![];
     let r = parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -31,7 +31,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
         "list" => list(&p, io),
         "verify" => {
             if io.euid != 0 {
-                return Err(Fail::Msg("image verify: must run as root (the record of proven images is root's)".into()));
+                return Err(Fail::Msg("image verify: this needs an administrator. Run it with sudo".into()));
             }
             let log = open_log(&sys::join(&[&state, "events.jsonl"]))?;
             verify(&p, &log, io)
@@ -59,12 +59,12 @@ fn list(p: &Proofs, io: &mut Io) -> Result<(), Fail> {
     let (recs, st, why) = p.list();
     match st {
         FileState::Missing => {
-            let _ = writeln!(io.out, "No base image has been proven yet: the first start of each hashes it in full and records it.");
+            let _ = writeln!(io.out, "No base image has been checked yet. The first start that uses one checks it in full and records that.");
             return Ok(());
         }
         FileState::Ignored => {
             return Err(Fail::Msg(format!(
-                "the record of proven images is not used ({}); every start hashes in full until the next proof rewrites it (as root)",
+                "couldn't use the record of checked images ({}). Every start checks its image in full until the next check with sudo writes the record again",
                 why.unwrap_or_else(|| "<nil>".into())
             )))
         }
@@ -77,16 +77,16 @@ fn list(p: &Proofs, io: &mut Io) -> Result<(), Fail> {
         let rec = &r.record;
         let _ = write!(
             io.out,
-            "{}\n  sha256 {}, {}, hashed in full {}\n",
+            "{}\n  sha256 {}, {}, checked in full {}\n",
             rec.path,
             rec.sha256,
             super::text::size(rec.sig.size),
             tz::local_ymd_hm(&rec.hashed_at)
         );
         if r.quick {
-            let _ = writeln!(io.out, "  a start skips the hash (nothing about the file has changed)");
+            let _ = writeln!(io.out, "  a start skips the check (nothing about the file has changed)");
         } else {
-            let _ = writeln!(io.out, "  a start hashes it in full: {}", r.why);
+            let _ = writeln!(io.out, "  a start checks it in full: {}", r.why);
         }
     }
     Ok(())
@@ -109,13 +109,13 @@ fn verify(p: &Proofs, log: &crate::events::Logger, io: &mut Io) -> Result<(), Fa
     let out = &mut *io.out;
     let r = p.verify_all(&mut |o| match o.result {
         image::RESULT_OK => {
-            let _ = writeln!(out, "ok       {} (hashed in {})", o.path, crate::gotext::duration(round_100ms(o.took_ns)));
+            let _ = writeln!(out, "ok       {} (checked in {})", o.path, crate::gotext::duration(round_100ms(o.took_ns)));
         }
         image::RESULT_DROPPED => {
-            let _ = writeln!(out, "dropped  {}: {}; the next start hashes it in full", o.path, o.detail);
+            let _ = writeln!(out, "dropped  {}: {}; the next start checks it in full", o.path, o.detail);
         }
         image::RESULT_GONE => {
-            let _ = writeln!(out, "gone     {}: {}; its record is dropped", o.path, o.detail);
+            let _ = writeln!(out, "missing  {}: {}; its record was removed", o.path, o.detail);
         }
         image::RESULT_ERROR => {
             failed += 1;
@@ -124,13 +124,17 @@ fn verify(p: &Proofs, log: &crate::events::Logger, io: &mut Io) -> Result<(), Fa
         _ => {
             changed += 1;
             let mut trace = "changed";
-            let _ = writeln!(out, "CHANGED  {}: {}. Refused: every start hashes it against its manifest.", o.path, o.detail);
+            let _ = writeln!(
+                out,
+                "CHANGED  {}: {}. It isn't trusted any longer: every start checks it in full against its manifest.",
+                o.path, o.detail
+            );
             if o.stat_same {
                 trace = "unchanged";
                 let _ = writeln!(
                     out,
-                    "         Its inode, size and times are what they were: the change left no trace in its metadata \
-                     (damage on the disk, or a write below the filesystem)."
+                    "         Its inode, size, and times are the same as before: the disk is damaged, or something wrote to it below the \
+                     file system."
                 );
             }
             if !o.newly_refused {
@@ -153,20 +157,20 @@ fn verify(p: &Proofs, log: &crate::events::Logger, io: &mut Io) -> Result<(), Fa
     let outs = match r {
         Err(VerifyErr::Ignored(why)) => {
             return Err(Fail::Msg(format!(
-                "image verify: image proofs: the record file was ignored: {why}; nothing to re-check (the next start hashes in full and rewrites it)"
+                "image verify: couldn't use the record of checked images: {why}. There's nothing to check again. The next start checks its image in full and writes the record again"
             )))
         }
         Err(VerifyErr::Other(e)) => return Err(Fail::Msg(format!("image verify: {e}"))),
         Ok(o) => o,
     };
     if outs.is_empty() {
-        let _ = writeln!(io.out, "No base image has been proven yet: nothing to re-check.");
+        let _ = writeln!(io.out, "No base image has been checked yet, so there's nothing to check again.");
     }
     if let Some(e) = log_err {
-        return Err(Fail::Msg(format!("image verify: the audit log: {e}")));
+        return Err(Fail::Msg(format!("image verify: couldn't write to the event log: {e}")));
     }
     if changed > 0 || failed > 0 {
-        return Err(Fail::Msg(format!("image verify: {changed} of {} images changed, {failed} could not be read", outs.len())));
+        return Err(Fail::Msg(format!("image verify: {changed} of {} images changed, {failed} couldn't be read", outs.len())));
     }
     Ok(())
 }

@@ -103,8 +103,8 @@ pub fn check_root_state_dir(io: &Io, state: &str, i_know: bool) -> Result<(), Fa
         return Ok(());
     }
     Err(Fail::Msg(format!(
-        "as root the state folder is the daemon's ({DAEMON_STATE_DIR}), where the quarantine holds and Heimdall's view are; \
-         add --i-know to use {state} anyway"
+        "can't use the state folder {state} with sudo: the service's is {DAEMON_STATE_DIR}, which has the quarantine holds and \
+         what Heimdall reads. To use yours anyway, add --i-know"
     )))
 }
 
@@ -123,18 +123,18 @@ pub struct Opts {
 fn parse(cmd: &str, args: &[String], io: &mut Io) -> Result<Opts, Fail> {
     let name: &'static str = Box::leak(cmd.to_string().into_boxed_str());
     let mut fs = FlagSet::new(name);
-    fs.string("state-dir", &default_state_dir(io), "directory for event log and generated definitions");
+    fs.string("state-dir", &default_state_dir(io), "folder for the event log and the generated definitions");
     fs.string("iso", "", "seed: also build the seed CD at this path: cloud-init for Linux, the answer file for Windows (needs xorriso)");
-    fs.bool("i-know", false, "as root, allow a state folder other than the daemon's");
+    fs.bool("i-know", false, "with sudo, allow a state folder other than the service's");
     fs.int("seconds", 120, "capture: how long to record (at most 3600)");
     fs.bool("check", false, "launch: run every check (hold, address, pinned key, ssh, the app and waypipe in the guest, waypipe and a display here) without opening a window");
     fs.string("identity", "", "launch: the ssh private key to use (default: your ssh defaults)");
     fs.string(
         "virtio-win",
         "",
-        "seed: copy the VirtIO drivers for Windows onto the seed CD from this CD of virtio-win (limbo virtio-win fetch)",
+        "seed: also put the VirtIO drivers for Windows on the seed CD, from this virtio-win CD (limbo virtio-win fetch)",
     );
-    fs.string("virtio-win-sha256", "", "seed: that CD's SHA-256, when it is another one than limbo virtio-win fetch keeps");
+    fs.string("virtio-win-sha256", "", "seed: that CD's SHA-256, if it isn't the CD that limbo virtio-win fetch downloads");
     let mut stderr = vec![];
     let r = fs.parse(args, &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -151,6 +151,10 @@ fn parse(cmd: &str, args: &[String], io: &mut Io) -> Result<Opts, Fail> {
     })
 }
 
+fn unknown(cmd: &str) -> Fail {
+    Fail::Msg(format!("unknown command {}. To see all commands, run: limbo", quote(cmd)))
+}
+
 fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut o = parse(cmd, args, io)?;
     // a guest of `limbo new` by its name
@@ -163,7 +167,14 @@ fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
     }
     if o.pos.is_empty() {
-        return Err(Fail::Msg(format!("{cmd}: manifest path required")));
+        let more = match cmd {
+            "seed" => " FOLDER",
+            "capture" | "export" | "screenshot" => " FILE",
+            "launch" => "|NAME",
+            "validate" | "plan" | "up" | "down" | "address" => "",
+            _ => return Err(unknown(cmd)),
+        };
+        return Err(Fail::Msg(format!("{cmd}: no manifest given. Usage: limbo {cmd} MANIFEST{more}")));
     }
     let m = manifest::load(&o.pos[0])?;
     match cmd {
@@ -174,7 +185,7 @@ fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
         "plan" => plan(&m, &o.state, &machine::Host::default(), io),
         "seed" => {
             if o.pos.len() != 2 {
-                return Err(Fail::Msg("seed: output directory required".into()));
+                return Err(Fail::Msg("seed: this needs a manifest and a folder to write to. Usage: limbo seed MANIFEST FOLDER".into()));
             }
             super::seed::seed(&m, &o.pos[1], &o.iso, &o.virtio_win, io)
         }
@@ -185,20 +196,22 @@ fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "capture" => {
             if o.pos.len() != 2 {
-                return Err("capture: manifest and output path required".into());
+                return Err("capture: this needs a manifest and a file to write to. Usage: limbo capture MANIFEST FILE".into());
             }
             if io.euid != 0 {
-                return Err("capture: must run as root (usbmon is root's)".into());
+                return Err("capture: this needs an administrator (it records USB traffic). Run it with sudo".into());
             }
             super::capture::capture(&m, &o.pos[1], o.seconds, io)
         }
         "export" | "screenshot" => {
             if o.pos.len() != 2 {
-                return Err(Fail::Msg(format!("{cmd}: manifest and output path required")));
+                return Err(Fail::Msg(format!("{cmd}: this needs a manifest and a file to write to. Usage: limbo {cmd} MANIFEST FILE")));
             }
             check_root_state_dir(io, &o.state, o.i_know)?;
             if io.euid != 0 {
-                return Err(Fail::Msg(format!("{cmd}: must run as root (the guest's disk and libvirt are root's)")));
+                return Err(Fail::Msg(format!(
+                    "{cmd}: this needs an administrator (it reads the guest's disk or screen). Run it with sudo"
+                )));
             }
             if cmd == "export" {
                 return super::act::export(&m, &o.state, &o.pos[1], io);
@@ -209,7 +222,7 @@ fn manifest_cmd(cmd: &str, args: &[String], io: &mut Io) -> Result<(), Fail> {
             check_root_state_dir(io, &o.state, o.i_know)?;
             super::act::act(cmd, m, &o.state, o.check, &o.identity, io)
         }
-        _ => Err(Fail::Msg(format!("unknown command {}", quote(cmd)))),
+        _ => Err(unknown(cmd)),
     }
 }
 
@@ -224,7 +237,7 @@ pub fn guest_address(m: &Manifest, state: &str) -> Result<String, String> {
             return Ok(virt::ip4(virt::addr(&cp).guest));
         }
     }
-    Err(format!("guest {} is not up (no subnet is recorded for it)", quote(&m.name)))
+    Err(format!("guest {} isn't running (no subnet is recorded for it)", quote(&m.name)))
 }
 
 /// plan: everything `up` would apply, changing nothing.
@@ -245,7 +258,7 @@ fn plan(m: &Manifest, state: &str, host: &machine::Host, io: &mut Io) -> Result<
     let rules = policy::nft(m)?;
     let launch_line = match launch::build(m, "<known_hosts holding the pinned key>") {
         Ok(c) => c.args.join(" "),
-        Err(e) => format!("refused: {e}"),
+        Err(e) => format!("not possible: {e}"),
     };
     let _ = writeln!(io.out, "# addresses are placeholders: each guest's subnet is given and recorded at up (limbo address MANIFEST)");
     let _ = write!(io.out, "# libvirt network\n{net}\n# libvirt domain\n{dom}\n# nftables\n{rules}\n# launch\n{launch_line}\n");
@@ -256,11 +269,11 @@ fn plan(m: &Manifest, state: &str, host: &machine::Host, io: &mut Io) -> Result<
 
 fn report(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("report");
-    fs.string("state-dir", &default_state_dir(io), "directory holding events.jsonl and quarantine/");
+    fs.string("state-dir", &default_state_dir(io), "folder that has events.jsonl and quarantine/");
     fs.string("guest", "", "only this guest");
     fs.string("since", "", "only this period: a duration like 24h or 7d, or a date like 2026-10-01");
-    fs.string("out", "", "write to this file instead of stdout");
-    fs.bool("plain", false, "the timeline in plain words, one sentence an event");
+    fs.string("out", "", "write to this file instead of standard output");
+    fs.bool("plain", false, "show the timeline in plain words, one sentence for each event");
     let mut stderr = vec![];
     let r = super::flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);

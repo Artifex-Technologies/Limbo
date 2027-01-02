@@ -30,10 +30,10 @@ fn after_update(h: &Host, out: &mut dyn Write) -> std::io::Result<()> {
     }
     if (h.systemctl)(&["is-active", "limbo.service"]).is_some() {
         if a_run_is_under_way(h) {
-            writeln!(out, "==> A run is under way or a file is open in limbo view, so limbo.service goes on as the version before. Once that has ended:")?;
+            writeln!(out, "==> A run is in progress or a file is open in limbo view, so limbo.service keeps running the old version. When that's finished:")?;
             writeln!(out, "    sudo systemctl restart limbo.service")?;
         } else if (h.systemctl)(&["--no-block", "try-restart", "limbo.service"]).is_none() {
-            writeln!(out, "==> limbo.service could not be restarted and goes on as the version before:")?;
+            writeln!(out, "==> Couldn't restart limbo.service, so it keeps running the old version. To try again:")?;
             writeln!(out, "    sudo systemctl restart limbo.service")?;
         }
     }
@@ -45,7 +45,7 @@ fn after_update(h: &Host, out: &mut dyn Write) -> std::io::Result<()> {
         if status.lines().any(|l| l.strip_prefix("Seccomp:").is_some_and(|v| v.trim() == "0")) {
             writeln!(
                 out,
-                "==> Windows guests with a TPM can stand still while they start until {daemon} is restarted (guests keep running):"
+                "==> Windows guests with a TPM can get stuck while they start, until you restart {daemon} (guests keep running):"
             )?;
             writeln!(out, "    sudo systemctl restart {daemon}.service")?;
         }
@@ -118,11 +118,11 @@ mod tests {
         h.write("var/lib/limbo/state/runs/notes", "");
         assert_eq!(h.update(&fine).1, [RESTART]);
         let (said, asked) = h.update(&[ACTIVE]);
-        assert!(said.contains("could not be restarted") && asked == [RESTART], "{said}");
+        assert!(said.contains("Couldn't restart") && asked == [RESTART], "{said}");
 
         h.write("var/lib/limbo/state/runs/r0123abcd/profile", "");
         let (said, asked) = h.update(&fine);
-        assert!(asked.is_empty() && said.starts_with("==> A run is under way"), "{said}");
+        assert!(asked.is_empty() && said.starts_with("==> A run is in progress"), "{said}");
         assert!(said.ends_with("    sudo systemctl restart limbo.service\n"), "{said}");
 
         std::fs::remove_dir_all(format!("{}/run", h.root)).unwrap();

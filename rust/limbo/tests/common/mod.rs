@@ -84,6 +84,8 @@ fn sum(b: &[u8]) -> String {
 pub struct Diffs {
     pub n: usize,
     pub bad: Vec<String>,
+    /// The fixture has texts that Limbo says in other words now (testdata/parity/reworded.json).
+    pub reworded: bool,
 }
 
 /// What Limbo changed on purpose after the Go build left (docs/RUST_PORT.md "Changed since the Go build left"): Go's
@@ -155,13 +157,13 @@ pub const INTENDED: &[(&str, &str)] = &[
         "    \tno display and no sound: console programs in the background\n  -network\n",
         "    \tno display and no sound: console programs in the background\n  -internet\n    \ta network of the sandbox's own through pasta: the internet, not this computer's networks or its local services\n  -network\n",
     ),
-    (r#"network must be "none" or "host" (finer network rules are not built yet)"#, r#"network must be "none", "internet", "allow" or "host""#),
-    (r#"network must be "none" or "host""#, r#"network must be "none", "internet", "allow" or "host""#),
+    (r#"network must be "none" or "host" (finer network rules are not built yet)"#, r#"network must be "none", "internet", "allow", or "host""#),
+    (r#"network must be "none" or "host""#, r#"network must be "none", "internet", "allow", or "host""#),
     (
         r#"network must be \"none\" or \"host\" (finer network rules are not built yet)"#,
-        r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#,
+        r#"network must be \"none\", \"internet\", \"allow\", or \"host\""#,
     ),
-    (r#"network must be \"none\" or \"host\""#, r#"network must be \"none\", \"internet\", \"allow\" or \"host\""#),
+    (r#"network must be \"none\" or \"host\""#, r#"network must be \"none\", \"internet\", \"allow\", or \"host\""#),
     // limbo wine --dxvk and --vkd3d-proton, and limbo wine-tools (LIM-9, 2026-12-02): the wine command's flag list names
     // them, and limbo's usage the fetch
     (
@@ -209,11 +211,77 @@ pub const INTENDED: &[(&str, &str)] = &[
     ),
 ];
 
+/// The texts that Limbo says in other words than Go did (LIM-82): testdata/parity/reworded.json, each [Go's text, ours]. `{1}`,
+/// `{2}` ... stand for what differs each time and never goes over the end of a line or of a JSON string. rust/parity/reworded.py reads the same file in the
+/// same way for the differential runs.
+fn entries() -> &'static [(String, String)] {
+    static ENTRIES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/parity/reworded.json");
+        let list: Vec<(String, String)> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        // as it stands in a JSON document
+        let escaped = |s: &str| {
+            let quoted = serde_json::to_string(s).unwrap();
+            quoted[1..quoted.len() - 1].to_string()
+        };
+        let in_json: Vec<_> = list.iter().map(|(go, ours)| (escaped(go), escaped(ours))).filter(|e| !list.contains(e)).collect();
+        list.into_iter().chain(in_json).collect()
+    })
+}
+
+/// The pieces of an entry between its `{1}`, `{2}` ..., and those numbers.
+fn pieces(mut text: &str) -> (Vec<&str>, Vec<u8>) {
+    let (mut between, mut numbers) = (vec![], vec![]);
+    while let Some(at) = text.as_bytes().windows(3).position(|w| w[0] == b'{' && w[1].is_ascii_digit() && w[2] == b'}') {
+        between.push(&text[..at]);
+        numbers.push(text.as_bytes()[at + 1]);
+        text = &text[at + 3..];
+    }
+    between.push(text);
+    (between, numbers)
+}
+
+/// Go's text with every text of the list as Limbo says it now.
+fn in_our_words(text: &str) -> String {
+    let list: Vec<_> = entries().iter().map(|(go, ours)| (pieces(go), pieces(ours))).filter(|(go, _)| text.contains(go.0[0])).collect();
+    let (mut out, mut rest) = (String::new(), text);
+    'text: while let Some(c) = rest.chars().next() {
+        for ((go, go_numbers), (ours, our_numbers)) in &list {
+            let Some(mut after) = rest.strip_prefix(go[0]) else { continue };
+            let mut values = vec![];
+            for piece in &go[1..] {
+                let Some((value, more)) = after.split_once(piece).filter(|(value, _)| !value.contains('\n') && !value.contains("\",\""))
+                else {
+                    break;
+                };
+                values.push(value);
+                after = more;
+            }
+            if values.len() != go_numbers.len() {
+                continue;
+            }
+            out.push_str(ours[0]);
+            for (number, piece) in our_numbers.iter().zip(&ours[1..]) {
+                out.push_str(values[go_numbers.iter().position(|n| n == number).unwrap()]);
+                out.push_str(piece);
+            }
+            rest = after;
+            continue 'text;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 impl Diffs {
     pub fn eq(&mut self, what: &str, got: &str, want: &str) {
         let mut want = want.to_string();
         for (go, now) in INTENDED {
             want = want.replace(go, now);
+        }
+        if self.reworded {
+            want = in_our_words(&want);
         }
         let want = want.as_str();
         self.n += 1;

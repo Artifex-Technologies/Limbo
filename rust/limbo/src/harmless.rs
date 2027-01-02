@@ -37,9 +37,9 @@ pub fn copy(
     stop: &AtomicBool,
 ) -> Result<Pictures, String> {
     let count = match line(from, 20)?.strip_prefix(b"pages ").and_then(number) {
-        None => return Err("the guest did not say how many pages the file has".into()),
+        None => return Err("the guest didn't say how many pages the file has".into()),
         Some(0) => return Err("the file has no pages".into()),
-        Some(n) if n > PAGES => return Err(format!("the file has {n} pages, and a copy can have {PAGES}")),
+        Some(n) if n > PAGES => return Err(format!("the file has {n} pages, but a copy can only have {PAGES}")),
         Some(n) => n,
     };
     let (mut pdf, mut pages) = (Pdf { to, at: 0, objects: vec![] }, vec![]);
@@ -56,13 +56,13 @@ pub fn copy(
         pages.push(page);
     }
     if !from.fill_buf().map_err(broke)?.is_empty() {
-        return Err(format!("the guest sent more than the {count} pages that it named"));
+        return Err(format!("the guest sent more than the {count} pages it announced"));
     }
     Ok(Pictures { at: pdf.at, objects: pdf.objects, pages })
 }
 
 fn broke(e: std::io::Error) -> String {
-    format!("the pages did not come: {}", sys::go_err(&e))
+    format!("couldn't get the pages: {}", sys::go_err(&e))
 }
 
 /// A line without its end; nothing when it is longer than `most` or has no end.
@@ -98,8 +98,8 @@ impl Picture {
     /// Its pixels from the copy that has them.
     pub fn read(&self, copy: &File) -> Result<Vec<u8>, String> {
         let mut packed = vec![0; self.long];
-        copy.read_exact_at(&mut packed, self.at).map_err(|e| format!("the copy could not be read again: {}", sys::go_err(&e)))?;
-        self.unpack(&packed).ok_or_else(|| "the copy is not what was written".into())
+        copy.read_exact_at(&mut packed, self.at).map_err(|e| format!("couldn't read the copy again: {}", sys::go_err(&e)))?;
+        self.unpack(&packed).ok_or_else(|| "the copy isn't what was written".into())
     }
 
     /// The other way round than [`deflate`].
@@ -123,7 +123,7 @@ fn page(from: &mut dyn BufRead, n: u32, count: u32, stop: &AtomicBool) -> Result
     if from.fill_buf().map_err(broke)?.is_empty() {
         return Err(format!("the guest drew only {} of the {count} pages", n - 1));
     }
-    let wrong = || format!("what the guest sent as page {n} of {count} is no page");
+    let wrong = || format!("what the guest sent as page {n} of {count} isn't a page");
     let kind = line(from, 3)?;
     let size = line(from, 20)?;
     let depth = line(from, 4)?;
@@ -257,7 +257,7 @@ struct Pdf<'a> {
 impl Pdf<'_> {
     fn put(&mut self, b: &[u8]) -> Result<(), String> {
         self.at += b.len() as u64;
-        self.to.write_all(b).map_err(|e| format!("the copy could not be written: {}", sys::go_err(&e)))
+        self.to.write_all(b).map_err(|e| format!("couldn't write the copy: {}", sys::go_err(&e)))
     }
 
     /// Begins the next object: its number.
@@ -405,26 +405,26 @@ pub(crate) mod tests {
         let with = |head: &str, rest: &[u8]| [head.as_bytes(), rest].concat();
         let bad = |size: &str| with(&format!("pages 1\nP6\n{size}\n255\n"), &[0; 64]);
         for (from, why) in [
-            (vec![], "did not say how many pages"),
-            (page.clone(), "did not say how many pages"),
-            (with("pages -1\n", &page), "did not say how many pages"),
-            (with("pages 01\n", &page), "did not say how many pages"),
-            (with("pages 99999999999\n", &page), "did not say how many pages"),
-            (with("pages 1", &[]), "did not say how many pages"),
+            (vec![], "didn't say how many pages"),
+            (page.clone(), "didn't say how many pages"),
+            (with("pages -1\n", &page), "didn't say how many pages"),
+            (with("pages 01\n", &page), "didn't say how many pages"),
+            (with("pages 99999999999\n", &page), "didn't say how many pages"),
+            (with("pages 1", &[]), "didn't say how many pages"),
             (b"pages 0\n".to_vec(), "has no pages"),
             (with("pages 2001\n", &page), "has 2001 pages"),
             (with("pages 3\n", &page), "drew only 1 of the 3 pages"),
             (with("pages 1\n", &page.repeat(2)), "more than the 1 pages"),
             (with("pages 1\n", &page[..page.len() - 1]), "page 1 of 1 was cut short"),
-            (with("pages 1\n", b"P5\n2 2\n255\n0000"), "is no page"),
-            (with("pages 1\n", b"P6\n2 2\n65535\n0000"), "is no page"),
-            (with("pages 1\n", b"\x89PNG\r\n\x1a\n"), "is no page"),
-            (bad("0 2"), "is no page"),
-            (bad("2"), "is no page"),
-            (bad("2 2 2"), "is no page"),
-            (bad("2  2"), "is no page"),
-            (bad("+2 2"), "is no page"),
-            (bad("# 2 2"), "is no page"),
+            (with("pages 1\n", b"P5\n2 2\n255\n0000"), "isn't a page"),
+            (with("pages 1\n", b"P6\n2 2\n65535\n0000"), "isn't a page"),
+            (with("pages 1\n", b"\x89PNG\r\n\x1a\n"), "isn't a page"),
+            (bad("0 2"), "isn't a page"),
+            (bad("2"), "isn't a page"),
+            (bad("2 2 2"), "isn't a page"),
+            (bad("2  2"), "isn't a page"),
+            (bad("+2 2"), "isn't a page"),
+            (bad("# 2 2"), "isn't a page"),
             (bad("999999999 999999999"), "too large for a copy"),
             (bad("30001 1"), "too large for a copy"),
             (bad("8001 8001"), "too large for a copy"),
