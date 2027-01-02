@@ -18,7 +18,7 @@ fn clock() -> Time {
 
 #[test]
 fn quarantine_matches_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     for c in fixture("quarantine") {
         match c["fn"].as_str().unwrap() {
             "clean" => {

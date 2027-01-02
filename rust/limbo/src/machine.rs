@@ -82,7 +82,7 @@ fn ready() -> Result<(), String> {
     if not_here.is_empty() {
         return Ok(());
     }
-    Err(format!("\"machine\": \"uefi-tpm\" needs what is not where Limbo looks for it: {}", not_here.join(", ")))
+    Err(format!("\"machine\": \"uefi-tpm\" needs files that aren't in their usual place: {}", not_here.join(", ")))
 }
 
 /// Why a guest's machine does not do for its disk, its seed CD or this computer, and what helps: a guest that starts from a
@@ -98,8 +98,8 @@ impl Misfit {
     /// What helps is a change of the manifest.
     pub(crate) fn manifest(why: String, change: &str, guest: &str) -> Misfit {
         let instance = format!(
-            "{change}, in the file it was registered from, then: sudo limbo instance remove {guest}; sudo limbo instance add FILE \
-             (its disk and its snapshots stay, its settings do not)"
+            "{change}. To change the manifest, edit the file you added the guest from, then run: sudo limbo instance remove {guest}; sudo \
+            limbo instance add FILE (its disk and snapshots stay, its settings don't)"
         );
         Misfit { why, by_hand: change.into(), instance }
     }
@@ -111,7 +111,7 @@ impl Misfit {
 
 impl std::fmt::Display for Misfit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.why, self.by_hand)
+        f.write_str(&crate::and_then(&self.why, &self.by_hand))
     }
 }
 
@@ -134,26 +134,26 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
     let empty = table == Some(disk::Table::Empty);
     let needs_uefi = |what: String| {
         let (but, change) = if m.machine.is_empty() {
-            (", which the manifest does not name", "add \"machine\": \"uefi-tpm\" to the manifest")
+            (", but the manifest doesn't name that machine", "add \"machine\": \"uefi-tpm\" to the manifest")
         } else {
-            (", and the manifest says \"machine\": \"bios\"", "change that line to \"machine\": \"uefi-tpm\"")
+            (", but the manifest says \"machine\": \"bios\"", "change that line in the manifest to \"machine\": \"uefi-tpm\"")
         };
         Misfit::manifest(what + but, change, &m.name)
     };
     if table == Some(disk::Table::Gpt) && !m.uefi() {
-        return Err(needs_uefi(format!("the Windows on {on} was installed on a machine with UEFI")));
+        return Err(needs_uefi(format!("Windows on {on} was installed on a machine with UEFI")));
     }
     if table == Some(disk::Table::Mbr) && m.uefi() {
         return Err(Misfit::manifest(
-            format!("the Windows on {on} was installed on a BIOS machine and cannot start with \"machine\": \"uefi-tpm\""),
-            "change that line to \"machine\": \"bios\", or install Windows anew on an empty disk",
+            format!("Windows on {on} was installed on a machine with a BIOS and can't start with \"machine\": \"uefi-tpm\""),
+            "change that line in the manifest to \"machine\": \"bios\", or install Windows again on an empty disk",
             &m.name,
         ));
     }
     let iso = &m.provision.seed_iso;
     let cd = Some(iso).filter(|iso| empty && !iso.is_empty()).and_then(|iso| cd_kind(iso));
     if cd == Some(manifest::MACHINE_UEFI_TPM) && !m.uefi() {
-        return Err(needs_uefi(format!("the seed CD {iso} installs Windows on a machine with UEFI and a TPM")));
+        return Err(needs_uefi(format!("the seed CD {iso} installs Windows for a machine with UEFI and a TPM")));
     }
     virtio_fits(m, own, empty)?;
     if !m.uefi() {
@@ -161,7 +161,7 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
     }
     if cd == Some(manifest::MACHINE_BIOS) {
         return Err(Misfit::either(
-            format!("the seed CD {iso} installs Windows on a BIOS machine, and the manifest says \"machine\": \"uefi-tpm\""),
+            format!("the seed CD {iso} installs Windows for a machine with a BIOS, but the manifest says \"machine\": \"uefi-tpm\""),
             "make the CD again (limbo seed)",
         ));
     }
@@ -169,7 +169,7 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
         big_enough(m, on)?;
         if let Some(why) = hidden(&m.console_log, &host.root) {
             return Err(Misfit::manifest(
-                format!("the start that installs Windows reads the firmware's messages in console_log {}, and {why}", m.console_log),
+                format!("installing Windows needs the firmware's messages in console_log {}, and {why}", m.console_log),
                 A_PLACE,
                 &m.name,
             ));
@@ -177,19 +177,21 @@ pub fn fits(state: &str, m: &Manifest, host: &Host, checked: bool) -> Result<boo
     }
     if own.is_some_and(|d| !empty && !exists(&dir(d))) {
         return Err(Misfit {
-            why: format!(
-                "the firmware variables and the TPM's state that belong to {on} are not there: a restore was cut off, or they were deleted"
-            ),
-            by_hand: "delete that disk to install Windows anew".into(),
+            why: format!("the firmware variables and TPM state of {on} are missing. A restore was interrupted, or someone deleted them"),
+            by_hand: "to install Windows again, delete that disk".into(),
             instance: format!(
-                "restore a snapshot of it (again): limbo instance restore {0} ID; or free its space to install Windows anew: limbo \
-                 instance free-space {0}",
+                "go back to a snapshot (again): limbo instance restore {0} ID. Or free up the guest's space and install Windows again: \
+                limbo instance free-space {0}",
                 m.name
             ),
         });
     }
     (host.ready)().map(|()| empty).map_err(|why| {
-        Misfit::either(why, "sudo limbo setup installs the packages; where they are installed, they have the files elsewhere")
+        Misfit::either(
+            why,
+            "install the packages (sudo limbo setup). If they're already installed, your system keeps their files \
+            somewhere else",
+        )
     })
 }
 
@@ -212,17 +214,17 @@ fn big_enough(m: &Manifest, on: &str) -> Result<(), Misfit> {
     };
     Err(Misfit {
         why: format!(
-            "Windows Setup stops on a machine below Microsoft's minimum of {PROCESSORS} processors, {MEMORY_MB} MiB of memory and a \
-             disk of {DISK_GB} GB, and this one has {}",
+            "Windows Setup needs at least {PROCESSORS} processors, {MEMORY_MB} MiB of memory, and a {DISK_GB} GB disk, and this guest \
+            has {}",
             all(&|k, has, _| format!("{k} {has}"), ", ")
         ),
-        by_hand: format!("set {} or more until Windows is installed", all(&|k, _, needs| format!("{k} to {needs}"), ", ")),
-        instance: format!("limbo instance set {} {}", m.name, all(&|k, _, needs| format!("--{} {needs}", k.replace('_', "-")), " ")),
+        by_hand: format!("set {} or more in the manifest until Windows is installed", all(&|k, _, needs| format!("{k} to {needs}"), ", ")),
+        instance: format!("run limbo instance set {} {}", m.name, all(&|k, _, needs| format!("--{} {needs}", k.replace('_', "-")), " ")),
     })
 }
 
 /// What helps against a console log in a place that does not do.
-pub(crate) const A_PLACE: &str = "put console_log below /var/lib/limbo, or take it out";
+pub(crate) const A_PLACE: &str = "change console_log in the manifest to a path in /var/lib/limbo, or take it out";
 
 /// Why the firmware's messages cannot be read in a manifest's console log, though libvirt's log keeper may write them there.
 fn hidden(log: &str, root: &str) -> Option<&'static str> {
@@ -238,10 +240,13 @@ fn hidden(log: &str, root: &str) -> Option<&'static str> {
         _ => false,
     });
     if !seen {
-        return Some("that folder is not there, or hidden from Limbo's service: it has no /home, /root or /run/user, and a /tmp and a /var/tmp of its own");
+        return Some(
+            "that folder doesn't exist, or it's hidden from Limbo's service (which has no /home, /root, or /run/user, and its \
+            own /tmp and /var/tmp)",
+        );
     }
     let plain = std::fs::metadata(log).map_or(true, |md| md.is_file());
-    (!plain).then_some("that is not a plain file")
+    (!plain).then_some("that isn't a plain file")
 }
 
 pub fn exists(path: &str) -> bool {
@@ -350,7 +355,7 @@ pub fn copy(from: &str, to: &str) -> Result<(), String> {
 fn copy_file(from: &str, to: &str) -> io::Result<()> {
     let f = sys::open_plain(from, false)?;
     if f.metadata()?.len() > MAX_FILE {
-        return Err(io::Error::other("larger than any file of a machine"));
+        return Err(io::Error::other("larger than any of these files can be"));
     }
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
     io::copy(&mut f.take(MAX_FILE), &mut out)?;
@@ -382,7 +387,7 @@ pub fn uuid(disk: &str) -> Result<Option<String>, String> {
     if uuid_ok(&uuid) {
         Ok(Some(uuid))
     } else {
-        Err(format!("{path} holds no UUID"))
+        Err(format!("{path} doesn't contain a UUID"))
     }
 }
 
@@ -412,7 +417,7 @@ fn keep(path: &str, line: &str) -> Result<(), String> {
 pub fn new_uuid() -> Result<String, String> {
     let mut h = sys::rand_hex(16);
     if h.len() != 32 || h == "0".repeat(32) {
-        return Err("no random numbers for a guest's UUID".into());
+        return Err("couldn't get random numbers for a guest's UUID".into());
     }
     let variant = ["8", "9", "a", "b"][usize::from(h.as_bytes()[16]) % 4];
     h.replace_range(12..13, "4");
@@ -496,27 +501,28 @@ fn virtio_fits(m: &Manifest, own: Option<&str>, empty: bool) -> Result<(), Misfi
         let iso = &m.provision.seed_iso;
         return match Some(iso).filter(|iso| !iso.is_empty()).and_then(|iso| cd_virtio(iso)) {
             Some(true) if !m.virtio => Err(Misfit::manifest(
-                format!("the seed CD {iso} installs Windows on a VirtIO disk, which the manifest does not name"),
+                format!("the seed CD {iso} installs Windows on a VirtIO disk, but the manifest doesn't name one"),
                 ADD,
                 &m.name,
             )),
             Some(false) if m.virtio => Err(Misfit::either(
                 format!(
-                    "the manifest says \"virtio\": true, and the seed CD {iso} has no drivers for it, so Windows Setup would find no disk"
+                    "the manifest says \"virtio\": true, but the seed CD {iso} has no drivers for that, so Windows Setup wouldn't find a \
+                    disk"
                 ),
-                "make the CD again with them (limbo seed --virtio-win CD)",
+                "make the CD again with the drivers (limbo seed --virtio-win CD)",
             )),
             _ => Ok(()),
         };
     }
     let Some(disk) = own else { return Ok(()) };
     let (what, change) = match (exists(&virtio_path(disk)), m.virtio) {
-        (true, false) => ("a VirtIO disk and network card, which the manifest does not name", ADD),
-        (false, true) => ("an emulated disk and network card and cannot start with \"virtio\": true", TAKE_OUT),
+        (true, false) => ("a VirtIO disk and network card until now, but the manifest doesn't name them", ADD),
+        (false, true) => ("an emulated disk and network card until now, and can't start with \"virtio\": true", TAKE_OUT),
         _ => return Ok(()),
     };
-    let anew = "or install Windows anew on an empty disk";
-    Err(Misfit::manifest(format!("the Windows on {disk} has until now had {what}"), &format!("{change}, {anew}"), &m.name))
+    let anew = "or install Windows again on an empty disk";
+    Err(Misfit::manifest(format!("Windows on {disk} has used {what}"), &format!("{change}, {anew}"), &m.name))
 }
 
 // ---- installing Windows on it ----
@@ -589,8 +595,9 @@ pub fn was_begun(disk: &str) -> bool {
 /// What the first start says after Windows' installation was begun, when something is on the disk; `free` is what empties it.
 pub fn no_key(free: &str) -> String {
     format!(
-        "Windows' installation was begun before and the guest's disk is no longer empty, so no key was pressed for the CD: it starts \
-         from its disk. If the installation was cut off, the guest's space has to be freed before it begins again: {free}"
+        "No key was pressed for the Windows CD, because the installation was already started once and the guest's disk isn't empty \
+        anymore. The guest starts from its disk. If the installation was interrupted, free up the guest's space before you start it \
+        again: {free}"
     )
 }
 
@@ -731,10 +738,10 @@ mod tests {
         assert!(hidden(&log, &other).unwrap().contains("hidden from Limbo's service"));
         std::fs::create_dir_all(format!("{other}{d}/here")).unwrap();
         assert!(hidden(&log, &other).unwrap().contains("hidden from Limbo's service"));
-        assert!(hidden(&format!("{d}/none/log"), "").unwrap().contains("not there"));
+        assert!(hidden(&format!("{d}/none/log"), "").unwrap().contains("doesn't exist"));
         // no file the firmware's messages can be read from
         std::fs::create_dir(&log).unwrap();
-        assert_eq!(hidden(&log, ""), Some("that is not a plain file"));
+        assert_eq!(hidden(&log, ""), Some("that isn't a plain file"));
         // (an ordinary account may not look at the computer's own files, and is not held up for it)
         assert_eq!(hidden(&format!("{d}/here/another"), "/proc/1/root"), None);
         std::fs::remove_dir_all(&d).unwrap();

@@ -247,14 +247,18 @@ impl Manifest {
         if name_ok(&self.name) {
             Ok(())
         } else {
-            Err(format!("manifest: name {} must match ^[a-z][a-z0-9-]{{0,11}}$", quote(&self.name)))
+            Err(format!(
+                "manifest: name {} isn't valid. It has to start with a lowercase letter and can have up to 12 lowercase letters, \
+                digits, and hyphens",
+                quote(&self.name)
+            ))
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
         self.validate_name()?;
         if self.os != OS_LINUX && self.os != OS_WINDOWS {
-            return Err(format!("manifest: os must be \"linux\" or \"windows\", got {}", quote(&self.os)));
+            return Err(format!("manifest: os must be \"linux\" or \"windows\", not {}", quote(&self.os)));
         }
         if !self.image.path.starts_with('/') {
             return Err("manifest: image.path must be absolute".into());
@@ -263,13 +267,13 @@ impl Manifest {
             return Err("manifest: image.sha256 must be 64 lowercase hex characters".into());
         }
         if self.cpus < 1 || self.cpus > 64 {
-            return Err("manifest: cpus out of range".into());
+            return Err("manifest: cpus must be from 1 to 64".into());
         }
         if self.memory_mb < 512 {
             return Err("manifest: memory_mb must be at least 512".into());
         }
         if self.subnet < 0 || self.subnet > 254 {
-            return Err("manifest: subnet out of range".into());
+            return Err("manifest: subnet must be from 0 to 254".into());
         }
         if self.disk_gb < 0 || self.disk_gb > MAX_DISK_GB {
             return Err(format!("manifest: disk_gb must be 0 (the image's size) to {MAX_DISK_GB}"));
@@ -294,29 +298,29 @@ impl Manifest {
             return Err("manifest: machine must be \"uefi-tpm\" or \"bios\"".into());
         }
         if !self.machine.is_empty() && self.os != OS_WINDOWS {
-            return Err("manifest: machine is for Windows guests only".into());
+            return Err("manifest: machine only works for Windows guests".into());
         }
         if self.virtio && self.os != OS_WINDOWS {
-            return Err("manifest: virtio is for Windows guests only (a Linux guest has a VirtIO disk and network card always)".into());
+            return Err("manifest: virtio only works for Windows guests (a Linux guest always has a VirtIO disk and network card)".into());
         }
         if self.trim && self.os != OS_LINUX {
-            return Err("manifest: trim is for Linux guests".into());
+            return Err("manifest: trim only works for Linux guests".into());
         }
         // (a machine with UEFI and a TPM keeps their state in files of its own, a shared folder and a log are files here as well)
         if self.one_time_key && (!self.disposable || self.os != OS_LINUX || !self.exchange_dir.is_empty() || !self.console_log.is_empty()) {
-            return Err("manifest: one_time_key is for disposable Linux guests without a shared folder and a console log".into());
+            return Err("manifest: one_time_key only works for disposable Linux guests without a shared folder or a console log".into());
         }
         if !self.provision.host_key.is_empty() && !host_key_ok(&self.provision.host_key) {
-            return Err("manifest: provision.host_key must be one line \"ssh-ed25519 AAAA...\" (as limbo seed prints it)".into());
+            return Err("manifest: provision.host_key must be one line \"ssh-ed25519 AAAA...\" (limbo seed prints it)".into());
         }
         if !user_ok(&self.access.user) {
-            return Err("manifest: access.user missing or invalid".into());
+            return Err("manifest: access.user is missing or isn't valid".into());
         }
         if self.app.exec.is_empty() || self.app.name.contains([',', '\n', '\r']) || self.app.name.is_empty() {
-            return Err("manifest: app.name and app.exec are required (app.name may not contain commas)".into());
+            return Err("manifest: app.name and app.exec are required (app.name can't contain commas)".into());
         }
         if self.os == OS_WINDOWS && self.app.exec.contains(',') {
-            return Err("manifest: app.exec may not contain commas for Windows guests".into());
+            return Err("manifest: app.exec can't contain commas for Windows guests".into());
         }
         self.validate_devices()?;
         self.network.validate()
@@ -328,10 +332,10 @@ impl Manifest {
             return Ok(());
         }
         if !d.pci().is_empty() && (!self.disposable || self.os != OS_LINUX) {
-            return Err("manifest: devices.pci requires a disposable Linux guest".into());
+            return Err("manifest: devices.pci only works for disposable Linux guests".into());
         }
         if !self.disposable {
-            return Err("manifest: devices.usb requires a disposable guest".into());
+            return Err("manifest: devices.usb only works for disposable guests".into());
         }
         if d.usb().len() > MAX_USB {
             return Err(format!("manifest: devices.usb lists more than {MAX_USB} devices"));
@@ -339,7 +343,7 @@ impl Manifest {
         let mut seen = std::collections::HashSet::new();
         for id in d.usb() {
             if !usb_id_ok(id) {
-                return Err(format!("manifest: devices.usb {} is not a USB ID like 5059:4040 (vendor:product, lowercase hex)", quote(id)));
+                return Err(format!("manifest: devices.usb {} isn't a USB ID like 5059:4040 (vendor:product, lowercase hex)", quote(id)));
             }
             if !seen.insert(id) {
                 return Err(format!("manifest: devices.usb lists {} twice", quote(id)));
@@ -351,7 +355,7 @@ impl Manifest {
         let mut seen = std::collections::HashSet::new();
         for a in d.pci() {
             if !pci_ok(a) {
-                return Err(format!("manifest: devices.pci {} is not a PCI address like 0000:03:00.0 (lowercase)", quote(a)));
+                return Err(format!("manifest: devices.pci {} isn't a PCI address like 0000:03:00.0 (lowercase)", quote(a)));
             }
             if !seen.insert(a) {
                 return Err(format!("manifest: devices.pci lists {} twice", quote(a)));
@@ -370,7 +374,7 @@ impl Network {
         match self.mode.as_str() {
             NET_NONE | NET_INTERNET_ONLY | NET_SINKHOLE => {
                 if !self.allow().is_empty() {
-                    return Err("manifest: network.allow only applies to mode \"allowlist\"".into());
+                    return Err("manifest: network.allow only works with mode \"allowlist\"".into());
                 }
             }
             NET_ALLOWLIST => {
@@ -378,12 +382,12 @@ impl Network {
                     return Err("manifest: mode \"allowlist\" needs at least one network.allow entry".into());
                 }
             }
-            _ => return Err("manifest: network.mode must be none, allowlist, internet-only or sinkhole".into()),
+            _ => return Err("manifest: network.mode must be none, allowlist, internet-only, or sinkhole".into()),
         }
         for a in self.allow() {
             a.prefix()?;
             if a.port < 1 || a.port > 65535 {
-                return Err(format!("manifest: allow {}: port out of range", quote(&a.addr)));
+                return Err(format!("manifest: allow {}: port must be from 1 to 65535", quote(&a.addr)));
             }
             if a.proto != "tcp" && a.proto != "udp" {
                 return Err(format!("manifest: allow {}: proto must be tcp or udp", quote(&a.addr)));
@@ -404,7 +408,7 @@ impl Allow {
                 let bits = a.bit_len();
                 Ok(Prefix { addr: a.without_zone(), bits })
             }
-            None => Err(format!("manifest: allow addr {} is not an IP or CIDR", quote(&self.addr))),
+            None => Err(format!("manifest: allow addr {} isn't an IP address or a range like 192.0.2.0/24", quote(&self.addr))),
         }
     }
 }

@@ -56,8 +56,8 @@ fn key() -> std::io::Result<String> {
 pub fn open(runner: &dyn Runner, ctx: &Ctx, kernel: &str, file: &str, guest: &str, size: u64) -> Result<String, CmdErr> {
     if machine::exists(SLEEPS) {
         return Err(CmdErr::new(
-            "the computer is about to write its memory to the disk (hibernation): start the guest again after that. If the hibernation was \
-             called off: sudo systemctl stop limbo-end-throwaway.service"
+            "your computer is about to hibernate, which writes its memory to the disk. Start the guest again after that. If the \
+            hibernation was canceled, end it (sudo systemctl stop limbo-end-throwaway.service)"
                 .into(),
         ));
     }
@@ -68,7 +68,7 @@ pub fn open(runner: &dyn Runner, ctx: &Ctx, kernel: &str, file: &str, guest: &st
         f.set_len(room(size))
     };
     make().map_err(|e| CmdErr::new(sys::go_path_error("create", file, &e)))?;
-    let key = key().map_err(|e| CmdErr::new(format!("a key: {}", sys::go_err(&e))))?;
+    let key = key().map_err(|e| CmdErr::new(format!("couldn't make its key: {}", sys::go_err(&e))))?;
     let name = format!("{PREFIX}{guest}");
     let args = ["open", "--type", "plain", "--cipher", "aes-xts-plain64", "--key-size", "512", "--hash", "sha512"];
     let args: Vec<String> = args.iter().chain(&["--sector-size", "4096", file, &name]).map(|a| a.to_string()).collect();

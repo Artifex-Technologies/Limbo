@@ -356,8 +356,8 @@ fn refuse(s: UnixStream) {
     if http::read_request(&until).is_err() {
         return;
     }
-    let why = format!("your account has {MAX_OF_ACCOUNT} requests to Limbo under way already");
-    let r = Refusal::new(Some(503), "busy", "try again when they are answered", why);
+    let why = format!("your account already has {MAX_OF_ACCOUNT} requests to Limbo in progress");
+    let r = Refusal::new(Some(503), "busy", "try again when they're finished", why);
     let (status, body) = api::error_body(&api::Fail::Coded(503, r));
     until.next(WAITS);
     let _ = http::write_response(&until, "", http::Response::json(status, body));
@@ -1109,7 +1109,7 @@ mod tests {
         // all but the first are answered, or let go, while that one still hangs
         let count = |all: &[String], what: &str| all.iter().filter(|a| a.contains(what)).count();
         let most: Vec<String> = (0..199).map(|_| answers.recv_timeout(Duration::from_secs(30)).unwrap()).collect();
-        assert_eq!(count(&most, "is being started, stopped or changed already"), MAX_OF_ACCOUNT - 1);
+        assert_eq!(count(&most, "is already being started, stopped, or changed"), MAX_OF_ACCOUNT - 1);
         let busy = count(&most, "\"code\":\"busy\"");
         assert!(busy >= 1 && busy + count(&most, "HTTP/1.1") >= MAX_OF_ACCOUNT, "{busy}");
         assert!(most.iter().filter(|a| a.contains("busy")).all(|a| a.starts_with("HTTP/1.1 503 ")));

@@ -21,6 +21,13 @@ field is backwards compatible; renaming or removing one, or changing a route, mo
   (`user.sock`, `pkexec limbo` for root routes). Specs: [QUARANTINE.md](QUARANTINE.md), [SETTINGS_PAGE.md](SETTINGS_PAGE.md),
   [INTEGRATION-FAILURES.md](INTEGRATION-FAILURES.md) (Sarina's error codes), [SAMPLES.md](SAMPLES.md).
 - **Where:** `rust/limbo/src/api.rs` (`routes`; tests pin every table), `serve.rs`.
+- **A failure's JSON** (every socket, every status from 400 on): `code` is what a program acts on. `message` says what happened and
+  `remedy` what to do about it; both are for a person, begin with a small letter, and end without a period. `error` is all of it in one
+  line, `CODE: message. Remedy`, the remedy as a sentence of its own (since 2027-01-01, LIM-83; before, the word `Remedy: ` stood in
+  front of it). `message` and `remedy` can be absent (most answers about quarantine, and internal
+  errors); `error` is then the sentence alone, without the code in front. A route that doesn't exist (404) or a wrong method (405) is
+  answered in plain text. The words of `message`, `remedy`, and of an event's `reason` can change at any time:
+  no program may compare them.
 - **A hold that could not be written down** (`POST /v1/quarantine` and `POST /v1/quarantine/{id}/raise` on `control.sock`
   and `admin.sock`, since 2026-12-24, LIM-61): the answer is a 500 as before, but the guest is held. Limbo writes the record as soon as
   there is room, so nobody has to ask again; the message says that the hold ends if Limbo is started again before that

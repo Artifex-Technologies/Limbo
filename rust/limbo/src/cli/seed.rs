@@ -521,8 +521,8 @@ mod tests {
         std::fs::write(format!("{d}/{}.json", ids[0]), "{").unwrap();
         let said = which_edition(&of("win"));
         assert!(
-            said.contains("couldn't check whether a license is assigned to this guest (the record of lic-")
-                && said.contains("cannot be read)"),
+            said.contains("couldn't check whether a license is assigned to this guest (couldn't read the record of lic-")
+                && said.contains("). Without one"),
             "{said}"
         );
         std::fs::remove_dir_all(&d).unwrap();

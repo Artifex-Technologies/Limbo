@@ -86,8 +86,10 @@ impl PRuns {
     fn start_any(&self, profile: &str) -> Result<String, Refusal> {
         match profile {
             "arch-update" => Ok("r00000001".into()),
-            "busy" => Err(coded("busy", "2 validation runs are already in progress", "wait about a minute and retry")),
-            "gone" => Err(coded("profile_unknown", "there is no profile named \"gone\"", "call limbo_profiles for the names that exist")),
+            "busy" => Err(coded("busy", "2 validation runs are already in progress", "wait about a minute, then try again")),
+            "gone" => {
+                Err(coded("profile_unknown", "couldn't find a profile named \"gone\"", "call limbo_profiles to see which ones there are"))
+            }
             // Go's fake returns a plain error; the port's services only ever return coded ones, so the test codes it as
             // the API would show an uncoded one (no code of its own)
             _ => Err(Refusal {
@@ -109,7 +111,7 @@ impl RunService for PRuns {
         r#"[{"max_seconds":900,"name":"arch-update","network":"none","passthrough":false,"sudo":true}]"#.into()
     }
     fn skipped_json(&self) -> String {
-        r#"[{"code":"profile_invalid","name":"broken","reason":"the profile file is not valid JSON or has unknown fields","remedy":"ask the operator to fix the profile file"}]"#.into()
+        r#"[{"code":"profile_invalid","name":"broken","reason":"the profile file isn't valid JSON or has unknown fields","remedy":"ask an administrator to fix the profile file"}]"#.into()
     }
     fn start(&self, profile: &str, _: &str, _: i64, _: Option<Vec<u8>>, _: &str) -> Result<String, Refusal> {
         self.start_any(profile)
@@ -222,7 +224,7 @@ fn norm(x: &str, ids: &[String]) -> String {
 
 #[test]
 fn api_matches_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     for c in fixture("api") {
         let sc = &c["in"];
         let dir = tempdir();

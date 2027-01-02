@@ -45,27 +45,27 @@ pub fn load(path: &str, require_root: bool) -> (Settings, Option<String>) {
         Err(e) => return (d, Some(format!("settings: {e}"))),
     };
     if !st.is_regular() {
-        return (d, Some(format!("settings: {path} is not a regular file")));
+        return (d, Some(format!("settings: {path} isn't a regular file")));
     }
     if st.perm() & 0o022 != 0 {
-        return (d, Some(format!("settings: {path} is writable by others than its owner")));
+        return (d, Some(format!("settings: accounts other than its owner can change {path}")));
     }
     if require_root && st.uid != 0 {
-        return (d, Some(format!("settings: {path} is not owned by root")));
+        return (d, Some(format!("settings: {path} doesn't belong to root")));
     }
     let mut buf = Vec::new();
     if (&mut f).take(4097).read_to_end(&mut buf).is_err() || buf.len() >= 4096 {
         // Go's limited reader fails once 4096 bytes are read, before it sees the end
-        return (d, Some("settings: file too large".into()));
+        return (d, Some("settings: the file is too large".into()));
     }
     let (s, r) = gojson::decode(&buf, Settings::default(), "settings.Settings", true);
     match r {
         Err(e) => (d, Some(format!("settings: {path}: {e}"))),
         Ok(()) if s.default_cpus != 0 && !CPUS.contains(&s.default_cpus) => {
-            (d, Some(format!("settings: {path}: default_cpus {} is not 1 to 64", s.default_cpus)))
+            (d, Some(format!("settings: {path}: default_cpus {} isn't from 1 to 64", s.default_cpus)))
         }
         Ok(()) if s.default_memory_mb != 0 && !MEMORY_MB.contains(&s.default_memory_mb) => {
-            (d, Some(format!("settings: {path}: default_memory_mb {} is not 512 to 1048576", s.default_memory_mb)))
+            (d, Some(format!("settings: {path}: default_memory_mb {} isn't from 512 to 1048576", s.default_memory_mb)))
         }
         Ok(()) => (s, None),
     }

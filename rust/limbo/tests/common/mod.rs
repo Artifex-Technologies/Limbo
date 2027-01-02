@@ -94,7 +94,7 @@ pub const INTENDED: &[(&str, &str)] = &[
     // no guest has a channel for a guest agent (LIM-68, 2026-12-29)
     ("    <channel type=\"unix\">\n      <target type=\"virtio\" name=\"org.qemu.guest_agent.0\"></target>\n    </channel>\n", ""),
     // network mode sinkhole (2026-11-18, docs/SINKHOLE.md)
-    ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only or sinkhole"),
+    ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only, or sinkhole"),
     ("none, internet-only, or allowlist with at least one", "none, internet-only, sinkhole, or allowlist with at least one"),
     ("--network none|internet-only|allowlist ", "--network none|internet-only|sinkhole|allowlist "),
     (
@@ -135,11 +135,6 @@ pub const INTENDED: &[(&str, &str)] = &[
     (
         "(default: the sudo user)\n  -shared-folder string\n",
         "(default: the sudo user)\n  -remove\n    \tshortcut: delete it instead\n  -shared-folder string\n",
-    ),
-    // a profile's own bundle cap (LIM-29, 2026-12-01): an oversized bundle's remedy names max_bundle_bytes
-    (
-        "send less: only source files, no data or binaries",
-        "send less: only source files, no data or binaries (or a profile with a larger max_bundle_bytes)",
     ),
     // limbo wine --evidence (LIM-13, 2026-12-01): the wine command's flag list names it
     (
@@ -212,20 +207,30 @@ pub const INTENDED: &[(&str, &str)] = &[
 ];
 
 /// The texts that Limbo says in other words than Go did (LIM-82): testdata/parity/reworded.json, each [Go's text, ours]. `{1}`,
-/// `{2}` ... stand for what differs each time and never goes over the end of a line or of a JSON string. rust/parity/reworded.py reads the same file in the
-/// same way for the differential runs.
+/// `{2}` ... stand for what differs each time, which can be a text of the list itself, and never goes over the end of a line or of a
+/// JSON string. rust/parity/reworded.py reads the same file in the same way for the differential runs.
 fn entries() -> &'static [(String, String)] {
     static ENTRIES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
     ENTRIES.get_or_init(|| {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/parity/reworded.json");
         let list: Vec<(String, String)> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        // as it stands in a JSON document
+        // as it stands in a JSON document, and in one of Go's, with <, >, and & as \u00..
         let escaped = |s: &str| {
             let quoted = serde_json::to_string(s).unwrap();
             quoted[1..quoted.len() - 1].to_string()
         };
-        let in_json: Vec<_> = list.iter().map(|(go, ours)| (escaped(go), escaped(ours))).filter(|e| !list.contains(e)).collect();
-        list.into_iter().chain(in_json).collect()
+        let mut in_json: Vec<_> = list.iter().map(|(go, ours)| (escaped(go), escaped(ours))).collect();
+        for c in ['<', '>', '&'] {
+            let as_go = |s: &str| s.replace(c, &format!("\\u{:04x}", c as u32));
+            let more: Vec<_> =
+                in_json.iter().filter(|(go, ours)| go.contains(c) || ours.contains(c)).map(|(go, ours)| (as_go(go), as_go(ours))).collect();
+            in_json.extend(more);
+        }
+        in_json.retain(|e| !list.contains(e));
+        // (the one that says the most first: one sentence can begin with another one)
+        let mut all: Vec<(String, String)> = list.into_iter().chain(in_json).collect();
+        all.sort_by_key(|(go, _)| std::cmp::Reverse(pieces(go).0.concat().len()));
+        all
     })
 }
 
@@ -262,7 +267,7 @@ fn in_our_words(text: &str) -> String {
             }
             out.push_str(ours[0]);
             for (number, piece) in our_numbers.iter().zip(&ours[1..]) {
-                out.push_str(values[go_numbers.iter().position(|n| n == number).unwrap()]);
+                out.push_str(&in_our_words(values[go_numbers.iter().position(|n| n == number).unwrap()]));
                 out.push_str(piece);
             }
             rest = after;
@@ -274,6 +279,13 @@ fn in_our_words(text: &str) -> String {
     out
 }
 
+/// "WHAT. Remedy: what to do", as Go put the two together, is two plain sentences here (LIM-83).
+fn in_two_sentences(text: &str) -> String {
+    let mut parts = text.split(". Remedy: ");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |all, remedy| format!("{all}. {}", limbo::capital(remedy)))
+}
+
 impl Diffs {
     pub fn eq(&mut self, what: &str, got: &str, want: &str) {
         let mut want = want.to_string();
@@ -281,7 +293,7 @@ impl Diffs {
             want = want.replace(go, now);
         }
         if self.reworded {
-            want = in_our_words(&want);
+            want = in_two_sentences(&in_our_words(&want));
         }
         let want = want.as_str();
         self.n += 1;

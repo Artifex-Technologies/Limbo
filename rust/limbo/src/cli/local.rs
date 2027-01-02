@@ -408,9 +408,9 @@ mod tests {
         // (the one gate is Windows' own: no ISO and no license here)
         assert!(new.contains(&port) && new.matches("# GATE: ").count() == 1, "{new}");
         let small = plan(r#","machine":"uefi-tpm","cpus":1"#, || Ok(()));
-        assert!(small.contains("# GATE: Windows Setup stops on a machine below") && !small.contains(&port), "{small}");
+        assert!(small.contains("# GATE: Windows Setup needs at least") && !small.contains(&port), "{small}");
         let missing = plan(r#","machine":"uefi-tpm""#, || Err("no TPM here".into()));
-        assert!(missing.contains("# GATE: no TPM here: "), "{missing}");
+        assert!(missing.contains("# GATE: no TPM here. "), "{missing}");
         let old = plan("", || Err("not asked".into()));
         assert!(!old.contains("<serial") && old.matches("# GATE: ").count() == 1, "{old}");
         std::fs::remove_dir_all(&d).unwrap();

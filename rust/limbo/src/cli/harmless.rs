@@ -79,7 +79,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
             }
             let _ = writeln!(io.out, "{path}");
         }
-        Err(e) if !seen => open::notify("Couldn't make a harmless copy", &view::cap(e)),
+        Err(e) if !seen => open::notify("Couldn't make a harmless copy", &crate::capital(e)),
         Err(_) => {}
     }
     r.map(|_| ()).map_err(|e| Fail::Msg(format!("harmless: {e}")))

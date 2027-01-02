@@ -1,8 +1,8 @@
 //! JSON read and written the way Go's encoding/json (v1, as the Go limbo is built) does.
 //!
 //! Started from Heimdall's port (rust/heimdall/src/gojson.rs, same author and licence) and extended for Limbo, where the
-//! decoder's own words reach callers: an agent-socket refusal reads "the request body is not valid JSON for this route
-//! (json: unknown field \"x\")", and a profile refusal quotes the decoder too. So this reader gives Go's exact messages:
+//! decoder's own words reach callers: an agent-socket refusal reads "couldn't read the request: it isn't valid JSON for this
+//! route (json: unknown field \"x\")", and a profile refusal quotes the decoder too. So this reader gives Go's exact messages:
 //! the scanner's syntax errors ("invalid character 'x' looking for beginning of object key string"), the stream reader's
 //! "unexpected EOF" and EOF, the type errors with their struct and field path ("json: cannot unmarshal string into Go
 //! struct field Manifest.cpus of type int"), and `DisallowUnknownFields` ("json: unknown field \"x\""), the first error in

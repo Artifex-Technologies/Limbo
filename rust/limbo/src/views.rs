@@ -56,7 +56,7 @@ fn no(status: u16, code: &str, remedy: &str, message: &str) -> Refusal {
 }
 
 fn broke(e: impl std::fmt::Display) -> Refusal {
-    no(500, "view_failed", "try again; sudo limbo report --plain says what went before", &e.to_string())
+    no(500, "view_failed", "try again. To see what happened: sudo limbo report --plain", &e.to_string())
 }
 
 impl Views {
@@ -88,32 +88,44 @@ impl Views {
     /// Starts a guest that `key` opens. It runs when this returns, and goes with what is returned.
     pub fn open(self: &Arc<Views>, key: &str, internet: bool, who: &str) -> Result<Open, Refusal> {
         if !manifest::host_key_ok(key) || key.split(' ').count() != 2 {
-            return Err(no(400, "bad_request", "limbo view sends the right one", "the key is not a public ed25519 key"));
+            return Err(no(
+                400,
+                "bad_request",
+                "open the file with limbo view, which sends the right key",
+                "that isn't a public ed25519 key",
+            ));
         }
-        let Some(viewer) =
-            Viewer::load(&self.file).map_err(|e| no(500, "viewer_unread", "sudo limbo viewer remove, then limbo viewer setup", &e))?
+        let Some(viewer) = Viewer::load(&self.file).map_err(|e| {
+            eprintln!("limbo serve: opening a file: {e}");
+            let why = "couldn't read the settings of the image for opening files";
+            no(500, "viewer_unread", "run sudo limbo viewer remove, then limbo viewer setup", why)
+        })?
         else {
-            return Err(no(409, "no_viewer", "limbo viewer setup", "the image that files are opened in is not there yet"));
+            return Err(no(409, "no_viewer", "run limbo viewer setup", "the image for opening files isn't set up yet"));
         };
         {
             let mut live = self.live();
             if self.ends.load(Ordering::SeqCst) {
-                return Err(no(503, "ends", "try again in a moment", "Limbo's service is being stopped"));
+                return Err(no(503, "ends", "try again in a moment", "Limbo's service is shutting down"));
             }
             if live.all >= MOST {
                 return Err(no(
                     503,
                     "busy",
-                    "close the window of one of them",
-                    &format!("{MOST} files are open in guests of their own already"),
+                    "close one of their windows first",
+                    &format!("{MOST} files are already open in guests of their own"),
                 ));
             }
             let free = (self.free_mb)();
             // (what those that start now will take is still counted as free)
             let free = free - live.starting as i64 * TAKES_MB;
             if free < TAKES_MB + SPARE_MB {
-                let why = format!("the guest needs {TAKES_MB} MiB of memory; {} MiB are free, and {SPARE_MB} MiB stay so", free.max(0));
-                return Err(no(503, "no_memory", "close something large", &why));
+                let why = format!(
+                    "there isn't enough free memory: the guest needs {TAKES_MB} MiB, {} MiB are free, and {SPARE_MB} MiB \
+                    have to stay free",
+                    free.max(0)
+                );
+                return Err(no(503, "no_memory", "close something that uses a lot of memory", &why));
             }
             live.all += 1;
             live.starting += 1;

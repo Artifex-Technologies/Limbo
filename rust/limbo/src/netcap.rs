@@ -334,7 +334,7 @@ impl Service {
         if !self.wanted.lock().unwrap_or_else(|e| e.into_inner()).remove(&m.name) {
             return Ok(());
         }
-        let e = |what: &str, e: io::Error| format!("netcap: {what}: {}", sys::go_err(&e));
+        let e = |what: &str, e: io::Error| format!("couldn't record the guest's traffic: {what}: {}", sys::go_err(&e));
         sys::mkdir_all(&self.dir, 0o700).map_err(|x| e("the folder for recordings", x))?;
         let old = self.files(".pcap");
         self.remove(&old[..old.len().saturating_sub(KEEP - 1)], "newer ones");

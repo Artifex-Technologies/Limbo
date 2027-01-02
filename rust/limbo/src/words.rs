@@ -3,6 +3,7 @@
 //! docs/EVENTS.md. The details come from the log as they are; where a detail came from a guest (a path, a name it asked
 //! for, the first bytes it sent) it is said to be the guest's, and the report bounds and escapes the whole sentence.
 
+use crate::capital as cap;
 use crate::events::Event;
 
 /// The sentence for `e`, or None for a kind this list does not know (the report then shows its name and details).
@@ -254,15 +255,6 @@ pub fn sentence(e: &Event) -> Option<String> {
     Some(s)
 }
 
-/// "guest lab" -> "Guest lab", "the guest" -> "The guest".
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
-    }
-}
-
 /// A DXVK or VKD3D-Proton release by its name in the log (LIM-9).
 fn dx_title(name: &str) -> &str {
     crate::wine::dx::by_name(name).map_or("A Direct3D translation", |r| r.pin.title)
@@ -391,8 +383,8 @@ mod tests {
              T1055.008 (not verified)."
         );
         assert_eq!(
-            sentence(&ev("image.rejected", "", &[("during", "weekly check"), ("reason", "base.qcow2 changed")])).unwrap(),
-            "The weekly check found that a base image has changed: base.qcow2 changed."
+            sentence(&ev("image.rejected", "", &[("during", "weekly check"), ("reason", "the checksum of /x/base.qcow2 isn't the one it had when it was first checked")])).unwrap(),
+            "The weekly check found that a base image has changed: the checksum of /x/base.qcow2 isn't the one it had when it was first checked."
         );
         assert_eq!(
             sentence(&ev("settings.change", "", &[("ask_password", "true")])).unwrap(),

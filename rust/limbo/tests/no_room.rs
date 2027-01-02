@@ -72,20 +72,20 @@ fn a_hold_is_applied_or_says_that_it_is_not() {
     program("virsh", cannot);
     program("nft", can);
     let (st, body) = hold("isolate");
-    assert!(st == 200 && body.contains("\"applied\":false") && body.contains("taking link down for lab"), "{body}");
+    assert!(st == 200 && body.contains("\"applied\":false") && body.contains("couldn't turn off the network of lab"), "{body}");
     assert_eq!(asked(), [nft]);
     // nor does the link stay up for want of nft
     program("virsh", can);
     program("nft", cannot);
     let (_, body) = hold("isolate");
-    assert!(body.contains("\"applied\":false") && body.contains("restricting lab"), "{body}");
+    assert!(body.contains("\"applied\":false") && body.contains("couldn't restrict lab"), "{body}");
     assert_eq!(asked(), ["virsh -c qemu:///system dominfo limbo-lab", link]);
     program("nft", can);
 
     // a guest has filled the disk: no event and no record can be written. Both parts of the hold are applied, and the answer is an error
     events.0.store(true, Ordering::SeqCst);
     let (st, body) = hold("isolate");
-    let said = "the firewall of lab is closed, but the event could not be recorded: no space left on device";
+    let said = "the firewall of lab is closed, but the event couldn't be recorded: no space left on device";
     assert!(st == 200 && body.contains(said), "{body}");
     assert_eq!(asked()[1..], [nft, link]);
     events.0.store(false, Ordering::SeqCst);
@@ -94,13 +94,13 @@ fn a_hold_is_applied_or_says_that_it_is_not() {
     let raise = format!("/v1/quarantine/{id}/raise");
     for how in ["open", "raise"] {
         let (st, body) = if how == "open" { hold("restrict") } else { ask(&raise, r#"{"level":"isolate"}"#) };
-        assert!(st == 500 && body.contains("the hold could not be recorded (") && body.contains("guest lab is held now"), "{body}");
+        assert!(st == 500 && body.contains("couldn't save the hold (") && body.contains("Right now, lab is held"), "{body}");
         // (at the level that the record has, which the first of these did not lower)
         assert_eq!(asked()[1..], [nft, link]);
     }
     program("nft", cannot);
     let (st, body) = hold("restrict");
-    assert!(st == 500 && body.contains("guest lab is not wholly held now: engine: restricting lab"), "{body}");
+    assert!(st == 500 && body.contains("Right now, lab isn't completely held: couldn't restrict lab"), "{body}");
     program("nft", can);
     asked();
     // what is no hold is refused as before
@@ -140,7 +140,7 @@ fn a_hold_is_applied_or_says_that_it_is_not() {
         full.push(f);
     }
     let (st, body) = hold("isolate");
-    assert!(st == 500 && body.contains("(too many open files)") && body.contains("is not wholly held now"), "{body}");
+    assert!(st == 500 && body.contains("(too many open files)") && body.contains("isn't completely held"), "{body}");
     sys::many_files();
     let (st, body) = hold("isolate");
     assert!(st == 200 && body.contains("\"applied\":true"), "{body}");

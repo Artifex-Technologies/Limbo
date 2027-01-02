@@ -133,7 +133,7 @@ impl Walk {
             let path = sys::join(&[dir, &name]);
             self.seen += 1;
             if self.seen > MOST || depth > DEPTH {
-                return self.cut = Some(format!("there are too many files below {dir} to look at all of them"));
+                return self.cut = Some(format!("there are too many files in {dir} to look at all of them"));
             }
             if what.is_dir() {
                 match APART.contains(&name.as_str()) {
@@ -181,10 +181,10 @@ impl Uses {
         let read = || -> Result<Value, String> {
             let len = std::fs::metadata(path).map_err(|e| sys::go_path_error("stat", path, &e))?.len();
             if len > MAX_MANIFEST {
-                return Err(format!("{path}: too large for a manifest"));
+                return Err(format!("{path} is too large for a manifest"));
             }
             let text = std::fs::read(path).map_err(|e| sys::go_path_error("read", path, &e))?;
-            gojson::parse(&text).map_err(|_| format!("{path}: not JSON"))
+            gojson::parse(&text).map_err(|_| format!("{path} isn't JSON"))
         };
         match read() {
             Ok(v) => strings(&v, &mut |s| self.add(s, who)),
@@ -212,7 +212,7 @@ impl Uses {
             let args: Vec<String> = ["-c", engine::CONNECT].iter().chain(args).map(|a| a.to_string()).collect();
             runner.output(&Ctx::background().with_timeout(engine::ASK_LIBVIRT), "virsh", &args)
         };
-        let silent = |e: engine::CmdErr| Some(format!("libvirt cannot say what its machines use: {}", e.text));
+        let silent = |e: engine::CmdErr| Some(format!("couldn't ask libvirt what its virtual machines use: {}", e.text));
         let names = match ask(&["list", "--all", "--name"]) {
             Ok(n) => n,
             Err(e) => return self.unsure = silent(e),
@@ -317,11 +317,11 @@ fn look(p: &Places, runner: &dyn Runner) -> Result<Listing, String> {
             k.stays = if !k.used_by.is_empty() {
                 Some(format!("used by {}", k.used_by.iter().cloned().collect::<Vec<_>>().join(", ")))
             } else if kind == Kind::Cd {
-                Some("a CD: Limbo never deletes one, only you by hand".into())
+                Some("it's a CD. You have to delete it yourself".into())
             } else if let Some(why) = &uses.unsure {
-                Some(format!("nobody can say whether something uses it: {why}"))
+                Some(format!("couldn't find out whether something uses it: {why}"))
             } else {
-                in_use(&k.path).then(|| "a program has it open".into())
+                in_use(&k.path).then(|| "an app has it open".into())
             };
         }
         files.push(k);
@@ -336,7 +336,7 @@ fn held(state: &str, guest: &str) -> Result<Option<String>, String> {
     if !machine::exists(&store) {
         return Ok(None);
     }
-    Ok(Store::open(&store)?.holding(guest).map(|h| format!("evidence: guest {guest} is held ({}); decide about it first", h.id)))
+    Ok(Store::open(&store)?.holding(guest).map(|h| format!("evidence: guest {guest} is held ({}). Decide about it first", h.id)))
 }
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(h.why("state/lab.disk.qcow2"), "used by instance lab");
         assert_eq!(h.why("images/tools.qcow2"), "used by instance lab, the disk ROOT/state/lab.disk.qcow2");
         assert!(h.why("images/base.qcow2").contains("instance lab"));
-        assert!(h.why("images/windows.iso").contains("never deletes one"));
+        assert!(h.why("images/windows.iso").contains("delete it yourself"));
         let (_, out) = h.with("", &|p, io| list(false, p, &h, io));
         assert!(out.contains("You can free 612 KiB of it"), "{out}");
         assert!(out.contains("Not listed: evidence, samples, and shared folders"), "{out}");
@@ -676,19 +676,19 @@ mod tests {
     fn a_doubt_keeps_everything() {
         let h = Host::new("doubt");
         *h.machines.lock().unwrap() = None;
-        assert!(h.why("images/old.qcow2").contains("libvirt cannot say"));
-        assert!(h.delete("images/old.qcow2", None).0.unwrap_err().contains("libvirt cannot say"));
+        assert!(h.why("images/old.qcow2").contains("couldn't ask libvirt"));
+        assert!(h.delete("images/old.qcow2", None).0.unwrap_err().contains("couldn't ask libvirt"));
         *h.machines.lock().unwrap() = Some(vec![]);
         h.write("../etc/instances/broken.json", b"{");
-        assert!(h.why("images/old.qcow2").contains("broken.json: not JSON"));
-        assert!(h.why("state/gone.disk.qcow2").contains("nobody can say"));
+        assert!(h.why("images/old.qcow2").contains("broken.json isn't JSON"));
+        assert!(h.why("state/gone.disk.qcow2").contains("couldn't find out"));
         std::fs::remove_file(format!("{}/../etc/instances/broken.json", h.root)).unwrap();
         // QEMU's lock on the disk of a running machine
         let f = std::fs::File::open(format!("{}/images/old.qcow2", h.root)).unwrap();
         let mut l: libc::flock = unsafe { std::mem::zeroed() };
         (l.l_type, l.l_start, l.l_len) = (libc::F_RDLCK as _, 100, 1);
         assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::F_OFD_SETLK, &l) }, 0);
-        assert_eq!(h.why("images/old.qcow2"), "a program has it open");
+        assert_eq!(h.why("images/old.qcow2"), "an app has it open");
         // (let go of by name: a program that another test starts at this moment has the file open, too, until its own begins)
         l.l_type = libc::F_UNLCK as _;
         assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::F_OFD_SETLK, &l) }, 0);
@@ -715,7 +715,7 @@ mod tests {
         for (f, why) in [
             ("images/base.qcow2", "used by"),
             ("state/lab.disk.qcow2", "used by instance lab"),
-            ("images/windows.iso", "never deletes one"),
+            ("images/windows.iso", "delete it yourself"),
             ("samples/disk.qcow2", "isn't one of the files"),
             ("state/evidence/q1/disk.qcow2", "isn't one of the files"),
             ("../etc/instances/lab.json", "isn't one of the files"),

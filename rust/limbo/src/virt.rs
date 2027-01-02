@@ -172,7 +172,7 @@ fn marshal(e: &El) -> String {
 fn pci_hostdev(a: &str) -> Result<El, String> {
     let b = a.as_bytes();
     if b.len() != 12 || b[4] != b':' || b[7] != b':' || b[10] != b'.' {
-        return Err(format!("virt: bad PCI address {}", crate::gotext::quote(a)));
+        return Err(format!("this isn't a PCI address: {}", crate::gotext::quote(a)));
     }
     Ok(el("hostdev").at("mode", "subsystem").at("type", "pci").at("managed", "yes").kid(
         el("source").kid(
@@ -187,7 +187,7 @@ fn pci_hostdev(a: &str) -> Result<El, String> {
 
 fn usb_hostdev(id: &str) -> Result<El, String> {
     if !manifest::usb_id_ok(id) {
-        return Err(format!("virt: bad USB ID {}", crate::gotext::quote(id)));
+        return Err(format!("this isn't a USB ID: {}", crate::gotext::quote(id)));
     }
     Ok(el("hostdev")
         .at("mode", "subsystem")
@@ -496,7 +496,7 @@ pub struct Subnets {
 /// Where a guest runs that nobody waits for: limbochores.slice.
 const BACKGROUND: &str = "/limbochores";
 
-pub const ERR_NO_SUBNET: &str = "virt: all 254 guest subnets (10.213.1-254.0/24) are in use";
+pub const ERR_NO_SUBNET: &str = "all 254 networks for guests (10.213.1-254.0/24) are in use";
 
 impl Subnets {
     fn lock(&self) -> std::io::Result<sys::FileLock> {
@@ -537,7 +537,7 @@ impl Subnets {
     /// The guest's X, recording the lowest free one if it has none.
     pub fn allocate(&self, name: &str) -> Result<i64, String> {
         if !manifest::name_ok(name) {
-            return Err(format!("virt: bad guest name {}", crate::gotext::quote(name)));
+            return Err(format!("this isn't a valid guest name: {}", crate::gotext::quote(name)));
         }
         let _l = self.lock().map_err(|e| sys::go_err(&e))?;
         let mut m = self.read();
@@ -669,8 +669,8 @@ mod tests {
         for (os, machine, want) in [
             ("windows", "uefi", "machine must be \"uefi-tpm\" or \"bios\""),
             ("windows", "UEFI-TPM", "machine must be"),
-            ("linux", "uefi-tpm", "for Windows guests only"),
-            ("linux", "bios", "for Windows guests only"),
+            ("linux", "uefi-tpm", "only works for Windows guests"),
+            ("linux", "bios", "only works for Windows guests"),
         ] {
             let doc = format!(
                 r#"{{"name":"g","os":"{os}","image":{{"path":"/i/x.qcow2","sha256":"{}"}},"access":{{"user":"a"}},"app":{{"name":"a","exec":"true"}},"machine":"{machine}"}}"#,
@@ -764,7 +764,7 @@ mod tests {
             }
         }
         let e = crate::manifest::parse(guest("linux", "").json().replacen('{', r#"{"virtio":true,"#, 1).as_bytes()).unwrap_err();
-        assert!(e.contains("virtio is for Windows guests only"), "{e}");
+        assert!(e.contains("virtio only works for Windows guests"), "{e}");
     }
 
     #[test]

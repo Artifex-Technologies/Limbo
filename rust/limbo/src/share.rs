@@ -34,7 +34,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let Some(exe) = VIRTIOFSD.iter().find(|p| std::path::Path::new(p).exists()) else {
-        eprintln!("limbo: virtiofsd is not installed ({})", VIRTIOFSD.join(", "));
+        eprintln!("limbo: virtiofsd isn't installed ({})", VIRTIOFSD.join(", "));
         return 1;
     };
     eprintln!("limbo: {exe}: {}", std::process::Command::new(exe).args(args).exec());
@@ -55,7 +55,7 @@ pub fn shown(args: &[String], place: &str) -> Result<Vec<String>, String> {
     // (looked for again: a folder of the namespace before cannot be laid anywhere in this one)
     let (way, at) = sys::find("", dir).map_err(at_all)?;
     let (Some(who), Some(at)) = (way.who, at.filter(|_| way.end == Some(FileType::Directory))) else {
-        return Err(format!("{dir} was changed just now, or is no folder"));
+        return Err(format!("{dir} was just changed, or isn't a folder"));
     };
     if !lay(&at, who, place).map_err(at_all)? {
         eprintln!("limbo: {dir}: its file system knows no such mounts, so the guest sees all that is in it, whosever it is");
@@ -132,7 +132,7 @@ fn namespace(who: Who) -> io::Result<File> {
         let mut b = [0u8];
         mine.read_exact(&mut b)?;
         if b == [0] {
-            return Err(io::Error::other("no user namespace could be made"));
+            return Err(io::Error::other("couldn't make a user namespace"));
         }
         let (uids, gids) = maps(who, last_id(&std::fs::read_to_string("/proc/self/gid_map")?));
         for (file, map) in [("uid_map", uids), ("gid_map", gids)] {

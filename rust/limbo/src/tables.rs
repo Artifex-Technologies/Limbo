@@ -80,7 +80,10 @@ pub fn ask_to_let_go(socket: &str, guest: &str) -> Result<(), String> {
         Ok(code) => format!("it answered {code}"),
         Err(e) => e,
     };
-    Err(format!("Limbo's service keeps the guest's firewall table and did not let go of it ({why}): sudo systemctl restart limbo"))
+    Err(format!(
+        "Limbo's service keeps the guest's firewall table and didn't let go of it ({why}). Restarting the service fixes that (sudo \
+        systemctl restart limbo)"
+    ))
 }
 
 /// What came of taking a table.
@@ -243,7 +246,7 @@ impl Keeper {
         match self.see(&name) {
             Seen::LetGo(left) => return Some(left),
             Seen::Failed(e) => {
-                self.tell(&name, format!("the firewall table {name} could not be looked at: {}", sys::go_err(&e)));
+                self.tell(&name, format!("couldn't look at the firewall table {name}: {}", sys::go_err(&e)));
                 return Some(LATER);
             }
             seen if !seen.missing() && !self.let_out(eng, m) => return self.there(m),
@@ -321,7 +324,7 @@ impl Keeper {
             // (the old table is still there)
             Err(e) if !gone => {
                 let why = crate::wine::record::clean(e.as_bytes(), 300);
-                self.tell(&table, format!("{table} is there, but could not be loaded again: {why}"));
+                self.tell(&table, format!("{table} exists, but couldn't be loaded again: {why}"));
                 return Some(LATER);
             }
             Err(e) => {

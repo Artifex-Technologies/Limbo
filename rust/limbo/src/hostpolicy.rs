@@ -35,10 +35,13 @@ pub enum Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refused::Denied(r) => write!(f, "hardware passthrough denied: {r}"),
-            Refused::NeedsApproval => f.write_str("no passthrough approval is in effect"),
-            Refused::Busy(who) => write!(f, "the device is in use on the host by: {}", who.join(", ")),
-            Refused::RebootNeeded => f.write_str("a passthrough device did not return to the host cleanly; reboot the host"),
+            Refused::Denied(r) => write!(f, "{r}"),
+            Refused::NeedsApproval => f.write_str("passthrough isn't approved right now"),
+            Refused::Busy(who) => write!(f, "the device is already in use by: {}", who.join(", ")),
+            Refused::RebootNeeded => f.write_str(
+                "a passthrough device didn't come back correctly after an earlier guest. Restart your \
+                computer",
+            ),
         }
     }
 }
@@ -114,9 +117,9 @@ impl Policy {
     }
 
     fn config(&self) -> Result<Config, Refused> {
-        let b = std::fs::read(self.at(CONFIG_REL)).map_err(|_| deny("the host has no passthrough device list".into()))?;
+        let b = std::fs::read(self.at(CONFIG_REL)).map_err(|_| deny("your computer has no list of devices for passthrough".into()))?;
         gojson::unmarshal(&b, Config::default(), "hostpolicy.Config")
-            .map_err(|_| deny("the host's passthrough device list is unreadable".into()))
+            .map_err(|_| deny("couldn't read your computer's list of devices for passthrough".into()))
     }
 
     pub fn standing(&self) -> (Vec<String>, Vec<String>) {
@@ -152,10 +155,10 @@ impl Policy {
         }
         let id = self.host_id();
         if id == "lykanos" || id == "chymaera" {
-            return Err(deny(format!("this host ({id}) does not allow hardware passthrough")));
+            return Err(deny(format!("this operating system ({id}) doesn't allow passthrough")));
         }
         if id != "labyrinth" {
-            return Err(deny("this host's OS does not allow hardware passthrough".into()));
+            return Err(deny("this operating system doesn't allow passthrough".into()));
         }
         let cfg = self.config()?;
         let allowed: HashSet<String> = cfg.pci_allow.unwrap_or_default().iter().map(|a| gotext::to_lower(a)).collect();
@@ -163,24 +166,24 @@ impl Policy {
         let want: HashSet<&String> = m.devices.pci().iter().collect();
         for a in m.devices.pci() {
             if !allowed.contains(a) {
-                return Err(deny(format!("device {a} is not on the host's passthrough list")));
+                return Err(deny(format!("device {a} isn't on your computer's list for passthrough")));
             }
             let dev = format!("{PCI_REL}/{a}");
             if std::fs::metadata(self.at(&dev)).is_err() {
-                return Err(deny(format!("device {a} is not present on the host")));
+                return Err(deny(format!("device {a} isn't in your computer")));
             }
             if self.read_trim(&format!("{dev}/boot_vga")) == "1" {
-                return Err(deny(format!("device {a} is the host's boot display")));
+                return Err(deny(format!("device {a} is your computer's main display")));
             }
             let members = sys::read_dir_sorted(&self.at(&format!("{dev}/iommu_group/devices"))).unwrap_or_default();
             if members.is_empty() {
-                return Err(deny(format!("device {a} has no IOMMU group (is the IOMMU enabled?)")));
+                return Err(deny(format!("device {a} has no IOMMU group (the IOMMU might be turned off)")));
             }
             for (n, _) in members {
                 if want.contains(&n) || self.read_trim(&format!("{PCI_REL}/{n}/class")).starts_with("0x0604") {
                     continue;
                 }
-                return Err(deny(format!("device {a} shares an IOMMU group with {n}, which was not requested")));
+                return Err(deny(format!("device {a} shares an IOMMU group with {n}, so a guest has to get both")));
             }
         }
         Ok(())
@@ -193,7 +196,8 @@ impl Policy {
         for a in m.devices.pci() {
             if self.read_trim(&format!("{PCI_REL}/{a}/class")).starts_with("0x03") && self.driver(a) != FOR_GUESTS {
                 return Err(deny(format!(
-                    "graphics card {a} is not kept for guests: its memory may still hold what this computer drew; have it on {FOR_GUESTS} from the start (ARCHITECTURE.md, section 4.1)"
+                    "graphics card {a} isn't reserved for guests, so its memory might still hold what was on your screen. It has to use \
+                    {FOR_GUESTS} from startup (ARCHITECTURE.md, section 4.1)"
                 )));
             }
         }
@@ -204,14 +208,14 @@ impl Policy {
         let ok: HashSet<String> = allow.iter().map(|a| gotext::to_lower(a)).collect();
         for id in ids {
             if !ok.contains(id) {
-                return Err(deny(format!("USB device {id} is not on the host's passthrough list")));
+                return Err(deny(format!("USB device {id} isn't on your computer's list for passthrough")));
             }
             let devs = self.usb_devices(id);
             if devs.is_empty() {
-                return Err(deny(format!("USB device {id} is not plugged in")));
+                return Err(deny(format!("USB device {id} isn't plugged in")));
             }
             if devs.len() > 1 {
-                return Err(deny(format!("{} USB devices with ID {id} are plugged in; leave only the one to pass through", devs.len())));
+                return Err(deny(format!("{} USB devices with ID {id} are plugged in. Leave only the one for the guest", devs.len())));
             }
             if self.read_trim(&format!("{USB_REL}/{}/bDeviceClass", devs[0])) == "09" {
                 return Err(deny(format!("USB device {id} is a hub")));
@@ -298,10 +302,10 @@ impl Policy {
     /// Approve: records the approval of `devs` for `d` nanoseconds, after the same checks as can_approve.
     pub fn approve(&self, devs: &[String], d: i64, by: &str) -> Result<Approval, String> {
         if self.state_dir.is_empty() {
-            return Err("hostpolicy: no state directory".into());
+            return Err("couldn't save the approval: there's no state folder".into());
         }
         if d <= 0 || d > MAX_APPROVAL {
-            return Err("hostpolicy: an approval lasts between 1 minute and 2h0m0s".into());
+            return Err("an approval can last from 1 minute to 2 hours".into());
         }
         self.can_approve(devs).map_err(|e| e.to_string())?;
         let a = Approval { devices: Some(devs.to_vec()), expires: (self.now)().add(d).utc(), by: by.to_string() };
@@ -418,7 +422,7 @@ impl Policy {
                     }
                     let drv = self.usb_driver(&n);
                     if !drv.is_empty() && drv != "usbfs" {
-                        who.push(format!("the host's {drv} driver"));
+                        who.push(format!("your computer's {drv} driver"));
                     }
                 }
             }
@@ -486,7 +490,8 @@ impl Policy {
             let now = self.driver(a);
             let want = before.and_then(|b| b.get(a));
             if want.is_some_and(|w| *w != now) || (want.is_none() && now == FOR_GUESTS) {
-                let why = format!("device {a} is bound to {} after teardown", gotext::quote(&now));
+                let has = if now.is_empty() { "no driver".into() } else { format!("the driver {}", gotext::quote(&now)) };
+                let why = format!("device {a} has {has} after its guest was shut down");
                 self.block(&why);
                 return Err(why);
             }
@@ -507,7 +512,7 @@ impl Policy {
             return Ok(());
         }
         if self.state_dir.is_empty() {
-            return Err("hostpolicy: no state directory".into());
+            return Err("there's no state folder".into());
         }
         let lines: String = m.devices.pci().iter().map(|a| format!("{a} {}\n", self.driver(a))).collect();
         let path = Self::note_path(&self.state_dir, &m.name);

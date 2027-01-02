@@ -140,7 +140,7 @@ fn verify(p: &Proofs, log: &crate::events::Logger, io: &mut Io) -> Result<(), Fa
             if !o.newly_refused {
                 return;
             }
-            let reason = format!("weekly check: {} no longer hashes to the sha256 it was proven to have", o.path);
+            let reason = format!("the checksum of {} isn't the one it had when it was first checked", o.path);
             let d = crate::detail([
                 ("reason", reason.as_str()),
                 ("during", "weekly check"),

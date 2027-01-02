@@ -119,11 +119,11 @@ fn ask_limbo(name: &str) -> Result<View, String> {
 fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, io: &Io) -> Result<(launch::Command, String, String), Fail> {
     let refuse = |reason: String| -> Fail {
         let _ = log.emit(events::GATE_BLOCKED, &m.name, detail([("reason", &reason)]));
-        Fail::Msg(format!("engine: guest is quarantined: {reason}"))
+        Fail::Msg(reason)
     };
     let (addr, chosen) = if io.euid == 0 {
         if let Some(rec) = crate::quarantine::Holder::holding(store, &m.name) {
-            return Err(refuse(format!("guest is quarantined ({}, {})", rec.id, rec.status)));
+            return Err(refuse(format!("the guest is quarantined ({}, {})", rec.id, rec.status)));
         }
         (super::local::guest_address(m, state)?, String::new())
     } else {
@@ -135,7 +135,7 @@ fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, i
             )
         })?;
         if let Some(h) = &v.hold {
-            return Err(refuse(format!("guest is quarantined ({}, {})", h.id, h.status)));
+            return Err(refuse(format!("the guest is quarantined ({}, {})", h.id, h.status)));
         }
         if !v.running || v.address.is_empty() {
             return Err(Fail::Msg(format!("launch: {} isn't running", m.name)));

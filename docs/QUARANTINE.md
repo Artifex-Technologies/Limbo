@@ -69,9 +69,9 @@ Levels, in increasing strength (a level can only go up while OPEN):
   is tampered with. The host can no longer reach the guest either.
 
 Both are applied although something could not be written (since 2026-12-24, LIM-61). When the record of the hold has no room
-on the disk, which a guest can fill, the guest is held and the answer is an error (500 `internal`): "the hold could not be
-recorded (no space left on device), so it ends when Limbo is started again, unless there is room for it before: make room;
-guest NAME is held now". Limbo writes the record as soon as there is room (it looks every 5 seconds), and nobody has to ask
+on the disk, which a guest can fill, the guest is held and the answer is an error (500 `internal`): "couldn't save
+the hold (no space left on device), so it ends when Limbo is restarted, unless there's room for it before that. Free up some
+disk space. Right now, NAME is held". Limbo writes the record as soon as there is room (it looks every 5 seconds), and nobody has to ask
 again. It does not start such a guest while it runs; until the record is written, `limbo up` as root does not know of the
 hold. Isolate closes the firewall and takes the link down, the one although
 the other or the event log failed. `"applied": false` with an `error` names each step that failed.
@@ -105,7 +105,7 @@ happened, so an update can be tried somewhere that does not matter.
   `code` one of `profile_invalid`, `image_missing`, `image_mismatch`. `name` is empty
   unless the file name is a valid profile name; `reason` is one fixed sentence with no
   host path or raw parser text. Capped at 20 sorted by name, then a final
-  `{"name":"","code":"more","reason":"N more profiles skipped","remedy":"see the Limbo log or 'limbo doctor'"}`.
+  `{"name":"","code":"more","reason":"N more profiles were skipped","remedy":"run limbo doctor, or see Limbo's log: journalctl -u limbo"}`.
   Each failure is logged once to the events log (`run.error`, `during=profile scan`).
 - Sarina names a **validation profile**, not a manifest. Profiles are written by
   the human into `/etc/limbo/validation/<name>.json` (a manifest plus the ssh

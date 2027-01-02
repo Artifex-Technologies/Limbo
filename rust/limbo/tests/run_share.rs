@@ -213,7 +213,7 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
     for (profile, share) in [("repos", "/etc"), ("repos", "/srv/repository"), ("repos", "/srv"), ("plain", "/srv/repos")] {
         let e = refused(profile, share);
         assert_eq!(e.code, "bad_request", "{share}");
-        assert!(e.message.ends_with("does not list that folder in share_dirs") && e.remedy.contains("share_dirs"), "{share}: {e:?}");
+        assert!(e.message.ends_with("doesn't list that folder in share_dirs") && e.remedy.contains("share_dirs"), "{share}: {e:?}");
     }
     // not an absolute, clean path
     let long = format!("/srv/repos/{}", "a".repeat(1100));
@@ -222,19 +222,19 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
         assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_request", "share_dir must be an absolute, clean path"), "{share:?}");
     }
     let e = refused("repos", "/srv/repos/missing");
-    assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_request", "share_dir does not exist"));
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_request", "share_dir doesn't exist"));
     // a link, a file, someone else's folder, one anybody may change: anywhere in the path
     for (share, why) in [
         ("/srv/link", "is a link"),
         ("/srv/link/x", "is a link"),
-        ("/srv/file", "is not a folder"),
-        ("/srv/user", "is not root's"),
-        ("/srv/user/x", "is not root's"),
-        ("/srv/open", "may be changed by others than root"),
+        ("/srv/file", "isn't a folder"),
+        ("/srv/user", "doesn't belong to root"),
+        ("/srv/user/x", "doesn't belong to root"),
+        ("/srv/open", "can be changed by other accounts"),
     ] {
         let e = refused("repos", share);
         assert_eq!(e.code, "profile_invalid", "{share}");
-        assert_eq!(e.message, format!("share_dir, or a folder above it, {why}, so it is not shared"), "{share}");
+        assert_eq!(e.message, format!("couldn't share share_dir: it, or a folder above it, {why}"), "{share}");
     }
     // a profile whose list is broken is refused whole, as its other errors are
     for profile in ["relative", "root", "unclean", "both", "nothing-stays"] {
@@ -249,7 +249,7 @@ fn only_root_listed_folders_whose_paths_only_root_controls() {
     rustix::fs::mknodat(rustix::fs::CWD, format!("{}/images/pipe", h.dir), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
     let (m, (tx, rx)) = (h.m.clone(), std::sync::mpsc::channel());
     std::thread::spawn(move || tx.send(m.start_sample("sealed", "file sample", "pipe", 30, false).unwrap_err().message));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), "the sample is not a regular file");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), "the sample isn't a regular file");
     // nothing reached the stand-ins, and no run started
     assert!(h.runner.calls.lock().unwrap().is_empty());
     assert!(h.starts().is_empty());
@@ -315,5 +315,5 @@ fn the_agent_socket_takes_share_dir() {
     assert_eq!(h.starts().pop().unwrap().get("share_dir").map(String::as_str), Some("/srv/repos/foo"));
     let (st, b) = ask("POST", "/v1/runs", r#"{"profile":"repos","command":"true","share_dir":"/etc"}"#);
     assert_eq!(st, 400, "{b}");
-    assert!(b.contains(r#""code":"bad_request""#) && b.contains("does not list"), "{b}");
+    assert!(b.contains(r#""code":"bad_request""#) && b.contains("doesn't list"), "{b}");
 }

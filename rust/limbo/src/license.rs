@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Mutex;
 
 pub const DEFAULT_DIR: &str = "/etc/limbo/licenses";
-pub const ERR_WINDOWS_NOT_CONFIGURED: &str = "Windows guest not configured: supply windows.iso and windows.license_file in the manifest";
+pub const ERR_WINDOWS_NOT_CONFIGURED: &str = "the Windows guest isn't set up: set windows.iso and windows.license_file in the manifest";
 
 /// Nil for a non-Windows guest; for Windows both files must exist and be non-empty regular files.
 pub fn check(m: &Manifest) -> Result<(), String> {
@@ -23,7 +23,10 @@ pub fn check(m: &Manifest) -> Result<(), String> {
     for (label, p) in [("windows.iso", &m.windows.iso), ("windows.license_file", &m.windows.license_file)] {
         let ok = std::fs::metadata(p).map(|md| md.is_file() && md.len() > 0).unwrap_or(false);
         if !ok {
-            return Err(format!("{ERR_WINDOWS_NOT_CONFIGURED} ({label} {} is missing or empty)", gotext::quote(p)));
+            return Err(format!(
+                "the Windows guest isn't set up: {label} {} is missing or empty. Put the file there, or change {label} in the manifest",
+                gotext::quote(p)
+            ));
         }
     }
     Ok(())
@@ -44,14 +47,14 @@ pub enum LErr {
 impl LErr {
     pub fn text(self) -> &'static str {
         match self {
-            LErr::BadKey => "license: that is not a Windows product key (five groups of five letters or digits, separated by hyphens)",
-            LErr::BadName => "license: the name must be 1-80 printable characters and must not contain a key",
-            LErr::NoLicense => "license: there is no license with that id",
-            LErr::BadGuest => "license: not a guest name",
-            LErr::TooMany => "license: too many licenses or assignments",
-            LErr::Duplicate => "license: that key is already stored",
-            LErr::UnsafeStore => "license: the license folder is not root-only (0700, owned by root)",
-            LErr::StoreFailed => "license: storing the key failed",
+            LErr::BadKey => "that isn't a Windows product key (five groups of five letters or digits, with hyphens between them)",
+            LErr::BadName => "the name must have 1 to 80 printable characters and can't contain a key",
+            LErr::NoLicense => "couldn't find a license with that id",
+            LErr::BadGuest => "that isn't a guest's name",
+            LErr::TooMany => "there are too many licenses or assignments",
+            LErr::Duplicate => "that key is already stored",
+            LErr::UnsafeStore => "the license folder must belong to root, with no access for others (0700)",
+            LErr::StoreFailed => "couldn't store the key",
         }
     }
 }
@@ -337,7 +340,7 @@ impl Store {
         }
         let files = sys::read_dir_sorted(&self.dir).map_err(io)?;
         match files.iter().filter_map(|(f, _)| f.strip_suffix(".json")).find(|id| id_ok(id) && self.read(id).is_err()) {
-            Some(id) => Err(Error::Io(format!("the record of {id} cannot be read"))),
+            Some(id) => Err(Error::Io(format!("couldn't read the record of {id}"))),
             None => Ok(String::new()),
         }
     }

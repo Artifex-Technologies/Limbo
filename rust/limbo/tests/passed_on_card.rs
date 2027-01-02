@@ -485,7 +485,7 @@ fn no_guest_gets_the_card_when_its_driver_cannot_be_written_down() {
     let h = Host::new("nvidia");
     std::fs::create_dir_all(h.state("lab.drivers.tmp")).unwrap();
     let e = up(&h.limbo(), &h.manifest("lab")).unwrap_err().to_string();
-    assert!(e.contains("which driver the guest's device has could not be written down, so nothing was started"), "{e}");
+    assert!(e.contains("couldn't save which driver the guest's device has, so nothing was started"), "{e}");
     let l = h.libvirt();
     assert!(l.calls.is_empty() && l.driver == "nvidia", "{:?}", l.calls);
 }
@@ -513,7 +513,7 @@ fn a_graphics_card_that_the_host_has_used_is_not_given_to_a_guest() {
             continue;
         }
         let why = approved.unwrap_err().to_string();
-        assert!(why.starts_with(&format!("hardware passthrough denied: graphics card {CARD} is not kept for guests")), "{what}: {why}");
+        assert!(why.starts_with(&format!("graphics card {CARD} isn't reserved for guests")), "{what}: {why}");
         assert!(started.unwrap_err().to_string().ends_with(&why), "{what}");
         assert_eq!((h.libvirt().driver.as_str(), h.notes().len(), h.blocked()), (driver, 0, false), "{what}: nothing was begun");
         let run = h.daemon().start_agent("card", "true", None, "", 30);

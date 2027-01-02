@@ -532,7 +532,7 @@ EVENTS = "\n".join([
     ev("2026-11-02T08:07:00Z", "run.end", "r-9", status="done"),
     ev("2026-11-02T08:08:00Z", "run.start", "r-1", command="again"),
     ev("2026-11-03T00:00:00Z", "image.rejected", "", reason="weekly check: changed", path="/var/lib/limbo/images/a.qcow2"),
-    ev("2026-11-03T00:01:00Z", "gate.blocked", "w\u00e9b|x", reason="guest is quarantined (q-1, open)"),
+    ev("2026-11-03T00:01:00Z", "gate.blocked", "w\u00e9b|x", reason="waits for a decision (q-1, open)"),
     ev("2026-11-03T00:02:00Z", "policy.restrict", "lab", level="restrict", note="tab\there\nnewline\u0007bell\u202eRLO\u200bzw"),
     ev("2026-11-03T00:03:00Z", "policy.release", "lab"),
     ev("2026-11-03T00:04:00Z", "link.down", "lab", why="x" * 170),
@@ -1420,7 +1420,7 @@ def passthrough_cases():
     P("clear none", ["clear"])
     P("clear full folder", ["clear"], {"run/passthrough.blocked/x": "y"})
     # the state folder's marker: it counts in the boot it names (or when that cannot be proven otherwise)
-    this = "boot_id %s\ndevice 0000:77:00.0 is bound to \"vfio-pci\" after teardown\n" % boot
+    this = "boot_id %s\n0000:77:00.0 was left over by a test\n" % boot
     for name, body, bootid in [("this boot", this, None), ("earlier boot", this.replace(boot, earlier), None),
                                ("no boot named", "boot_id unknown\nx\n", None), ("old form", "x\n", None),
                                ("empty", "", None), ("boot id empty", this.replace(boot, earlier), ""),
@@ -2268,7 +2268,7 @@ INTENDED = [
     # no guest has a channel for a guest agent (LIM-68, 2026-12-29)
     ('    <channel type="unix">\n      <target type="virtio" name="org.qemu.guest_agent.0"></target>\n    </channel>\n', ""),
     # network mode sinkhole (2026-11-18, docs/SINKHOLE.md)
-    ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only or sinkhole"),
+    ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only, or sinkhole"),
     ("none, internet-only, or allowlist with at least one", "none, internet-only, sinkhole, or allowlist with at least one"),
     ("--network none|internet-only|allowlist ", "--network none|internet-only|sinkhole|allowlist "),
     ("set (root): none, internet-only, or allowlist (with --allow)", "set (root): none, internet-only, sinkhole, or allowlist (with --allow)"),

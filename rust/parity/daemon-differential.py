@@ -769,9 +769,9 @@ def stopped_failures(name, rep):
 # list as rust/limbo/tests/common/mod.rs INTENDED): the Go limbo's text on the left is read as the right in both outputs.
 INTENDED = [
     # limbo instance set --start-snapshots and --color (LIM-56, LIM-74, docs/RUST_PORT.md): what a change may have names them
-    ('clipboard, devices, network"', 'clipboard, devices, network, start_snapshots, color"'),
+    ('clipboard, devices, network"', 'clipboard, devices, network, start_snapshots, or color"'),
     # network mode sinkhole (2026-11-18, docs/SINKHOLE.md)
-    ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only or sinkhole"),
+    ("must be none, allowlist or internet-only", "must be none, allowlist, internet-only, or sinkhole"),
     ("none, internet-only, or allowlist with at least one", "none, internet-only, sinkhole, or allowlist with at least one"),
     ("--network none|internet-only|allowlist ", "--network none|internet-only|sinkhole|allowlist "),
     ("set (root): none, internet-only, or allowlist (with --allow)", "set (root): none, internet-only, sinkhole, or allowlist (with --allow)"),

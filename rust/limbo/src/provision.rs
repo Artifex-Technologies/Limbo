@@ -62,12 +62,12 @@ pub fn build_with_host_key(m: &Manifest, hk: Option<(&[u8], &[u8])>) -> Result<S
         return Err("provision: only Linux guests are supported".into());
     }
     if !key_ok(&m.provision.ssh_public_key) {
-        return Err("provision: provision.ssh_public_key missing or not a single-line public key".into());
+        return Err("provision: provision.ssh_public_key is missing or isn't a public key on a single line".into());
     }
     let pkgs = m.provision.packages.as_deref().unwrap_or(&[]);
     for p in pkgs {
         if !pkg_ok(p) {
-            return Err(format!("provision: invalid package name {}", crate::gotext::quote(p)));
+            return Err(format!("provision: this isn't a valid package name: {}", crate::gotext::quote(p)));
         }
     }
     let mut b = String::from("#cloud-config\nusers:\n");
@@ -80,7 +80,7 @@ pub fn build_with_host_key(m: &Manifest, hk: Option<(&[u8], &[u8])>) -> Result<S
     if let Some((private, public)) = hk {
         let public = crate::cli::commands::trim_space(public);
         if !manifest::host_key_ok(&crate::gotext::lossy(public)) || !private.starts_with(b"-----BEGIN OPENSSH PRIVATE KEY-----") {
-            return Err("provision: the host key pair is not an ed25519 OpenSSH key".into());
+            return Err("provision: the host key pair isn't an ed25519 OpenSSH key".into());
         }
         b.push_str("ssh_deletekeys: true\nssh_genkeytypes: []\nssh_keys:\n");
         b.push_str(&format!("  ed25519_private: {}\n", crate::cli::commands::json_bytes(private)));
@@ -149,17 +149,17 @@ fn fill(t: &str, args: &[String]) -> String {
 /// authorized key and the host key pair.
 pub fn build_windows(m: &Manifest, o: &WindowsOptions) -> Result<Vec<(String, Vec<u8>)>, String> {
     if m.os != manifest::OS_WINDOWS {
-        return Err("provision: not a Windows guest".into());
+        return Err("provision: this isn't a Windows guest".into());
     }
     if !key_ok(&m.provision.ssh_public_key) {
-        return Err("provision: provision.ssh_public_key missing or not a single-line public key".into());
+        return Err("provision: provision.ssh_public_key is missing or isn't a public key on a single line".into());
     }
     let n = o.password.chars().count();
     if !(12..=127).contains(&n) || o.password.chars().any(|c| !crate::gotext::is_print(c)) {
-        return Err("provision: the Windows password must be 12 to 127 printable characters".into());
+        return Err("provision: the Windows password must have 12 to 127 printable characters".into());
     }
     if !o.product_key.is_empty() && !product_key_ok(&o.product_key) {
-        return Err("provision: not a Windows product key".into());
+        return Err("provision: that isn't a Windows product key".into());
     }
     let pair_ok = |(p, pubk): &&(Vec<u8>, Vec<u8>)| key_ok(&crate::gotext::lossy(pubk)) && p.windows(11).any(|w| w == b"PRIVATE KEY");
     let Some((private, public)) = o.host_key.as_ref().filter(pair_ok) else {

@@ -234,14 +234,14 @@ fn open_refuses_a_guest_without_a_screen_or_held() {
         r#""hold":null"#,
         r#""hold":{"id":"q-1a2b3c4d","status":"open","level":"isolate","by":"heimdall","since":"2026-12-13T00:00:00Z"}"#,
     );
-    let failed = r#"{"code":"start_failed","error":"instance \"win11\" did not start: no"}"#.to_string();
+    let failed = r#"{"code":"start_failed","error":"start_failed: couldn't start \"win11\": no"}"#.to_string();
     let server = serve(&sock, vec![("200 OK", headless), ("200 OK", held), ("200 OK", WIN.into()), ("500 Internal Server Error", failed)]);
     let no = msg(run(&sock, &dir, &["open", "win11"]).0);
     assert!(no.contains(r#""display": true"#) && no.contains("sudo limbo instance add"), "{no}");
     let no = msg(run(&sock, &dir, &["open", "win11"]).0);
     assert_eq!(no, r#""win11" is held in quarantine. To see why: sudo limbo quarantine show q-1a2b3c4d"#);
     // a stopped instance is started first; a start that fails is the API's error, and nothing is opened
-    assert_eq!(msg(run(&sock, &dir, &["open", "win11"]).0), r#"instance "win11" did not start: no"#);
+    assert_eq!(msg(run(&sock, &dir, &["open", "win11"]).0), r#"start_failed: couldn't start "win11": no"#);
     let seen = server.join().unwrap();
     assert_eq!(
         seen,

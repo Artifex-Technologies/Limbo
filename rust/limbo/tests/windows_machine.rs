@@ -748,8 +748,8 @@ fn a_console_log_of_its_own_serves_for_the_message() {
 #[test]
 fn a_console_log_the_service_cannot_read_is_refused_first() {
     for (on, dir, want) in [
-        (On::Nothing, "", Some("that folder is not there, or hidden from Limbo's service")),
-        (On::Nothing, "/none", Some("that folder is not there, or hidden from Limbo's service")),
+        (On::Nothing, "", Some("that folder doesn't exist, or it's hidden from Limbo's service")),
+        (On::Nothing, "/none", Some("that folder doesn't exist, or it's hidden from Limbo's service")),
         (On::Uefi, "", None),
     ] {
         let h = Host::new(on);
@@ -764,7 +764,10 @@ fn a_console_log_the_service_cannot_read_is_refused_first() {
             continue;
         };
         let e = r.unwrap_err().to_string();
-        assert!(e.contains(&m.console_log) && e.contains(want) && e.contains("put console_log below /var/lib/limbo"), "{e}");
+        assert!(
+            e.contains(&m.console_log) && e.contains(want) && e.contains("Change console_log in the manifest to a path in /var/lib/limbo"),
+            "{e}"
+        );
         assert!(h.calls().is_empty() && h.left().is_empty());
         // nor is one needed that the manifest does not name
         m.console_log.clear();
@@ -793,9 +796,9 @@ fn without_the_firmwares_message_no_key_is_pressed() {
         let (eng, mut m) = (h.eng.clone(), h.manifest(&NEW));
         let e = within(20, move || eng.up(&Ctx::background(), &mut m)).unwrap_err().to_string();
         if says == "no file" {
-            assert!(e.contains(&format!("the firmware's messages could not be read in {log}")) && !e.contains("win.iso"), "{e}");
+            assert!(e.contains(&format!("couldn't read the firmware's messages in {log}")) && !e.contains("win.iso"), "{e}");
         } else {
-            assert!(e.contains("did not start the installation CD") && e.contains("win.iso"), "{e}");
+            assert!(e.contains("didn't start within") && e.contains("win.iso"), "{e}");
         }
         let calls = h.calls();
         assert!(h.keys() == 0 && !calls.iter().any(|c| c.contains("send-key")), "{calls:?}");
@@ -851,18 +854,18 @@ fn a_guest_from_before_starts_as_it_did() {
 }
 
 /// What helps a registered guest when a change of its manifest does: the daemon starts from its own copy of it.
-const AGAIN: &str = ", in the file it was registered from, then: sudo limbo instance remove win; sudo limbo instance add FILE (its disk \
-                     and its snapshots stay, its settings do not)";
+const AGAIN: &str = ". To change the manifest, edit the file you added the guest from, then run: sudo limbo instance remove win; sudo limbo instance add FILE (its disk and snapshots stay, its settings don't)";
 
 /// A manifest that names another machine than the disk was installed for, or than the seed CD installs for, and one below
 /// what Setup asks for: refused with what to do, by hand and for a registered guest, before anything is made.
 #[test]
 fn what_does_not_fit_is_refused_before_anything_changes() {
-    let (add, change) = ("add \"machine\": \"uefi-tpm\" to the manifest", "change that line to \"machine\": \"uefi-tpm\"");
-    let anew = "change that line to \"machine\": \"bios\", or install Windows anew on an empty disk";
+    let (add, change) = ("add \"machine\": \"uefi-tpm\" to the manifest", "change that line in the manifest to \"machine\": \"uefi-tpm\"");
+    let anew = "change that line in the manifest to \"machine\": \"bios\", or install Windows again on an empty disk";
     let cd = "make the CD again (limbo seed)";
-    let small =
-        |k: &str, n: &str| (format!("set {k} to {n} or more until Windows is installed"), format!("limbo instance set win --{k} {n}"));
+    let small = |k: &str, n: &str| {
+        (format!("set {k} to {n} or more in the manifest until Windows is installed"), format!("run limbo instance set win --{k} {n}"))
+    };
     // (what the image holds, the manifest's machine, the seed CD's, more of the manifest, what helps or None)
     let manifest = |what: &str| Some((what.to_string(), format!("{what}{AGAIN}")));
     let memory = (small("memory_mb", "4096").0, small("memory-mb", "4096").1);
@@ -897,9 +900,9 @@ fn what_does_not_fit_is_refused_before_anything_changes() {
             let Err(EngineErr::Machine(e)) = r else { panic!("{what}: {r:?}") };
             assert_eq!((&e.by_hand, &e.instance), (by_hand, instance), "{what}");
             // (the text says what is wrong first, and what is written there now where a line has to change)
-            assert!(e.to_string().starts_with(&e.why) && e.to_string().ends_with(by_hand), "{what}: {e}");
+            assert!(e.to_string().starts_with(&e.why) && e.to_string().ends_with(&limbo::capital(by_hand)), "{what}: {e}");
             assert!(!by_hand.starts_with("change that line") || e.why.contains(&format!("\"machine\": {machine:?}")), "{what}: {e}");
-            assert!(!by_hand.starts_with("set ") || e.why.contains("Microsoft's minimum of 2 processors, 4096 MiB"), "{what}: {e}");
+            assert!(!by_hand.starts_with("set ") || e.why.contains("needs at least 2 processors, 4096 MiB"), "{what}: {e}");
             assert!(h.calls().is_empty() && h.left().is_empty(), "{what}: something was made: {:?}", h.left());
             assert_eq!(h.eng.subnets.as_ref().unwrap().lookup("win"), None, "{what}");
             let evs = h.events.events.lock().unwrap();
@@ -938,8 +941,8 @@ fn a_disk_too_small_for_setup_is_refused() {
         match r {
             Ok(_) => assert!(fits, "{gb} {more}"),
             Err(EngineErr::Machine(e)) => {
-                assert!(!fits && e.why.contains("disk of 64 GB, and this one has disk_gb"), "{gb} {more}: {e}");
-                assert!(e.by_hand.starts_with("set disk_gb to 64") && e.instance == "limbo instance set win --disk-gb 64", "{e:?}");
+                assert!(!fits && e.why.contains("a 64 GB disk, and this guest has disk_gb"), "{gb} {more}: {e}");
+                assert!(e.by_hand.starts_with("set disk_gb to 64") && e.instance == "run limbo instance set win --disk-gb 64", "{e:?}");
             }
             Err(e) => panic!("{gb} {more}: {e}"),
         }
@@ -953,7 +956,7 @@ fn a_computer_without_the_firmware_or_the_tpm_is_told_first() {
     let eng = h.another(|c| c.ready = || Err("FILE (package) is missing".into()));
     let up = |machine| eng.up(&Ctx::background(), &mut h.manifest(&Win { machine, ..Win::default() })).map_err(|e| e.to_string());
     let e = up("uefi-tpm").unwrap_err();
-    assert!(e.starts_with("FILE (package) is missing: sudo limbo setup installs the packages"), "{e}");
+    assert!(e.starts_with("FILE (package) is missing. Install the packages (sudo limbo setup)"), "{e}");
     assert!(h.calls().is_empty() && h.left().is_empty());
     up("").unwrap();
 }
@@ -974,7 +977,7 @@ fn the_plan_names_the_files_that_are_not_there() {
     let h = Host::new(On::Nothing);
     let said = plan(&h, &h.manifest(&NEW));
     let gate = said.lines().find(|l| l.starts_with("# GATE: ")).unwrap_or_else(|| panic!("{said}"));
-    assert!(gate.contains("not where Limbo looks for it") && gate.contains("swtpm (swtpm), swtpm_setup (swtpm): "), "{gate}");
+    assert!(gate.contains("aren't in their usual place") && gate.contains("swtpm (swtpm), swtpm_setup (swtpm). "), "{gate}");
 }
 
 /// The file below the guest's own disk is the manifest's image or the start is refused; whatever else that disk's header
@@ -1205,7 +1208,7 @@ fn the_evidence_of_a_held_guest_includes_its_machine() {
     eng.up(&Ctx::background(), &mut m.clone()).unwrap();
     std::fs::write(format!("{}/quarantine/q-1.json", h.dir), "{").unwrap();
     let e = eng.down(&Ctx::background(), &m).unwrap_err().to_string();
-    assert!(e.contains("the throwaway disk of win stays, it may be evidence: quarantine: q-1.json is corrupt"), "{e}");
+    assert!(e.contains("the throwaway disk of win stays, because it might be evidence: the quarantine record q-1.json is damaged"), "{e}");
     assert!(machine::exists(&h.state("win.overlay.qcow2")) && h.machines() == [THROWAWAY] && h.open().is_empty());
 }
 
@@ -1248,7 +1251,7 @@ fn a_start_whose_guest_is_taken_down_ends_and_touches_nothing_more() {
                 let e = eng.up(&Ctx::background(), &mut m.clone()).unwrap_err();
                 let what = format!("{at} {after} {said} {another} {disposable}");
                 assert_eq!(e, EngineErr::TakenDown, "{what}");
-                assert!(e.to_string().contains("was taken down") && start.elapsed() < Duration::from_secs(20), "{what}: {e}");
+                assert!(e.to_string().contains("was shut down before") && start.elapsed() < Duration::from_secs(20), "{what}: {e}");
                 let calls = h.calls();
                 assert!(calls.iter().all(|c| c.starts_with("virsh send-key")), "{what}: {calls:?}");
                 assert!(h.keys() == 0 && h.libvirt().running.contains_key("limbo-win") == another, "{what}");
@@ -1279,7 +1282,7 @@ fn a_guest_that_stops_by_itself_before_the_cd_is_cleaned_up() {
             }
         });
         let e = h.another(|c| c.starts_cd = Duration::from_secs(60)).up(&Ctx::background(), &mut h.manifest(&NEW)).unwrap_err();
-        assert_eq!((e == EngineErr::TakenDown, e.to_string().contains("stopped by itself")), (taken_down, !taken_down), "{e}");
+        assert_eq!((e == EngineErr::TakenDown, e.to_string().contains("shut itself down")), (taken_down, !taken_down), "{e}");
         assert_eq!((h.calls().is_empty(), h.open().is_empty()), (taken_down, !taken_down));
         assert!(h.libvirt().domains.is_empty() && h.keys() == 0);
     }
@@ -1302,7 +1305,7 @@ fn a_guest_that_is_there_is_not_started_over() {
         let folder = if disposable { THROWAWAY } else { OWN };
         let (run, was) = (h.libvirt().running["limbo-win"], h.remembers(folder));
         let refused = |e: String| {
-            assert!(e.contains("a guest named win runs already") && e.ends_with("stop it first (limbo down)"), "{e}");
+            assert!(e.contains("a guest named win is already running") && e.ends_with("shut it down first (limbo down)"), "{e}");
             assert_eq!((h.libvirt().running.get("limbo-win").copied(), h.remembers(folder)), (Some(run), was.clone()));
             assert!(h.open() == [folder] && h.eng.subnets.as_ref().unwrap().lookup("win").is_some());
         };
@@ -1317,7 +1320,7 @@ fn a_guest_that_is_there_is_not_started_over() {
         assert_eq!(h.keys(), usize::from(on == On::Nothing));
         // it powered itself off
         h.libvirt().running.clear();
-        assert!(h.up(&m).unwrap_err().contains("there already") && h.calls().is_empty());
+        assert!(h.up(&m).unwrap_err().contains("there's already a guest named win") && h.calls().is_empty());
         h.down(&m).unwrap();
         h.up(&m).unwrap();
     }
@@ -1378,7 +1381,7 @@ fn a_guest_that_the_daemon_started_is_not_started_over_by_hand() {
     h.svc.start("win", &root, instances::Start::AsSet).unwrap();
     let run = h.libvirt().running["limbo-win"];
     let e = h.up(&m).unwrap_err();
-    assert_eq!(e, "engine: a guest named win runs already, and nothing was changed: to start it anew, stop it first (limbo down)");
+    assert_eq!(e, "a guest named win is already running, so nothing was changed. To start it again, shut it down first (limbo down)");
     assert_eq!(h.libvirt().running["limbo-win"], run);
     // nor does the daemon take a paused one for one that was left behind
     h.libvirt().paused = true;
@@ -1422,7 +1425,11 @@ fn nothing_starts_while_libvirt_does_not_say_who_runs() {
     let root = Caller { admin: true, uid: 0, user: "root".into() };
     h.svc.add(&m, "", &root).unwrap();
     let e = h.svc.start("win", &root, instances::Start::AsSet).unwrap_err();
-    assert!(e.message.starts_with("libvirt did not say which guests run") && e.message.contains("virsh list --name"), "{}", e.message);
+    assert!(
+        e.message.starts_with("couldn't find out which guests are running") && e.message.contains("virsh list --name"),
+        "{}",
+        e.message
+    );
     assert!(h.calls().is_empty() && h.libvirt().running.len() == 1);
 }
 
@@ -1453,7 +1460,7 @@ fn nothing_of_a_guest_is_deleted_while_libvirt_does_not_say_who_runs() {
     ];
     for (what, e) in r {
         let e = e.unwrap_or_else(|| panic!("{what} was done"));
-        assert!(e.message.starts_with("libvirt did not say which guests run") && e.status == Some(500), "{what}: {}", e.message);
+        assert!(e.message.starts_with("couldn't find out which guests are running") && e.status == Some(500), "{what}: {}", e.message);
         assert!(e.remedy.contains("virsh -c qemu:///system list"), "{what}: {}", e.remedy);
     }
     assert!(there(&h) && !h.calls().iter().any(|c| c.starts_with("qemu-img")) && h.events.events.lock().unwrap().is_empty());
@@ -1498,7 +1505,7 @@ fn a_guest_that_may_still_run_keeps_what_belongs_to_it() {
     let subnet = || h.eng.subnets.as_ref().unwrap().lookup("win");
     let whole = |h: &Host, said: &str| {
         let calls = h.calls();
-        assert!(said.contains("may still run") && calls.iter().all(|c| c.starts_with("virsh destroy")), "{said}: {calls:#?}");
+        assert!(said.contains("might still be running") && calls.iter().all(|c| c.starts_with("virsh destroy")), "{said}: {calls:#?}");
         assert!(h.libvirt().running.len() == 1 && h.libvirt().networks["limbo-win"] && subnet().is_some());
         assert!(machine::exists(&h.state("win.overlay.qcow2")));
     };
@@ -1512,7 +1519,7 @@ fn a_guest_that_may_still_run_keeps_what_belongs_to_it() {
     // it is off, whatever else is wrong
     let ran = std::mem::take(&mut h.libvirt().running);
     let e = h.down(&m).unwrap_err();
-    assert!(e.contains("made to fail") && !e.contains("may still run"), "{e}");
+    assert!(e.contains("made to fail") && !e.contains("might still be running"), "{e}");
     assert!(!machine::exists(&h.state("win.overlay.qcow2")) && subnet().is_none() && h.libvirt().networks.is_empty());
     assert!(h.calls().iter().any(|c| c.starts_with("nft delete table")) && ran.len() == 1);
 }
@@ -1526,7 +1533,7 @@ fn a_start_that_fails_without_an_answer_leaves_the_guest_whole() {
     let virt = h.virt.clone();
     h.meanwhile("virsh list --id", 0, move || virt.lock().unwrap().silent = true);
     let e = h.up(&m).unwrap_err();
-    assert!(e.contains("virsh list --id") && e.contains("may still run"), "{e}");
+    assert!(e.contains("virsh list --id") && e.contains("might still be running"), "{e}");
     assert!(h.eng.subnets.as_ref().unwrap().lookup("win").is_some() && !h.calls().iter().any(|c| c.starts_with("nft delete")));
     h.libvirt().silent = false;
     assert_eq!(h.eng.up(&Ctx::background(), &mut m.clone()), Err(EngineErr::Runs("win".into())));
@@ -1548,7 +1555,7 @@ fn a_stop_never_says_of_a_guest_that_runs_that_it_does_not() {
     std::fs::remove_file(h.state("win.manifest.json")).unwrap();
     let e = h.svc.stop("win", &root).unwrap_err();
     assert_eq!((e.code.as_str(), e.status), (instances::CODE_STOP_FAILED, Some(500)));
-    assert!(e.message.starts_with("instance \"win\" runs, but") && e.remedy.contains("limbo down"), "{} ({})", e.message, e.remedy);
+    assert!(e.message.starts_with("\"win\" is running, but") && e.remedy.contains("limbo down"), "{} ({})", e.message, e.remedy);
     h.libvirt().running.clear();
     assert_eq!(h.svc.stop("win", &root).unwrap_err().code, instances::CODE_NOT_RUNNING);
 }
@@ -1704,6 +1711,14 @@ fn a_second_start_leaves_the_record_of_the_guest_s_device() {
     eng.up(&Ctx::background(), &mut m).unwrap();
     eng.down(&Ctx::background(), &m).unwrap();
     assert!(!stuck(), "the card has the driver it had when this guest started");
+
+    // one that no driver took back: that is said, and not an empty name
+    *own.lock().unwrap() = "nvidia";
+    eng.up(&Ctx::background(), &mut m).unwrap();
+    *own.lock().unwrap() = "";
+    let _ = eng.down(&Ctx::background(), &m);
+    let said = format!("{:?}", h.events.events.lock().unwrap());
+    assert!(stuck() && said.contains(&format!("device {CARD} has no driver after its guest was shut down")), "{said}");
 }
 
 /// LIM-61: what a manifest names is a plain file, or it is not opened and nothing starts: a pipe would hold up whoever opens it, for
@@ -1735,7 +1750,8 @@ fn what_a_manifest_names_is_a_plain_file_or_nothing_starts() {
             let why = match key {
                 "image" if there == at("folder") => "is a directory",
                 "windows.iso" | "windows.license_file" => "is missing or empty",
-                _ => "not a plain file",
+                "image" => "not a plain file",
+                _ => "isn't a plain file",
             };
             assert!(e.contains(why) && e.contains(&there), "{key} {there}: {e}");
             assert!(h.calls().is_empty() && h.left().is_empty(), "{key} {there}");
@@ -1765,7 +1781,7 @@ fn what_a_manifest_names_is_a_plain_file_or_nothing_starts() {
             *of(&mut m) = there.clone();
             let eng = eng.clone();
             let e = within(20, move || eng.up(&Ctx::background(), &mut m)).unwrap_err().to_string();
-            assert!(e.contains("not a plain file") && e.contains(&there) && h.calls().is_empty(), "{key} {there}: {e}");
+            assert!(e.contains("isn't a plain file") && e.contains(&there) && h.calls().is_empty(), "{key} {there}: {e}");
         }
     }
     // (the ISO is seen by the daemon or missing)
@@ -1803,8 +1819,8 @@ fn others_than_root_do_not_choose_the_files_of_a_guest() {
                 continue;
             }
             let e = r.unwrap_err();
-            assert!(e.contains(&format!("{key} {0} is found by the link {0}, which others than root can change", at(there))), "{e}");
-            assert!(e.ends_with(": name what it leads to") && h.calls().is_empty() && h.libvirt().networks.is_empty());
+            assert!(e.contains(&format!("{key} {0} goes through the link {0}, which other accounts can change", at(there))), "{e}");
+            assert!(e.ends_with(". Use the path that the link leads to") && h.calls().is_empty() && h.libvirt().networks.is_empty());
         }
     }
     let root = Caller { admin: true, uid: 0, user: "root".into() };
@@ -1820,9 +1836,9 @@ fn others_than_root_do_not_choose_the_files_of_a_guest() {
             h.calls();
             continue;
         }
-        let why = format!("root writes console_log {}, and others than root can change {}", at(there), at("theirs"));
+        let why = format!("root writes console_log {}, and other accounts can change {}", at(there), at("theirs"));
         let e = r.unwrap_err();
-        assert!(e.contains(&why) && e.ends_with("put console_log below /var/lib/limbo, or take it out"), "{e}");
+        assert!(e.contains(&why) && e.ends_with("Change console_log in the manifest to a path in /var/lib/limbo, or take it out"), "{e}");
         assert!(h.calls().is_empty());
         // and it is said when the guest is registered
         let e = added.unwrap_err();
@@ -1849,7 +1865,13 @@ fn libvirt_is_told_when_nothing_lies_below_the_image() {
     std::fs::write(format!("{}/images/other.qcow2", h.dir), "not one that Limbo knows").unwrap();
     h.calls();
     let e = h.up(&h.manifest(&Win { image: "other", disposable: true, ..Win::default() })).unwrap_err();
-    assert!(e.contains("images/other.qcow2 cannot be used") && e.contains("not a qcow2 image") && h.calls().is_empty(), "{e}");
+    assert!(
+        e.contains("couldn't use the image")
+            && e.contains("images/other.qcow2")
+            && e.contains("isn't a qcow2 image")
+            && h.calls().is_empty(),
+        "{e}"
+    );
 }
 
 /// LIM-61: somebody who may write to a folder puts another file into it after Limbo has looked. QEMU gets the file that was looked at, or
@@ -1889,7 +1911,7 @@ fn what_somebody_puts_there_after_the_look_is_not_what_the_guest_gets() {
         h.calls();
         // the link itself is refused, whatever it leads to
         let e = h.up(&m).unwrap_err();
-        assert!(e.contains(&format!("is found by the link {there}, which others than root can change")), "{e}");
+        assert!(e.contains(&format!("goes through the link {there}, which other accounts can change")), "{e}");
         assert!(h.calls().is_empty(), "{group}");
     }
     // all of them in one start: each open file is handed over by its own name
@@ -1959,11 +1981,11 @@ fn an_image_on_another_one_is_where_only_root_changes_anything() {
         ("top", at("raw"), Ok(())),
         // (each name goes from the folder of the image that has it)
         ("top", "deeper/middle.qcow2".into(), Ok(())),
-        ("top", at("theirs/win"), Err("others than root can change")),
-        ("theirs/top", at("win"), Err("others than root can change")),
+        ("top", at("theirs/win"), Err("other accounts can change")),
+        ("theirs/top", at("win"), Err("other accounts can change")),
         ("top", at("none"), Err("no such file")),
         ("top", "nbd:192.0.2.1:10809".into(), Err("no such file")),
-        ("top", at("top"), Err("more than 8 files")),
+        ("top", at("top"), Err("is based on a chain of more than 8 other files")),
     ]
     .into_iter()
     .enumerate()
@@ -2006,14 +2028,19 @@ fn a_guest_does_not_run_with_another_folder_than_the_manifests() {
     let (own, other) = (Some(of("theirs/share")), Some(of("ours/share")));
     let cases = [
         ("theirs/share", own, &["virsh start limbo-win --paused", "virsh resume limbo-win"][..], ""),
-        ("theirs/share", other, &["virsh start limbo-win --paused"], "another folder was put in its place, so the guest did not run"),
-        ("theirs/share", None, &["virsh start limbo-win --paused"], "what the guest would see could not be looked at"),
+        ("theirs/share", other, &["virsh start limbo-win --paused"], "another folder was put in its place, so the guest didn't run"),
+        ("theirs/share", None, &["virsh start limbo-win --paused"], "couldn't check what the guest would see"),
         // (nobody but root can change these: there is nothing to look at)
         ("ours/share", None, &["virsh start limbo-win"], ""),
         ("ours/link", None, &["virsh start limbo-win"], ""),
-        ("theirs/link", own, &[], "theirs/link, which others than root can change, so nothing was started: name what it leads to"),
-        ("theirs/file", own, &[], "is not a folder, so nothing was started"),
-        ("theirs/none", own, &[], "is not a folder, so nothing was started"),
+        (
+            "theirs/link",
+            own,
+            &[],
+            "theirs/link, which other accounts can change, so nothing was started. Use the path that the link leads to",
+        ),
+        ("theirs/file", own, &[], "isn't a folder, so nothing was started"),
+        ("theirs/none", own, &[], "isn't a folder, so nothing was started"),
     ];
     // (a guest that keeps its disk is no different)
     for (disposable, (dir, shown, starts, why)) in [true, false].into_iter().flat_map(|d| cases.map(|c| (d, c))) {
@@ -2052,7 +2079,7 @@ fn a_guest_that_libvirt_does_not_speak_of_keeps_its_firewall() {
     h.calls();
     h.libvirt().silent = true;
     let e = h.down(&m).unwrap_err();
-    assert!(e.contains("the guest may still run, so its network, its firewall and its disk stay"), "{e}");
+    assert!(e.contains("The guest might still be running, so its network, firewall, and disk stay"), "{e}");
     assert_eq!(h.calls(), ["virsh destroy limbo-win"]);
     assert!(machine::exists(&h.state("win.overlay.qcow2")) && h.eng.subnets.as_ref().unwrap().lookup("win").is_some());
 
@@ -2061,7 +2088,7 @@ fn a_guest_that_libvirt_does_not_speak_of_keeps_its_firewall() {
     let held = hold.guest_to_hold("win").unwrap();
     assert!(hold.defined(&held));
     hold.hold(&held, "restrict").unwrap();
-    assert!(hold.hold(&held, "isolate").unwrap_err().contains("taking link down for win"));
+    assert!(hold.hold(&held, "isolate").unwrap_err().contains("couldn't turn off the network of win"));
     assert_eq!(h.calls().iter().filter(|c| *c == "nft -f -").count(), 2);
     h.libvirt().silent = false;
     h.down(&m).unwrap();
@@ -2086,7 +2113,7 @@ fn a_network_that_was_left_behind_does_not_fail_the_next_start() {
         if new && step == "virsh define" {
             // (what its machine remembers is at stake: it is taken down by whoever knows that)
             let e = h.up(&m).unwrap_err();
-            assert!(e.contains("a guest named win is there already: it stopped and was not taken down"), "{e}");
+            assert!(e.contains("there's already a guest named win: it stopped, but wasn't shut down completely"), "{e}");
             h.down(&m).unwrap();
         }
         h.up(&m).unwrap_or_else(|e| panic!("{step}: {e}"));
@@ -2116,7 +2143,7 @@ fn a_network_that_was_left_behind_does_not_fail_the_next_start() {
     h.calls();
     let e = h.up(&kept).unwrap_err();
     assert!(
-        e.contains("an earlier start of win left its network limbo-win, which could not be removed: ") && e.contains("made to fail"),
+        e.contains("an earlier start of win left its network limbo-win, and it couldn't be removed: ") && e.contains("made to fail"),
         "{e}"
     );
     assert!(!h.calls().iter().any(|c| c.starts_with("virsh net-define") || c.starts_with("virsh define")));
@@ -2164,11 +2191,14 @@ fn a_guest_that_libvirt_saved_goes_on() {
         let mut other = m.clone();
         other.memory_mb += 1024;
         let e = h.up(&other).unwrap_err();
-        assert!(e.contains("its manifest or its settings are others now") && e.contains("(limbo down)") && h.calls().is_empty(), "{e}");
+        assert!(
+            e.contains("its manifest or settings have changed since it was started") && e.contains("(limbo down)") && h.calls().is_empty(),
+            "{e}"
+        );
         for step in ["virsh net-start", "nft -f -", "virsh start"] {
             h.libvirt().fails = Some(step.into());
             let e = h.up(&m).unwrap_err();
-            assert!(e.contains("made to fail\nengine: win is still as libvirt saved it, with its memory; limbo down gives that up"), "{e}");
+            assert!(e.contains("made to fail\nwin is still saved in libvirt, with its memory (limbo down discards it)"), "{e}");
             let l = h.libvirt();
             assert!(l.saved.contains("limbo-win") && l.networks.contains_key("limbo-win") && l.running.is_empty(), "{step}");
         }
@@ -2328,7 +2358,7 @@ fn nobody_waits_long_for_another_request() {
     for ask in asked {
         let e = ask(&h.svc, &root).unwrap_err();
         assert_eq!((e.code.as_str(), e.status), (instances::CODE_RUNNING, Some(409)), "{}", e.message);
-        assert!(e.message.contains("instance \"win\" is being started, stopped or changed already"), "{}", e.message);
+        assert!(e.message.contains("\"win\" is already being started, stopped, or changed"), "{}", e.message);
     }
     assert!(t.elapsed() >= Duration::from_secs(1) && t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
     go.send(()).unwrap();
@@ -2371,7 +2401,7 @@ fn the_daemon_leaves_a_start_by_hand_alone() {
     h.up(&m).unwrap();
     let e = rx.recv().unwrap().unwrap_err();
     assert_eq!((e.code.as_str(), e.status), (instances::CODE_RUNNING, Some(409)), "{}", e.message);
-    assert!(e.message.contains("is being started already") && h.libvirt().running.contains_key("limbo-win"));
+    assert!(e.message.contains("is already being started") && h.libvirt().running.contains_key("limbo-win"));
 
     // one that did stop by itself is cleared away while nobody else can start it
     h.libvirt().running.clear();
@@ -2397,7 +2427,7 @@ fn a_guest_that_was_just_started_by_hand_is_not_cleared_away() {
         let hand = rx.recv_timeout(Duration::from_secs(20)).unwrap().map_err(|e| e.to_string());
         assert!(daemon.is_ok() != hand.is_ok(), "{:?} {hand:?}", daemon.err());
         let said = daemon.err().or(hand.err()).unwrap();
-        assert!(said.contains("a guest named win runs already") || said == "instance \"win\" is already running", "{said}");
+        assert!(said.contains("a guest named win is already running") || said == "\"win\" is already running", "{said}");
         assert!(h.libvirt().running.len() == 1 && !h.calls().iter().any(|c| c.starts_with("virsh destroy")));
     }
 }
@@ -2421,7 +2451,7 @@ fn the_daemon_leaves_the_disk_of_a_start_by_hand_alone() {
     });
     let (disk, was) = (h.state("win.disk.qcow2"), (h.remembers(OWN), h.machines()));
     h.up(&m).unwrap();
-    let busy = Err((instances::CODE_RUNNING.to_string(), "instance \"win\" is being started already".to_string()));
+    let busy = Err((instances::CODE_RUNNING.to_string(), "\"win\" is already being started".to_string()));
     assert_eq!(rx.recv().unwrap(), [busy.clone(), busy.clone(), busy.clone(), busy.clone(), busy]);
     assert!(machine::exists(&disk) && (h.remembers(OWN), h.machines()) == was);
 }
@@ -2515,7 +2545,7 @@ fn a_stop_waits_until_the_guest_is_set_up() {
         });
         h.down(&m).unwrap();
         let e = rx.recv().unwrap().unwrap_err().to_string();
-        assert!(e.contains("win is still being taken down") && h.libvirt().domains.is_empty(), "{e}");
+        assert!(e.contains("win is still being shut down") && h.libvirt().domains.is_empty(), "{e}");
     });
 }
 
@@ -2707,7 +2737,7 @@ fn a_cut_in_the_middle_never_leaves_a_mix_that_looks_whole() {
     // a restore cut before the disk changed, and after: the guest does not start, nor is it snapshotted
     let refused = |what: &str| {
         let Err(EngineErr::Machine(e)) = h.eng.up(&Ctx::background(), &mut m.clone()) else { panic!("{what}") };
-        assert!(e.why.contains("a restore was cut off") && e.instance.starts_with("restore a snapshot of it (again)"), "{what}: {e:?}");
+        assert!(e.why.contains("A restore was interrupted") && e.instance.starts_with("go back to a snapshot (again)"), "{what}: {e:?}");
         assert_eq!(h.svc.snapshot("win", &root).unwrap_err().code, instances::CODE_NO_DISK, "{what}");
     };
     whole(On::Uefi, "since");
@@ -2754,7 +2784,7 @@ fn a_cut_in_the_middle_never_leaves_a_mix_that_looks_whole() {
     // a snapshot whose copy is gone is not restored to a disk with another time's TPM
     std::fs::remove_dir_all(h.state(&copy)).unwrap();
     let e = h.svc.restore("win", &id, &root).unwrap_err();
-    assert!(e.message.contains("that belong to snapshot") && h.remembers(OWN).0 == "since", "{}", e.message);
+    assert!(e.message.contains("TPM state of snapshot") && h.remembers(OWN).0 == "since", "{}", e.message);
 
     // forgetting: off the disk first, so a cut leaves only a copy nobody offers
     h.cut("qemu-img snapshot -d", || drop(h.svc.forget_snapshot("win", &second, &root)));
@@ -2786,7 +2816,7 @@ fn what_the_machine_remembers_goes_or_stays_with_the_disk() {
     let (method, raw_path, body) = ("DELETE".into(), "/v1/instances/win".into(), br#"{"delete_disk":true}"#.to_vec());
     let r = srv.handle(Principal::Admin, Peer::default(), &Request { method, raw_path, body, body_too_large: false, cap: 0 });
     let Body::Bytes(gone) = &r.body else { panic!("a file") };
-    let want = r#"{"removed":"win","note":"its own disk was deleted, with its firmware variables and its TPM's state"}"#;
+    let want = r#"{"removed":"win","note":"its own disk was deleted, with its firmware variables and TPM state"}"#;
     assert_eq!((r.status, String::from_utf8_lossy(gone).trim_end()), (200, want));
     assert!(h.machines().is_empty() && !machine::exists(&h.state("win.disk.qcow2")));
     // an instance without such a machine has nothing to say
@@ -2815,7 +2845,7 @@ fn a_registered_guest_is_told_what_helps_and_it_does() {
     let root = Caller { admin: true, uid: 0, user: "root".into() };
     let add = |w: &Win| h.svc.add(&h.manifest(w), "", &root).unwrap().note;
     let said = add(&Win::default());
-    assert!(said.contains("names no machine") && said.contains("add \"machine\": \"uefi-tpm\" to the manifest now"), "{said}");
+    assert!(said.contains("doesn't name a machine") && said.contains("add \"machine\": \"uefi-tpm\" to the manifest now"), "{said}");
     assert!(said.contains("sudo limbo instance remove win; sudo limbo instance add FILE"), "{said}");
     h.svc.remove("win", false, &root).unwrap();
     for named in [NEW, Win { machine: "bios", ..Win::default() }] {
@@ -2868,11 +2898,11 @@ fn a_cut_off_installation_is_told_once_how_it_begins_again() {
     h.svc.stop("win", &root).unwrap();
     let said = start();
     assert!(
-        said.note.contains("no key was pressed") && said.note.ends_with(": limbo instance stop win; limbo instance free-space win"),
+        said.note.starts_with("No key was pressed") && said.note.ends_with(": limbo instance stop win; limbo instance free-space win"),
         "{}",
         said.note
     );
-    assert!(said.json().contains(r#""note":"Windows' installation was begun"#) && h.keys() == 0);
+    assert!(said.json().contains(r#""note":"No key was pressed"#) && h.keys() == 0);
     // `limbo instance` hands the daemon's words on
     let (sock, answer) = (format!("{}/sock", h.dir), said.json());
     let daemon = std::os::unix::net::UnixListener::bind(&sock).unwrap();
@@ -2901,7 +2931,7 @@ fn a_cut_off_installation_is_told_once_how_it_begins_again() {
         h.down(&m).unwrap();
         let said = told(|io| act::up(&h.eng, &mut m.clone(), &h.state(""), io).unwrap());
         let frees = format!(": sudo limbo down MANIFEST; sudo rm {}\n", h.state("win.disk.qcow2"));
-        assert!(said.starts_with("note: Windows' installation was begun before") && said.ends_with(&frees), "{first} {said}");
+        assert!(said.starts_with("note: No key was pressed for the Windows CD") && said.ends_with(&frees), "{first} {said}");
         h.down(&m).unwrap();
         std::fs::remove_file(h.state("win.disk.qcow2")).unwrap();
     }
@@ -2925,7 +2955,7 @@ fn the_sum_of_a_wrong_image_is_told_to_the_administrator_only() {
         let said = format!("{} {}", e.message, e.remedy);
         assert_eq!(said.contains(&found), told, "{said}");
         assert!(
-            said.contains(&path) && said.contains(&m.image.sha256) && said.contains("sha256sum") && said.contains("downloaded again"),
+            said.contains(&path) && said.contains(&m.image.sha256) && said.contains("sha256sum") && said.contains("download it again"),
             "{said}"
         );
     }
@@ -3206,7 +3236,7 @@ fn no_guest_gets_another_uuid_for_want_of_an_answer() {
     for damaged in ["", "none\n", "{}"] {
         std::fs::write(h.state(UUID), damaged).unwrap();
         let e = h.up(&m).unwrap_err();
-        assert!(e.contains("the UUID that win had until now cannot be read, so nothing was started") && e.contains(UUID), "{e}");
+        assert!(e.contains("couldn't read the UUID that win had until now, so nothing was started") && e.contains(UUID), "{e}");
         assert_eq!(h.calls(), [""; 0]);
         let blocked = h.events.events.lock().unwrap().last().cloned().unwrap();
         assert_eq!(blocked.0, limbo::events::GATE_BLOCKED);
@@ -3222,7 +3252,7 @@ fn no_guest_gets_another_uuid_for_want_of_an_answer() {
     let no_room = h.state(&format!("{UUID}.tmp"));
     std::fs::create_dir_all(&no_room).unwrap();
     let e = h.down(&m).unwrap_err();
-    assert!(e.contains("the UUID of win could not be written down, so libvirt keeps the guest"), "{e}");
+    assert!(e.contains("couldn't save the UUID of win, so the guest stays in libvirt"), "{e}");
     let l = h.libvirt();
     assert!(l.running.is_empty() && l.networks.is_empty() && l.domains.contains_key("limbo-win"));
     drop(l);
@@ -3270,8 +3300,11 @@ fn a_saved_guest_without_its_network_is_not_defined_over() {
     drop(l);
     h.calls();
     let other = Manifest { memory_mb: 6000, ..m.clone() };
-    assert!(h.up(&other).unwrap_err().contains("libvirt saved win with its memory, and its manifest or its settings are others now"));
-    assert!(h.up(&m).unwrap_err().contains("still as libvirt saved it, with its memory; limbo down gives that up"));
+    assert!(h
+        .up(&other)
+        .unwrap_err()
+        .contains("libvirt saved win with its memory, and its manifest or settings have changed since it was started"));
+    assert!(h.up(&m).unwrap_err().contains("still saved in libvirt, with its memory (limbo down discards it)"));
     assert_eq!(h.calls(), ["virsh net-start limbo-win"]);
     let _ = h.down(&m);
     assert!(h.up(&m).is_ok() && h.libvirt().saved.is_empty());
@@ -3311,7 +3344,7 @@ fn a_windows_gets_the_kind_of_disk_it_was_installed_on() {
         for (cd, drivers, more, refused) in [
             (true, true, VIRTIO, None),
             (true, true, "", Some("add \"virtio\": true to the manifest")),
-            (true, false, VIRTIO, Some("make the CD again with them (limbo seed --virtio-win CD)")),
+            (true, false, VIRTIO, Some("make the CD again with the drivers (limbo seed --virtio-win CD)")),
             (true, false, "", None),
             // (a CD of the person's own making, or none: Limbo cannot tell)
             (false, false, VIRTIO, None),
@@ -3348,12 +3381,9 @@ fn a_windows_gets_the_kind_of_disk_it_was_installed_on() {
             let now = std::fs::read(h.state("win.disk.qcow2")).unwrap();
             h.calls();
             let e = h.up(&other).unwrap_err();
-            let (has, change) = if more.is_empty() { ("an emulated disk", "take") } else { ("a VirtIO disk", "add") };
-            assert!(
-                e.contains(&format!("win.disk.qcow2 has until now had {has}")) && e.contains(&format!("{change} \"virtio\": true ")),
-                "{e}"
-            );
-            assert!(e.ends_with("or install Windows anew on an empty disk") && h.calls().is_empty(), "{e}");
+            let (has, change) = if more.is_empty() { ("an emulated disk", "Take") } else { ("a VirtIO disk", "Add") };
+            assert!(e.contains(&format!("win.disk.qcow2 has used {has}")) && e.contains(&format!("{change} \"virtio\": true ")), "{e}");
+            assert!(e.ends_with("or install Windows again on an empty disk") && h.calls().is_empty(), "{e}");
             assert_eq!(std::fs::read(h.state("win.disk.qcow2")).unwrap(), now);
             h.up(&m).expect(&what);
             same();
@@ -3448,8 +3478,13 @@ fn a_snapshot_is_taken_before_each_start_and_the_newest_few_are_kept() {
     // no room, a qemu-img that fails, and the old one that cannot be removed: said, and nothing else is touched
     Arc::get_mut(&mut h.svc).unwrap().free_bytes = |_| Ok((5 << 30) - 1);
     let (note, calls) = start(&h);
-    assert_eq!(note, "No snapshot was taken before this start: only 4 GB are free, and it takes 5.");
+    assert_eq!(note, "No snapshot was taken before this start: only 4 GB are free, and a snapshot needs 5.");
     assert_eq!(calls.len(), 1);
+    // (with an interrupted installation as well: the command is the last thing on the line)
+    std::fs::write(h.state(&format!("{OWN}/installation-begun")), "").unwrap();
+    let (note, _) = start(&h);
+    assert!(note.starts_with("No snapshot was taken before this start: only 4 GB are free, and a snapshot needs 5. No key was"), "{note}");
+    assert!(note.ends_with("limbo instance free-space win"), "{note}");
     Arc::get_mut(&mut h.svc).unwrap().free_bytes = |_| Ok(5 << 30);
     std::thread::sleep(Duration::from_millis(1100)); // (their names tell seconds)
     h.libvirt().fails = Some("qemu-img snapshot -c".into());
@@ -3459,7 +3494,7 @@ fn a_snapshot_is_taken_before_each_start_and_the_newest_few_are_kept() {
     assert_eq!(h.machines().iter().filter(|m| m.contains("limbo-start-")).count(), 1, "no copy of a machine is left: {:?}", h.machines());
     h.libvirt().fails = Some("qemu-img snapshot -d".into());
     let (note, _) = start(&h);
-    assert!(note.starts_with(&format!("The old snapshot {} could not be removed: ", old[0])), "{note}");
+    assert!(note.starts_with(&format!("Couldn't remove the old snapshot {}: ", old[0])), "{note}");
     h.libvirt().fails = None;
 
     // one that libvirt saved with its memory goes on with the disk of that memory

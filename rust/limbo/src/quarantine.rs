@@ -50,13 +50,13 @@ pub enum QErr {
 impl QErr {
     pub fn text(self) -> &'static str {
         match self {
-            QErr::NotFound => "quarantine: no such record",
-            QErr::NotOpen => "quarantine: record is not open",
-            QErr::LowerLevel => "quarantine: a level can only be raised",
-            QErr::BadVerdict => "quarantine: verdict must be safe or dangerous",
-            QErr::NotDanger => "quarantine: only a dangerous record can be closed",
-            QErr::BadLevel => "quarantine: unknown level",
-            QErr::TooManyAdvs => "quarantine: too many advisories on this record",
+            QErr::NotFound => "couldn't find a quarantine record with that id",
+            QErr::NotOpen => "the quarantine record isn't open anymore",
+            QErr::LowerLevel => "a quarantine level can only be raised",
+            QErr::BadVerdict => "the verdict must be safe or dangerous",
+            QErr::NotDanger => "only a dangerous quarantine record can be closed",
+            QErr::BadLevel => "unknown quarantine level",
+            QErr::TooManyAdvs => "the quarantine record already has too many advisories",
         }
     }
 }
@@ -184,8 +184,12 @@ impl Store {
             }
             let p = sys::join(&[dir, &name]);
             let b = read_file(&p)?;
-            let r =
-                gojson::unmarshal(&b, Record::default(), "quarantine.Record").map_err(|e| format!("quarantine: {name} is corrupt: {e}"))?;
+            let r = gojson::unmarshal(&b, Record::default(), "quarantine.Record").map_err(|e| {
+                format!(
+                    "the quarantine record {name} is \
+                    damaged: {e}"
+                )
+            })?;
             recs.insert(r.id.clone(), r);
         }
         Ok(Store { dir: dir.to_string(), recs: Mutex::new(recs), now, waits: AtomicBool::new(false) })
@@ -466,7 +470,7 @@ mod tests {
         daemon.decide(&rec.id, "safe", "human:x", "").unwrap();
         assert_eq!(held("lab"), None);
         std::fs::write(format!("{d}/q-1.json"), "{").unwrap();
-        assert!(held("lab").unwrap().id.contains("q-1.json is corrupt"));
+        assert!(held("lab").unwrap().id.contains("q-1.json is damaged"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -32,7 +32,7 @@ Settings > Security > Limbo (next to Heimdall):
    the quarantine screen and the Safe / Dangerous verdict live on Heimdall's page (Settings > Security). That one screen shows held
    files and held guests together. Here, a held guest's row says "held by Heimdall" and links to it. Limbo still keeps a guest's
    verdict record, because it owns the guest, and still requires the password for it (I agreed, 2026-11-04).
-4. **Ask for my password for Limbo changes:** on by default, which is how Limbo works today. Turning it off or back on always
+4. **Ask for my password to change Limbo:** on by default, which is how Limbo works today. Turning it off or back on always
    asks for the password (pkexec).
 
 ## What the switch covers
@@ -142,11 +142,13 @@ failure the error object below, on stdout, with exit status 1). As root (`pkexec
 Every failure is a JSON object, with an HTTP status:
 
 ```json
-{"error": "password_required: Limbo changes need the password on this computer. Remedy: use the password: ...",
- "code": "password_required", "message": "Limbo changes need the password on this computer", "remedy": "use the password: ..."}
+{"error": "password_required: changing Limbo needs your password. Run the same command with sudo or pkexec, or ...",
+ "code": "password_required", "message": "changing Limbo needs your password", "remedy": "run the same command with sudo or pkexec, or ..."}
 ```
 
-`error` is the one line to show; `code` is what to act on. `message` and `remedy` may be absent for internal errors.
+`code` is what to act on. `message` (what happened) and `remedy` (what to do) are what to show a person: both begin with a small letter and
+end without a period. `error` is both in one line behind the code, for a program that shows one field: "CODE: message. Remedy". `message`
+and `remedy` may be absent for internal errors; then show `error`.
 
 | code | status | meaning | what the page does |
 | --- | --- | --- | --- |
@@ -159,7 +161,7 @@ Every failure is a JSON object, with an HTTP status:
 | `not_running` | 409 | stop of a stopped guest | refresh |
 | `not_an_instance` | 409 | a run or a hand-started guest: shown, not changed here | no buttons on that row |
 | `exists` | 409 | instance or license already there | |
-| `out_of_range` | 400 | a value outside the bounds (message says which) | show the message next to the field |
+| `out_of_range` | 400 | a value outside the bounds (the message says which value, the remedy what is allowed) | show the message and the remedy next to the field |
 | `confirm_required` | 400 | free space without `{"confirm": true}` | ask first |
 | `bad_request` | 400 | malformed body, unknown key, bad name | |
 | `bad_key` / `bad_name` | 400 | license key not five groups of five; name empty, too long, or containing a key | |
