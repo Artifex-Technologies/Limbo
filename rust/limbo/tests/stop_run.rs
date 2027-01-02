@@ -198,7 +198,7 @@ fn the_agent_stops_its_run_and_the_guest_goes() {
     let r = h.result(&id);
     assert!(r.contains(r#""status":"failed""#) && r.contains(r#""code":"stopped""#), "{r}");
     assert!(r.contains("so far") && !r.contains("exit_code"), "what it had printed is there, and no verdict: {r}");
-    assert!(r.contains(r#""error":"stopped: the run was stopped by the program that started it. Remedy: "#), "{r}");
+    assert!(r.contains(r#""error":"stopped: the run was stopped by the program that started it. Start it again"#), "{r}");
     let gone = ["destroy".to_string(), format!("limbo-{id}")];
     let calls = h.runner.calls.lock().unwrap().clone();
     assert!(calls.iter().any(|(_, args, _)| args.ends_with(&gone)), "the guest is destroyed: {calls:?}");

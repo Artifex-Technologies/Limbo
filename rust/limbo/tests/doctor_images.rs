@@ -49,7 +49,7 @@ fn an_image_is_read_only_when_asked() {
     // a start of the right one has recorded its check
     proofs().check(&image("right"), &right).1.unwrap();
     assert_eq!(list(false), (vec!["right".to_string()], vec![gone.clone(), unread("wrong")]));
-    let wrong = named("wrong", CODE_IMAGE_MISMATCH, "the profile's base image does not match its recorded checksum");
+    let wrong = named("wrong", CODE_IMAGE_MISMATCH, "the profile's base image doesn't match its recorded checksum");
     assert_eq!(list(true), (vec!["right".to_string()], vec![gone, wrong]));
     std::fs::remove_dir_all(&d).unwrap();
 }

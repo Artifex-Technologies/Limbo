@@ -54,7 +54,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut shown = false;
     let r = view(file, fs.is_true("internet"), fs.is_true("times"), seen, &mut shown, io);
     if let (Err(e), false) = (&r, seen) {
-        open::notify(if shown { "The throwaway guest has ended" } else { "Couldn't open the file" }, &cap(e));
+        open::notify(if shown { "The throwaway guest has ended" } else { "Couldn't open the file" }, &crate::capital(e));
     }
     r.map_err(|e| Fail::Msg(format!("view: {e}")))
 }
@@ -456,15 +456,10 @@ fn refused(body: &[u8]) -> String {
     let Ok(Value::Object(m)) = gojson::parse(body) else { return format!("Limbo's service said: {}", clean(body, 300)) };
     let get = |k: &str| m.iter().find_map(|(key, v)| matches!(v, Value::String(_) if key == k).then_some(v));
     match (get("message"), get("remedy"), get("error")) {
-        (Some(Value::String(m)), Some(Value::String(r)), _) => format!("{m}. {}", cap(r)),
+        (Some(Value::String(m)), Some(Value::String(r)), _) => crate::and_then(m, r),
         (.., Some(Value::String(e))) => e.clone(),
         _ => "Limbo's service didn't allow it".into(),
     }
-}
-
-pub(super) fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
 /// `limbo viewer open KEY`, as root: the guest with the internet, its lines on the output, until the input ends.

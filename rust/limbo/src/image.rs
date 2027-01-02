@@ -42,7 +42,7 @@ impl std::fmt::Display for CheckErr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CheckErr::Mismatch { path, want, got } => {
-                write!(f, "image: checksum mismatch: {path}: manifest says {want}, file is {got}")
+                write!(f, "the checksum of {path} is wrong: the manifest says {want}, but the file has {got}")
             }
             CheckErr::Io { text, .. } => f.write_str(text),
         }
@@ -349,7 +349,7 @@ impl Proofs {
         let m = std::fs::metadata(dir).map_err(|e| sys::go_path_error("stat", dir, &e))?;
         let st = sys::Stat::of(&m);
         if !st.is_dir() {
-            return Err(format!("{dir} is not a folder"));
+            return Err(format!("{dir} isn't a folder"));
         }
         if st.uid != self.owner {
             return Err(format!("its folder {dir} is owned by uid {}, not {}", st.uid, self.owner_name()));
@@ -380,7 +380,7 @@ impl Proofs {
         };
         let st = sys::Stat::of(&m);
         if !st.is_regular() {
-            return (empty, FileState::Ignored, Some("the record file is not a regular file".into()));
+            return (empty, FileState::Ignored, Some("the record file isn't a regular file".into()));
         }
         if st.uid != self.owner {
             return (empty, FileState::Ignored, Some(format!("the record file is owned by uid {}, not {}", st.uid, self.owner_name())));
@@ -397,7 +397,7 @@ impl Proofs {
         };
         match f.metadata() {
             Ok(fm) if sys::Stat::of(&fm).dev == st.dev && sys::Stat::of(&fm).ino == st.ino => {}
-            _ => return (empty, FileState::Ignored, Some("the record file changed while it was opened".into())),
+            _ => return (empty, FileState::Ignored, Some("the record file changed while it was being opened".into())),
         }
         let mut b = Vec::new();
         if let Err(e) = (&mut f).take(MAX_FILE_SIZE as u64 + 1).read_to_end(&mut b) {
@@ -424,7 +424,7 @@ impl Proofs {
         }
         let images = rf.images.unwrap_or_default();
         if images.len() > MAX_RECORDS {
-            return (empty, FileState::Ignored, Some("the record file holds too many records".into()));
+            return (empty, FileState::Ignored, Some("the record file has too many records".into()));
         }
         let mut out = BTreeMap::new();
         for r in images {
@@ -432,7 +432,7 @@ impl Proofs {
                 return (empty, FileState::Ignored, Some(format!("the record file is damaged: {e}")));
             }
             if out.contains_key(&r.path) {
-                return (empty, FileState::Ignored, Some(format!("the record file is damaged: {} twice", r.path)));
+                return (empty, FileState::Ignored, Some(format!("the record file is damaged: {} is in it twice", r.path)));
             }
             out.insert(r.path.clone(), r);
         }
@@ -447,11 +447,11 @@ impl Proofs {
             .into_values()
             .map(|r| {
                 let (quick, why) = if r.refused() {
-                    (false, format!("refused by the weekly check: it hashed to {}", r.found))
+                    (false, format!("blocked by the weekly check: its checksum was {}", r.found))
                 } else {
                     match self.eligible(&r.path) {
                         Err(e) => (false, e),
-                        Ok(sig) if sig != r.sig => (false, "changed since it was hashed (the next start hashes it in full)".into()),
+                        Ok(sig) if sig != r.sig => (false, "changed since it was last checked (the next start checks it in full)".into()),
                         Ok(_) => (true, String::new()),
                     }
                 };
@@ -482,7 +482,7 @@ impl Proofs {
             match r {
                 Err(CheckErr::Io { not_exist: true, .. }) => {
                     o.result = RESULT_GONE;
-                    o.detail = "the file is not there any more".into();
+                    o.detail = "the file is gone".into();
                     apply.push((rec, None));
                 }
                 Err(e) => {
@@ -491,18 +491,18 @@ impl Proofs {
                 }
                 Ok((_, _, false)) => {
                     o.result = RESULT_DROPPED;
-                    o.detail = "it changed while it was read".into();
+                    o.detail = "it changed while it was being read".into();
                     apply.push((rec, None));
                 }
                 Ok((sum, before, true)) if sum == rec.sha256 => match self.eligible(&path) {
                     Err(e) => {
                         o.result = RESULT_DROPPED;
-                        o.detail = format!("not eligible for the quick check: {e}");
+                        o.detail = format!("can't use the quick check: {e}");
                         apply.push((rec, None));
                     }
                     Ok(sig) if sig != before => {
                         o.result = RESULT_DROPPED;
-                        o.detail = "the path names another file than the one read".into();
+                        o.detail = "the path leads to another file than the one that was read".into();
                         apply.push((rec, None));
                     }
                     Ok(_) => {
@@ -522,7 +522,7 @@ impl Proofs {
                     o.result = RESULT_CHANGED;
                     o.stat_same = before == rec.sig;
                     o.newly_refused = !rec.refused() || rec.found != sum;
-                    o.detail = format!("it hashes to {sum}, not to the {} it was proven to have", rec.sha256);
+                    o.detail = format!("its checksum is now {sum}, but it was {} when it was recorded", rec.sha256);
                     let mut refused = rec.clone();
                     if o.newly_refused {
                         refused.refused_at = Some((self.now)().utc());
@@ -558,7 +558,7 @@ impl Proofs {
     }
 
     fn update(&self, change: impl FnOnce(&mut BTreeMap<String, Record>)) -> Result<(), String> {
-        self.own_folder(&sys::dir(&self.path)).map_err(|e| format!("image proofs: not written: {e}"))?;
+        self.own_folder(&sys::dir(&self.path)).map_err(|e| format!("couldn't save the record of checked images: {e}"))?;
         let lock = format!("{}.lock", self.path);
         let _l = sys::lock_file(&lock).map_err(|e| sys::go_path_error("open", &lock, &e))?;
         let mut recs = self.load().0;
@@ -603,7 +603,7 @@ fn not_opened(path: &str, e: &std::io::Error) -> CheckErr {
 fn hash_file(path: &str, f: &std::fs::File) -> Result<(String, Sig, bool), CheckErr> {
     let before = Sig::of(&sys::Stat::of(&f.metadata().map_err(|e| io_err("stat", path, &e))?));
     if before.size > MAX_IMAGE {
-        return Err(io_err("read", path, &std::io::Error::other("larger than any image (1 TiB)")));
+        return Err(io_err("read", path, &std::io::Error::other("larger than an image can be (1 TiB)")));
     }
     let sum = hash_open(f).map_err(|e| io_err("read", path, &e))?;
     let after = Sig::of(&sys::Stat::of(&f.metadata().map_err(|e| io_err("stat", path, &e))?));
@@ -662,7 +662,7 @@ mod tests {
         std::fs::File::create(&p).unwrap().set_len(MAX_IMAGE as u64 + 1).unwrap();
         let t = std::time::Instant::now();
         let (_, r) = Proofs::new("", 0).check(p.to_str().unwrap(), of_nothing);
-        assert!(r.unwrap_err().to_string().contains("larger than any image (1 TiB)"));
+        assert!(r.unwrap_err().to_string().contains("larger than an image can be (1 TiB)"));
         assert!(t.elapsed() < std::time::Duration::from_secs(10));
         std::fs::remove_dir_all(&d).unwrap();
     }

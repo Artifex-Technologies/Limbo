@@ -727,7 +727,7 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
                     Fail::Msg(m) => m.clone(),
                     _ => format!("Run limbo instance open {} in a terminal to see why.", pos[1]),
                 };
-                super::open::notify(&format!("Couldn't open {}", pos[1]), &super::view::cap(&why));
+                super::open::notify(&format!("Couldn't open {}", pos[1]), &crate::capital(&why));
             }
             return r;
         }

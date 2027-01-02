@@ -177,7 +177,7 @@ fn profile_lines(found: &[runs::Skipped], root: bool) -> String {
     }
     for s in skipped {
         let name = if s.name.is_empty() { "(unnamed file)" } else { s.name.as_str() };
-        out += &format!("  SKIPPED  {} {}: {}. {}\n", pad20(name), s.code, s.reason, s.remedy);
+        out += &format!("  SKIPPED  {} {}: {}\n", pad20(name), s.code, crate::and_then(&s.reason, &s.remedy));
     }
     if !unread.is_empty() {
         out += "\nValidation profiles whose base image wasn't checked:\n";
@@ -536,11 +536,10 @@ mod tests {
             reason: reason.into(),
             remedy: remedy.into(),
         };
-        let broken = sk("", "profile_invalid", "the profile file could not be read", "fix it");
+        let broken = sk("", "profile_invalid", "couldn't read the profile file", "fix it");
         let unread = sk("fedora", runs::CODE_IMAGE_UNREAD, "/images/fedora.qcow2", "");
         assert_eq!(profile_lines(&[], false), "");
-        let skipped = "\nValidation profiles that exist but aren't offered:\n  SKIPPED  (unnamed file)       profile_invalid: the profile \
-                       file could not be read. fix it\n";
+        let skipped = "\nValidation profiles that exist but aren't offered:\n  SKIPPED  (unnamed file)       profile_invalid: couldn't read the profile file. Fix it\n";
         assert_eq!(profile_lines(std::slice::from_ref(&broken), false), skipped);
         let both = format!(
             "{skipped}\nValidation profiles whose base image wasn't checked:\n  NOTE     fedora               /images/fedora.qcow2\n  \

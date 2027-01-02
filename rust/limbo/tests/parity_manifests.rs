@@ -24,7 +24,7 @@ fn errtext<T>(r: &Result<T, String>) -> String {
 
 #[test]
 fn manifests_virt_policy_provision_match_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     for c in fixture("manifests") {
         match c["fn"].as_str().unwrap_or("") {
             "manifest.Parse" => {

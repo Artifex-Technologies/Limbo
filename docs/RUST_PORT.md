@@ -331,9 +331,8 @@ an answer) needs no entry when no fixture or case reaches it.
   flag list name it, so those texts are read with the new parts. The daemon's remedy for a change that
   changes nothing names `start_snapshots`, too.
 - 2026-12-01, a profile's own bundle cap (LIM-29, `max_bundle_bytes`, docs/QUARANTINE.md): an oversized bundle's remedy
-  adds "(or a profile with a larger max_bundle_bytes)". `runs.json` reaches it; the pair is in `tests/common/mod.rs`
-  only: Go's text is the start of the new one, so the differentials, which read both outputs with the pairs, would
-  write the addition twice on the Rust side, and none of their cases sends an oversized bundle.
+  ends in "Or use a profile with a larger max_bundle_bytes". `runs.json` reaches it; the pair is in
+  `testdata/parity/reworded.json`.
 - 2026-12-01, `limbo wine --evidence` (LIM-13, docs/ARCHITECTURE.md section 13): what the program changed in its prefix,
   files and registry, into the run folder's `evidence.json`; `run.json` gets `evidence`, `wine.start` gets `evidence=on`,
   the dry run a line, and a profile may say `"evidence": true` (Go refuses that field as unknown). The wine command's
@@ -566,11 +565,12 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-31, `limbo harmless --text FILE` (LIM-80, docs/ARCHITECTURE.md "A harmless copy whose text can be searched") and
   the key `texts` in `/var/lib/limbo/viewer.json`: the same is true of them.
 - 2026-12-31, `limbo harmless` takes documents too (LIM-81, docs/ARCHITECTURE.md "A harmless copy of a document"): the same is true of it.
-- 2027-01-01, what limbo says to a person has other words (LIM-82): its help, answers, questions, and errors, where no program reads
-  them. The JSON answers of the daemon, the events' names and details, and the run records keep Go's words, except an event's
-  reason that is an error a command showed. `testdata/parity/reworded.json` lists Go's texts beside limbo's. The CLI and daemon
-  differentials (`rust/parity/reworded.py`) and `parity_wine.rs` read Go's side with that list, after the changes above. They never read
-  limbo's side with it, so an old text that is still there is a difference.
+- 2027-01-01, what limbo says to a person has other words (LIM-82, LIM-83): its help, answers, questions, and errors, the daemon's
+  `message`, `remedy`, `note`, and `reason` in its JSON answers, and the `reason` of an event. Codes, field names, the events'
+  names, and their other details keep Go's words. An error in one line is "CODE: message. Remedy", where Go wrote "Remedy: " in
+  front of the remedy. `testdata/parity/reworded.json` lists Go's texts beside limbo's. The CLI and daemon
+  differentials (`rust/parity/reworded.py`) and `parity_wine.rs` read Go's side with that list, after the changes above. What differs
+  each time in such a text can be a text of the list, too. They never read limbo's side with it, so an old text that is still there is a difference.
   A command that limbo doesn't know is called unknown also without a file; Go asked for its manifest.
 
 ## The switch: why not a week of shadow mode

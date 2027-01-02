@@ -226,7 +226,7 @@ fn read_loop(mut from: impl Read, ready: mpsc::Sender<Result<(), String>>, log: 
             if first {
                 first = false;
                 let ok = matches!(gojson::parse(&line), Ok(Value::Object(m)) if m.iter().any(|(k, v)| k == "kind" && *v == Value::String("ready".into())));
-                let _ = ready.send(if ok { Ok(()) } else { Err("it did not say it was ready".into()) });
+                let _ = ready.send(if ok { Ok(()) } else { Err("it didn't say that it was ready".into()) });
             } else if !too_long {
                 let out = log.lock().unwrap_or_else(|e| e.into_inner()).take(&line);
                 for (kind, d) in out {
@@ -240,7 +240,7 @@ fn read_loop(mut from: impl Read, ready: mpsc::Sender<Result<(), String>>, log: 
         }
     }
     if first {
-        let _ = ready.send(Err("it ended before it was ready (its error is in the daemon's journal)".into()));
+        let _ = ready.send(Err("it ended before it was ready (see Limbo's log)".into()));
     }
 }
 
@@ -282,9 +282,10 @@ impl Service {
         let Some(name) = &self.account else { return Ok(None) };
         match osuser::user_ids(name) {
             None => Err(format!(
-                "network mode sinkhole needs the account {name} for its responder (the package's sysusers file makes it; without the package: sudo useradd --system --no-create-home --shell /usr/bin/nologin {name})"
+                "network mode sinkhole needs the account {name}, which Limbo's package creates (without the package: sudo useradd \
+                --system --no-create-home --shell /usr/bin/nologin {name})"
             )),
-            Some((0, _)) | Some((_, 0)) => Err(format!("the account {name} is root's (uid or gid 0); the sinkhole's responder never runs as root")),
+            Some((0, _)) | Some((_, 0)) => Err(format!("the account {name} is root (uid or gid 0), and the sinkhole never runs as root")),
             Some(ids) => Ok(Some(ids)),
         }
     }
@@ -327,8 +328,8 @@ impl Service {
         unsafe {
             c.pre_exec(harden);
         }
-        let mut child = c.spawn().map_err(|e| format!("sinkhole: starting the responder: {}", crate::sys::go_err(&e)))?;
-        let out = child.stdout.take().ok_or("sinkhole: the responder has no output")?;
+        let mut child = c.spawn().map_err(|e| format!("couldn't start the sinkhole: {}", crate::sys::go_err(&e)))?;
+        let out = child.stdout.take().ok_or("couldn't start the sinkhole: it has no output")?;
         let log = Arc::new(Mutex::new(Log { addr: gw.clone(), names_only: m.one_time_key, ..Log::default() }));
         let (tx, rx) = mpsc::channel();
         let (log2, ev, guest) = (log.clone(), self.events.clone(), m.name.clone());
@@ -336,7 +337,7 @@ impl Service {
             .name("sinkhole".into())
             .stack_size(128 << 10)
             .spawn(move || read_loop(out, tx, log2, ev, guest))
-            .map_err(|e| format!("sinkhole: {}", crate::sys::go_err(&e)));
+            .map_err(|e| format!("couldn't start the sinkhole: {}", crate::sys::go_err(&e)));
         let reader = match reader {
             Ok(r) => r,
             Err(e) => {
@@ -345,12 +346,12 @@ impl Service {
                 return Err(e);
             }
         };
-        let r = rx.recv_timeout(READY_WAIT).unwrap_or_else(|_| Err("it did not start within 5 seconds".into()));
+        let r = rx.recv_timeout(READY_WAIT).unwrap_or_else(|_| Err("it didn't start within 5 seconds".into()));
         let running = Running { child, log, reader: Some(reader) };
         self.guests.lock().unwrap_or_else(|e| e.into_inner()).insert(m.name.clone(), running);
         if let Err(e) = r {
             self.stop(&m.name);
-            return Err(format!("sinkhole: the responder for {} on {gw} did not start: {e}", m.name));
+            return Err(format!("couldn't start the sinkhole for {} on {gw}: {e}", m.name));
         }
         Ok(())
     }

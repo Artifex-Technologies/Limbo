@@ -285,7 +285,7 @@ fn groups(d: &mut Diffs, what: &str, got: &BTreeMap<String, Vec<String>>, want: 
 
 #[test]
 fn runs_match_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     let cases = fixture("runs");
     assert!(!cases.is_empty());
     for c in cases {

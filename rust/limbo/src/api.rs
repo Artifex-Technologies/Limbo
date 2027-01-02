@@ -436,8 +436,8 @@ fn no_run() -> Fail {
     coded(
         404,
         "run_unknown",
-        "the id may have expired or Limbo restarted (its guest is destroyed either way); start the run again",
-        "there is no run with that id".into(),
+        "start the run again. Its id might have expired, or Limbo was restarted, and its guest is gone either way",
+        "couldn't find a run with that id".into(),
     )
 }
 
@@ -473,11 +473,12 @@ fn license_fail(e: license::Error) -> Fail {
         license::Error::L(l) => {
             let t = l.text().to_string();
             match l {
-                LErr::NoLicense => coded(404, "not_found", "list the licenses for the ids that exist", t),
-                LErr::BadKey => coded(400, "bad_key", "check the key and type it again", t),
-                LErr::BadName => coded(400, "bad_name", "give a short name such as \"Windows 11 Pro, old PC\"", t),
-                LErr::Duplicate => coded(409, "exists", "it is already stored", t),
-                LErr::TooMany | LErr::BadGuest => coded(400, "bad_request", "check the request", t),
+                LErr::NoLicense => coded(404, "not_found", "list the licenses again to see which ones there are", t),
+                LErr::BadKey => coded(400, "bad_key", "check the key and enter it again", t),
+                LErr::BadName => coded(400, "bad_name", "choose a short name, like \"Windows 11 Pro, old PC\"", t),
+                LErr::Duplicate => coded(409, "exists", "use the license that's already in the list", t),
+                LErr::BadGuest => coded(400, "bad_request", "check the guest's name", t),
+                LErr::TooMany => coded(400, "bad_request", "remove a license or an assignment that you no longer need", t),
                 _ => plain(500, t),
             }
         }
@@ -530,13 +531,13 @@ fn decode_capped<T: gojson::FromGo>(req: &Request, init: T, ty: &str, cap: usize
     match e {
         None => Ok(t),
         Some(e) if e == "http: request body too large" => {
-            Err(coded(400, "bad_request", "send a shorter command", format!("the request body is larger than {cap} bytes")))
+            Err(coded(400, "bad_request", "send a shorter command or fewer files", format!("the request is larger than {cap} bytes")))
         }
         Some(e) => Err(coded(
             400,
             "bad_request",
             "send {\"profile\":\"...\",\"command\":\"...\",\"timeout_seconds\":N} and nothing else",
-            format!("the request body is not valid JSON for this route ({e})"),
+            format!("couldn't read the request: it isn't valid JSON for this route ({e})"),
         )),
     }
 }
@@ -546,7 +547,7 @@ fn decode_strict<T: gojson::FromGo>(req: &Request, init: T, ty: &str, shape: &st
     match read_body(req, init, ty, http::MAX_BODY) {
         (t, None) => Ok(t),
         (_, Some(_)) => {
-            Err(coded(400, "bad_request", &format!("send {shape}"), "the request body is not valid JSON for this route".into()))
+            Err(coded(400, "bad_request", &format!("send {shape}"), "couldn't read the request: it isn't valid JSON for this route".into()))
         }
     }
 }
@@ -812,14 +813,14 @@ impl Server {
                 self.gated(&cx).and_then(|c| self.inst().snapshot(&cx.val("name"), &c).map(|s| (200, s.json())).map_err(fail_with))
             }
             R::RestoreSnapshot => self.gated(&cx).and_then(|c| {
-                self.confirmed(&cx, "going back deletes everything the guest changed since the snapshot")?;
+                self.confirmed(&cx, "going back deletes everything the guest changed since the snapshot was taken")?;
                 self.inst()
                     .restore(&cx.val("name"), &cx.val("id"), &c)
                     .map(|()| (200, Obj::new().str("restored", &cx.val("id")).end()))
                     .map_err(fail_with)
             }),
             R::ForgetSnapshot => self.gated(&cx).and_then(|c| {
-                self.confirmed(&cx, "a forgotten snapshot cannot be gone back to")?;
+                self.confirmed(&cx, "you can't go back to a snapshot after you forget it")?;
                 self.inst()
                     .forget_snapshot(&cx.val("name"), &cx.val("id"), &c)
                     .map(|()| (200, Obj::new().str("forgotten", &cx.val("id")).end()))
@@ -829,7 +830,7 @@ impl Server {
             R::RemoveInstance => self.remove_instance(&cx),
             R::ListLicenses => match self.lic().list() {
                 Ok(l) => Ok((200, Obj::new().raw("licenses", &gojson::list(&l.iter().map(|m| m.json()).collect::<Vec<_>>())).end())),
-                Err(_) => Err(plain(500, "the license store cannot be read")),
+                Err(_) => Err(plain(500, "couldn't read the stored licenses")),
             },
             R::AddLicense => self.add_license(&cx),
             R::RemoveLicense => self.remove_license(&cx),
@@ -867,7 +868,7 @@ impl Server {
 
     fn apply(&self, m: &Manifest, rec: &quarantine::Record, created: bool) -> String {
         if !self.actions.defined(m) {
-            return result_json(rec, created, false, "guest is not currently running; hold recorded and will block the next start");
+            return result_json(rec, created, false, "the guest isn't running. The hold is saved and keeps it from starting");
         }
         match self.actions.hold(m, &rec.level) {
             Err(e) => result_json(rec, created, false, &e),
@@ -882,15 +883,22 @@ impl Server {
         self.store.write_later();
         let held = match self.actions.guest_to_hold(&rec.guest) {
             Ok(m) if self.actions.defined(&m) => self.actions.hold(&m, &rec.level),
-            Ok(_) => Err("it is not currently running, and is not started while Limbo runs".into()),
+            Ok(_) => {
+                Err("it isn't running. Limbo's service won't start it, but until the hold is saved, sudo limbo up might still do it".into())
+            }
             Err(e) => Err(e),
         };
-        let applied = held
-            .map_or_else(|e| format!("guest {} is not wholly held now: {e}", rec.guest), |()| format!("guest {} is held now", rec.guest));
+        let applied = held.map_or_else(
+            |e| format!("Right now, {} isn't completely held: {e}", rec.guest),
+            |()| format!("Right now, {} is held", rec.guest),
+        );
         let e = sys::go_err(io);
         plain(
             500,
-            format!("the hold could not be recorded ({e}), so it ends when Limbo is started again, unless there is room for it before: make room; {applied}"),
+            format!(
+                "couldn't save the hold ({e}), so it ends when Limbo is restarted, unless there's room for it before that. Free up \
+                some disk space. {applied}"
+            ),
         )
     }
 
@@ -960,7 +968,7 @@ impl Server {
             &rec.guest,
             detail([("id", &id), ("verdict", &r.verdict), ("by", &by), ("note", &r.note)]),
         ) {
-            return Err(plain(500, format!("cannot record verdict in the audit log: {}", sys::go_err(&e))));
+            return Err(plain(500, format!("couldn't record the verdict in the audit log: {}", sys::go_err(&e))));
         }
         // a release needs the manifest copy (the network the guest had); isolating needs only the name
         let g = if r.verdict == quarantine::STATUS_SAFE { self.actions.guest(&rec.guest) } else { self.actions.guest_to_hold(&rec.guest) };
@@ -970,12 +978,12 @@ impl Server {
             let m = g.as_ref().expect("checked");
             if r.verdict == quarantine::STATUS_SAFE {
                 if let Err(e) = self.actions.release(m) {
-                    return Err(plain(502, format!("could not lift restrictions, record left open: {e}")));
+                    return Err(plain(502, format!("couldn't lift the restrictions, so the record stays open: {e}")));
                 }
                 applied = true;
             } else {
                 match self.actions.hold(m, quarantine::LEVEL_ISOLATE) {
-                    Err(e) => error = format!("could not isolate: {e}"),
+                    Err(e) => error = format!("couldn't isolate the guest: {e}"),
                     Ok(()) => applied = true,
                 }
             }
@@ -991,10 +999,14 @@ impl Server {
         if let Ok(cur) = self.store.get(&id) {
             let q = gotext::quote(&cur.guest);
             let runs = self.actions.runs(&cur.guest).map_err(|e| {
-                plain(500, format!("whether guest {q} still runs is not known, so its record stays open: {e}; {}", instances::ASK_YOURSELF))
+                let why = format!("couldn't find out whether {q} is still running, so its record stays open: {e}");
+                plain(500, crate::and_then(&why, instances::ASK_YOURSELF))
             })?;
             if runs || self.actions.guest_to_hold(&cur.guest).is_ok_and(|m| self.actions.defined(&m)) {
-                return Err(plain(409, format!("guest {q} still exists; tear it down before closing its record")));
+                return Err(plain(
+                    409,
+                    format!("{q} still exists. Shut it down completely before you close its record: sudo limbo down MANIFEST"),
+                ));
             }
         }
         let rec = self.store.close(&id, &by).map_err(state_err)?;
@@ -1022,7 +1034,7 @@ impl Server {
         let m = Manifest { name: cx.val("name"), ..Manifest::default() };
         m.validate_name().map_err(|e| plain(404, e))?;
         if !self.actions.let_go(&m) {
-            return Err(plain(404, format!("this service does not have the firewall table of {}", m.name)));
+            return Err(plain(404, format!("Limbo's service doesn't have the firewall table of {}", m.name)));
         }
         Ok((200, Obj::new().str("status", "let go").end()))
     }
@@ -1066,8 +1078,8 @@ impl Server {
                     return Err(coded(
                         400,
                         "bad_request",
-                        "send the tar as standard base64, to a profile that allows bundles",
-                        "the bundle is not accepted here or is not valid base64".into(),
+                        "send the files as a tar in standard base64, and use a profile that accepts files",
+                        "couldn't read the bundle: it isn't valid base64, or this profile doesn't accept files".into(),
                     ))
                 }
             }
@@ -1139,8 +1151,8 @@ impl Server {
             return Err(coded(
                 403,
                 "password_required",
-                "use the password: run the same action with pkexec or sudo (limbo ...), or turn off \"Ask for my password for Limbo changes\"",
-                "Limbo changes need the password on this computer".into(),
+                "run the same command with sudo or pkexec, or turn off \"Ask for my password to change Limbo\" in Settings",
+                "changing Limbo needs your password".into(),
             ));
         }
         self.named(cx)
@@ -1150,7 +1162,12 @@ impl Server {
     fn named(&self, cx: &Ctx) -> Result<Caller, Fail> {
         let (c, known) = self.caller(cx);
         if cx.p != Principal::Admin && !known {
-            return Err(coded(403, "unknown_caller", "connect over the unix socket", "the caller's account could not be read".into()));
+            return Err(coded(
+                403,
+                "unknown_caller",
+                "connect through Limbo's own socket",
+                "couldn't find out which account is asking".into(),
+            ));
         }
         Ok(c)
     }
@@ -1170,7 +1187,7 @@ impl Server {
                     400,
                     "bad_request",
                     &format!("send {SHAPE}"),
-                    "a start takes network \"none\" only; the guest's own network is in its settings".into(),
+                    "a start only takes the network \"none\". The guest's own network is in its settings".into(),
                 ))
             }
         };
@@ -1223,11 +1240,16 @@ impl Server {
             return Err(coded(400, "bad_request", r#"send {"ask_password": true|false}"#, "ask_password is missing".into()));
         };
         let Some(f) = &self.settings else {
-            return Err(coded(500, "internal", "see the Limbo log", "no settings file is configured".into()));
+            return Err(coded(
+                500,
+                "internal",
+                "see Limbo's log: journalctl -u limbo",
+                "couldn't save the setting: there's no settings file".into(),
+            ));
         };
         let v = if ask { "true" } else { "false" };
         if let Err(e) = self.audit(cx, "settings.change", "", detail([("ask_password", v)])) {
-            return Err(plain(500, format!("cannot record the change in the audit log: {}", sys::go_err(&e))));
+            return Err(plain(500, format!("couldn't record the change in the audit log: {}", sys::go_err(&e))));
         }
         // the rest of the file as it is (a new instance's defaults, LIM-22)
         let (mut cur, _) = f.load();
@@ -1248,16 +1270,21 @@ impl Server {
             return Err(coded(
                 400,
                 "out_of_range",
-                "processors 1 to 64 and memory 512 MiB or more, or 0 for Limbo's own",
+                "choose 1 to 64 processors and at least 512 MiB of memory, or 0 for Limbo's own",
                 format!("default_cpus {cpus} or default_memory_mb {mem} is out of range"),
             ));
         }
         let Some(f) = &self.settings else {
-            return Err(coded(500, "internal", "see the Limbo log", "no settings file is configured".into()));
+            return Err(coded(
+                500,
+                "internal",
+                "see Limbo's log: journalctl -u limbo",
+                "couldn't save the setting: there's no settings file".into(),
+            ));
         };
         let (c, m) = (cpus.to_string(), mem.to_string());
         if let Err(e) = self.audit(cx, "settings.change", "", detail([("default_cpus", c.as_str()), ("default_memory_mb", m.as_str())])) {
-            return Err(plain(500, format!("cannot record the change in the audit log: {}", sys::go_err(&e))));
+            return Err(plain(500, format!("couldn't record the change in the audit log: {}", sys::go_err(&e))));
         }
         let (mut cur, _) = f.load();
         cur.default_cpus = cpus;
@@ -1284,7 +1311,7 @@ impl Server {
                 400,
                 "confirm_required",
                 r#"send {"confirm": true}"#,
-                "freeing space deletes everything the guest changed since its base image".into(),
+                "freeing up space deletes everything the guest changed since its base image".into(),
             ));
         }
         let c = self.caller(cx).0;
@@ -1336,7 +1363,7 @@ impl Server {
     fn reveal_license(&self, cx: &Ctx) -> Out {
         let id = cx.val("id");
         if let Err(e) = self.audit(cx, "license.reveal", "", detail([("id", &id)])) {
-            return Err(plain(500, format!("cannot record the request in the audit log: {}", sys::go_err(&e))));
+            return Err(plain(500, format!("couldn't record the request in the audit log: {}", sys::go_err(&e))));
         }
         let k = self.lic().reveal(&id).map_err(license_fail)?;
         Ok((200, Obj::new().str("id", &id).str("key", &k).end()))
@@ -1351,16 +1378,16 @@ impl Server {
                 return Err(coded(
                     400,
                     "bad_request",
-                    "assign licenses to Windows instances only",
-                    format!("{} is not a Windows instance", gotext::quote(&r.guest)),
+                    "choose a Windows instance",
+                    format!("{} isn't a Windows instance", gotext::quote(&r.guest)),
                 ));
             }
             if !v.mine {
                 return Err(coded(
                     403,
                     instances::CODE_NOT_OWNER,
-                    "ask its owner or use the password",
-                    format!("instance {} belongs to {}", gotext::quote(&r.guest), v.owner),
+                    "ask its owner to do it, or do it as an administrator",
+                    format!("{} belongs to {}", gotext::quote(&r.guest), v.owner),
                 ));
             }
         }
@@ -1386,10 +1413,15 @@ impl Server {
                 manifest::NET_NONE => false,
                 manifest::NET_INTERNET_ONLY if cx.p == Principal::Admin => true,
                 manifest::NET_INTERNET_ONLY => {
-                    let how = "limbo view --internet FILE asks for it";
-                    return Err(coded(403, "password_required", how, "a file with the internet needs the password each time".into()));
+                    let how = "run limbo view --internet FILE, which asks for your password";
+                    return Err(coded(
+                        403,
+                        "password_required",
+                        how,
+                        "opening a file with internet access needs your password each time".into(),
+                    ));
                 }
-                _ => return Err(coded(400, "bad_request", &format!("send {SHAPE}"), "the network is none or internet-only".into())),
+                _ => return Err(coded(400, "bad_request", &format!("send {SHAPE}"), "network must be none or internet-only".into())),
             };
             // (root asks for the person at the password window, and is believed)
             let by = match cx.p == Principal::Admin && !r.by.is_empty() {
@@ -1436,16 +1468,16 @@ impl Server {
                 return err(coded(
                     409,
                     "held_by_heimdall",
-                    "decide about the guest on Heimdall's page (Settings > Security) first",
-                    format!("guest {} is held", gotext::quote(&guest)),
+                    "first decide about the guest in Settings > Security",
+                    format!("{} is held", gotext::quote(&guest)),
                 ));
             }
             if !v.mine {
                 return err(coded(
                     403,
                     "not_owner",
-                    "ask its owner or use the password",
-                    format!("guest {} belongs to {}", gotext::quote(&guest), v.owner),
+                    "ask its owner to do it, or do it as an administrator",
+                    format!("{} belongs to {}", gotext::quote(&guest), v.owner),
                 ));
             }
         }

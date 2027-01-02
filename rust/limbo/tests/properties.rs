@@ -274,7 +274,7 @@ proptest! {
         } else {
             prop_assert!(matches!(check, Err(limbo::hostpolicy::Refused::Denied(_))), "{id}: {check:?}");
             if !no_id_line && (normal == "lykanos" || normal == "chymaera") {
-                prop_assert_eq!(check.unwrap_err().to_string(), format!("hardware passthrough denied: this host ({normal}) does not allow hardware passthrough"));
+                prop_assert_eq!(check.unwrap_err().to_string(), format!("this operating system ({normal}) doesn't allow passthrough"));
             }
         }
     }

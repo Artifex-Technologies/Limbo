@@ -70,7 +70,7 @@ fn new_err(code: &str, remedy: &str, msg: String) -> Refusal {
 }
 
 fn bad_profile(short: &str, msg: String) -> Refusal {
-    let mut e = new_err(CODE_PROFILE_INVALID, "ask the operator to fix the profile file", msg);
+    let mut e = new_err(CODE_PROFILE_INVALID, "ask an administrator to fix the profile file", msg);
     e.short = short.into();
     e
 }
@@ -138,27 +138,27 @@ impl Profile {
 fn check_limits(p: &Profile, q: &str) -> Result<(), Refusal> {
     if p.max_bundle_bytes < 0 || p.max_bundle_bytes as u64 > MAX_BUNDLE_CEILING as u64 {
         return Err(bad_profile(
-            "the profile's max_bundle_bytes is not from 0 to 1048576",
+            "the profile's max_bundle_bytes isn't from 0 to 1048576",
             format!("profile {q}: max_bundle_bytes must be from 0 to {MAX_BUNDLE_CEILING}"),
         ));
     }
     let dirs = p.share_dirs.as_deref().unwrap_or_default();
     if dirs.len() > MAX_SHARE_DIRS || dirs.iter().any(|d| !share_path_ok(d) || d == "/") {
         return Err(bad_profile(
-            "the profile's share_dirs are not absolute, clean folder paths",
-            format!("profile {q}: share_dirs must be at most {MAX_SHARE_DIRS} absolute, clean paths, not /"),
+            "the profile's share_dirs aren't absolute, clean folder paths",
+            format!("profile {q}: share_dirs can have at most {MAX_SHARE_DIRS} absolute, clean paths, and not /"),
         ));
     }
     if !dirs.is_empty() && !p.manifest.exchange_dir.is_empty() {
         return Err(bad_profile(
-            "the profile has share_dirs and a shared folder of its own",
-            format!("profile {q}: share_dirs and the manifest's exchange_dir do not go together (a guest has one shared folder)"),
+            "the profile has both share_dirs and a shared folder of its own",
+            format!("profile {q}: share_dirs and the manifest's exchange_dir can't be used together (a guest has one shared folder)"),
         ));
     }
     if !dirs.is_empty() && p.manifest.one_time_key {
         return Err(bad_profile(
-            "the profile has share_dirs and a guest of which nothing is to stay",
-            format!("profile {q}: share_dirs and the manifest's one_time_key do not go together (a shared folder is not encrypted)"),
+            "the profile has both share_dirs and one_time_key",
+            format!("profile {q}: share_dirs and the manifest's one_time_key can't be used together (a shared folder isn't encrypted)"),
         ));
     }
     Ok(())
@@ -193,39 +193,39 @@ pub fn lstat(p: &str) -> Option<PathStat> {
 pub fn check_share(p: &Profile, profile: &str, dir: &str, stat: Lstat) -> Result<(), Refusal> {
     let q = gotext::quote(profile);
     let refuse = |msg: String| {
-        new_err(CODE_BAD_REQUEST, "name a folder the profile lists in share_dirs (limbo_profiles shows them), or one inside it", msg)
+        new_err(CODE_BAD_REQUEST, "use a folder that the profile lists in share_dirs (limbo_profiles shows them), or one inside it", msg)
     };
     if !share_path_ok(dir) {
         return Err(refuse("share_dir must be an absolute, clean path".into()));
     }
     let listed = p.share_dirs.iter().flatten().any(|l| dir == l || dir.starts_with(&format!("{l}/")));
     if !listed {
-        return Err(refuse(format!("profile {q} does not list that folder in share_dirs")));
+        return Err(refuse(format!("profile {q} doesn't list that folder in share_dirs")));
     }
     let mut at = String::from("/");
     for part in std::iter::once("").chain(dir.split('/').skip(1)) {
         if !part.is_empty() {
             at = sys::join(&[&at, part]);
         }
-        let m = stat(&at).ok_or_else(|| refuse("share_dir does not exist".into()))?;
+        let m = stat(&at).ok_or_else(|| refuse("share_dir doesn't exist".into()))?;
         // writable by group or others: only with the sticky bit, where nobody may rename or remove what root owns
         let open = m.mode & 0o022 != 0 && m.mode & 0o1000 == 0;
         let why = if m.link {
             "is a link"
         } else if !m.dir {
-            "is not a folder"
+            "isn't a folder"
         } else if m.uid != 0 {
-            "is not root's"
+            "doesn't belong to root"
         } else if open {
-            "may be changed by others than root"
+            "can be changed by other accounts"
         } else {
             continue;
         };
         return Err(new_err(
             CODE_PROFILE_INVALID,
-            "ask the operator to share a folder whose path is root's alone (no links, not writable by others)",
+            "ask an administrator for a folder whose path only root can change (no links, not writable by others)",
             // the agent's own path is not repeated (messages carry no host paths); the folder is what it sent
-            format!("share_dir, or a folder above it, {why}, so it is not shared"),
+            format!("couldn't share share_dir: it, or a folder above it, {why}"),
         ));
     }
     Ok(())
@@ -400,26 +400,32 @@ impl Manager {
             return Err(new_err(
                 CODE_PROFILE_INVALID,
                 "use a name from limbo_profiles",
-                "profile names are lowercase letters, digits and hyphens".into(),
+                "profile names can only have lowercase letters, digits, and hyphens".into(),
             ));
         }
         let q = gotext::quote(name);
         let b = std::fs::read(sys::join(&[&self.profile_dir, &format!("{name}.json")])).map_err(|_| {
-            new_err(CODE_PROFILE_UNKNOWN, "call limbo_profiles for the names that exist", format!("there is no profile named {q}"))
+            new_err(CODE_PROFILE_UNKNOWN, "call limbo_profiles to see which ones there are", format!("couldn't find a profile named {q}"))
         })?;
         let (mut p, r) = gojson::decode(&b, Profile::default(), "runs.Profile", true);
         if let Err(e) = r {
-            return Err(bad_profile("the profile file is not valid JSON or has unknown fields", format!("profile {q} is malformed ({e})")));
+            return Err(bad_profile("the profile file isn't valid JSON or has unknown fields", format!("profile {q} isn't valid ({e})")));
         }
         if !p.manifest.disposable {
-            return Err(bad_profile("the profile is not marked disposable", format!("profile {q} is not disposable, so Limbo refuses it")));
+            return Err(bad_profile(
+                "the profile isn't marked disposable",
+                format!(
+                    "profile {q} isn't marked disposable, so it can't be \
+                used"
+                ),
+            ));
         }
         if p.manifest.os != manifest::OS_LINUX {
-            return Err(bad_profile("the profile is not a Linux guest", format!("profile {q} is not a Linux guest")));
+            return Err(bad_profile("the profile isn't for a Linux guest", format!("profile {q} isn't for a Linux guest")));
         }
         if !p.ssh_identity.starts_with('/') {
             return Err(bad_profile(
-                "the profile ssh_identity is not an absolute path",
+                "the profile's ssh_identity isn't an absolute path",
                 format!("profile {q}: ssh_identity must be an absolute path"),
             ));
         }
@@ -431,7 +437,7 @@ impl Manager {
         }
         check_limits(&p, &q)?;
         let mf = manifest::parse(p.manifest.json().as_bytes())
-            .map_err(|e| bad_profile("the profile manifest is invalid", format!("profile {q} is malformed ({e})")))?;
+            .map_err(|e| bad_profile("the profile's manifest isn't valid", format!("profile {q} isn't valid ({e})")))?;
         p.manifest = mf;
         Ok(p)
     }
@@ -447,7 +453,7 @@ impl Manager {
         if !sample_name_ok(sample) || self.sample_dir.is_empty() {
             return Err(new_err(
                 CODE_BAD_REQUEST,
-                "put the file in Limbo's inbox and give its name only",
+                "put the file in Limbo's inbox, and send only its name",
                 "the sample must be a plain file name in the inbox".into(),
             ));
         }
@@ -458,11 +464,11 @@ impl Manager {
             new_err(
                 CODE_BAD_REQUEST,
                 "put the file in Limbo's inbox first",
-                format!("the sample {} cannot be opened in the inbox", gotext::quote(sample)),
+                format!("couldn't open the sample {} in the inbox", gotext::quote(sample)),
             )
         })?;
         if !f.metadata().is_ok_and(|m| m.is_file()) {
-            return Err(new_err(CODE_BAD_REQUEST, "send a regular file", "the sample is not a regular file".into()));
+            return Err(new_err(CODE_BAD_REQUEST, "send a regular file", "the sample isn't a regular file".into()));
         }
         let mut b = Vec::new();
         let r = (&mut f).take(MAX_SAMPLE as u64 + 1).read_to_end(&mut b);
@@ -470,7 +476,7 @@ impl Manager {
             return Err(new_err(
                 CODE_BAD_REQUEST,
                 "send a file of 1 byte to 64 MiB",
-                format!("the sample is empty, unreadable or larger than {MAX_SAMPLE} bytes"),
+                format!("the sample is empty, can't be read, or is larger than {MAX_SAMPLE} bytes"),
             ));
         }
         self.start_logged(profile, command, None, Some(b), "", SAMPLE, timeout, capture)
@@ -540,8 +546,8 @@ impl Manager {
         if kind == AGENT && self.contained.as_ref().is_some_and(|c| c()) {
             return Err(new_err(
                 CODE_CONTAINED,
-                "wait until the owner releases Sarina (Settings > Security)",
-                "Heimdall has contained Sarina: no runs for her agents meanwhile".into(),
+                "wait until the owner ends it in Settings > Security",
+                "agents can't start runs during Heimdall's containment of Sarina".into(),
             ));
         }
         let p = self.load_profile(profile)?;
@@ -556,28 +562,24 @@ impl Manager {
                 return Err(new_err(
                     CODE_PROFILE_INVALID,
                     "use a sealed profile with allow_sample (network none or sinkhole, no sudo, no shared folder, no devices)",
-                    format!("profile {q} may not analyse samples"),
+                    format!("profile {q} isn't allowed to analyze samples"),
                 ));
             }
             if !self.exec.samples() {
-                return Err(new_err(
-                    CODE_BAD_REQUEST,
-                    "this Limbo cannot carry a sample into a guest",
-                    "samples are not supported here".into(),
-                ));
+                return Err(new_err(CODE_BAD_REQUEST, "start the run without a sample", "samples aren't supported here".into()));
             }
             if capture && mf.one_time_key {
                 return Err(new_err(
                     CODE_BAD_REQUEST,
                     "start the run without capture",
-                    format!("profile {q} is for guests of which nothing stays (one_time_key), and a recording would"),
+                    format!("profile {q} keeps nothing of its guests (one_time_key), and that includes recordings"),
                 ));
             }
             if capture && self.engine.netcap.is_none() {
                 return Err(new_err(
                     CODE_BAD_REQUEST,
                     "start the run without capture",
-                    "this Limbo cannot record a guest's traffic".into(),
+                    "recording a guest's traffic isn't supported here".into(),
                 ));
             }
         }
@@ -585,23 +587,19 @@ impl Manager {
             if !p.allow_bundle {
                 return Err(new_err(
                     CODE_BAD_REQUEST,
-                    "use a profile whose author allows bundles (allow_bundle in the profile)",
-                    format!("profile {q} does not accept files"),
+                    "use a profile that accepts files (allow_bundle in the profile)",
+                    format!("profile {q} doesn't accept files"),
                 ));
             }
             if b.len() > p.bundle_cap() {
                 return Err(new_err(
                     CODE_BAD_REQUEST,
-                    "send less: only source files, no data or binaries (or a profile with a larger max_bundle_bytes)",
+                    "send less: only source files, no data or programs. Or use a profile with a larger max_bundle_bytes",
                     format!("the bundle is larger than {} bytes", p.bundle_cap()),
                 ));
             }
             if !self.exec.bundles() {
-                return Err(new_err(
-                    CODE_BAD_REQUEST,
-                    "this Limbo cannot carry files into a guest",
-                    "bundles are not supported here".into(),
-                ));
+                return Err(new_err(CODE_BAD_REQUEST, "start the run without files", "bundles aren't supported here".into()));
             }
         }
         if !share.is_empty() {
@@ -609,22 +607,23 @@ impl Manager {
         }
         if p.manifest.network.mode == manifest::NET_SINKHOLE {
             let ready = match &self.engine.sinkhole {
-                None => Err("this Limbo cannot run a sinkhole".to_string()),
+                None => Err("it isn't supported".to_string()),
                 Some(sh) => sh.ready(),
             };
             if let Err(e) = ready {
                 return Err(new_err(
                     CODE_PROFILE_INVALID,
-                    "ask the operator to create the limbo-sinkhole account (docs/SINKHOLE.md), or use a profile in mode none",
-                    format!("profile {q} uses network mode sinkhole, which cannot run here: {e}"),
+                    "ask an administrator to create the limbo-sinkhole account (docs/SINKHOLE.md), or use a profile with network mode \
+                    none",
+                    format!("profile {q} uses network mode sinkhole, which can't run here: {e}"),
                 ));
             }
         }
         if std::fs::metadata(&p.manifest.image.path).is_err() {
             return Err(new_err(
                 CODE_IMAGE_MISSING,
-                "ask the operator to restore the profile's base image",
-                format!("the base image for profile {q} is missing or unreadable"),
+                "ask an administrator to restore the profile's base image",
+                format!("the base image of profile {q} is missing or can't be read"),
             ));
         }
         for check in [Engine::check_hardware, Engine::ready_hardware] {
@@ -636,8 +635,8 @@ impl Manager {
         if command.is_empty() || command.len() > MAX_COMMAND || command.contains('\0') {
             return Err(new_err(
                 CODE_BAD_REQUEST,
-                "send a non-empty command without NUL bytes",
-                format!("command must be 1-{MAX_COMMAND} bytes"),
+                "send a command that isn't empty and has no NUL bytes",
+                format!("the command must have 1 to {MAX_COMMAND} bytes"),
             ));
         }
         let mut timeout = if timeout <= 0 { DEFAULT_SECONDS } else { timeout };
@@ -647,12 +646,12 @@ impl Manager {
         let mut st = self.lock();
         let running = st.kinds.values().filter(|k| **k == kind).count();
         if kind == SAMPLE && running >= MAX_SAMPLES {
-            return Err(new_err(CODE_BUSY, "wait about a minute and retry", "a sample analysis is already in progress".into()));
+            return Err(new_err(CODE_BUSY, "wait about a minute, then try again", "another sample is already being analyzed".into()));
         }
         if kind != SAMPLE && running >= MAX_CONCURRENT {
             return Err(new_err(
                 CODE_BUSY,
-                "wait about a minute and retry",
+                "wait about a minute, then try again",
                 format!("{MAX_CONCURRENT} validation runs are already in progress"),
             ));
         }
@@ -660,8 +659,8 @@ impl Manager {
             if st.dev_held.values().any(|held| held.contains(&d)) {
                 return Err(new_err(
                     CODE_BUSY,
-                    "wait for the run using the device to finish, then retry",
-                    "a device this profile needs is in use by another run".into(),
+                    "wait until the run that uses the device is finished, then try again",
+                    "another run is using a device that this profile needs".into(),
                 ));
             }
         }
@@ -844,7 +843,7 @@ impl Manager {
         if fail.is_some() && self.lock().stopped.contains(id) {
             fail = Some(new_err(
                 CODE_STOPPED,
-                "start it again if its result is still wanted",
+                "start it again if you still need its result",
                 "the run was stopped by the program that started it".into(),
             ));
         }
@@ -855,8 +854,8 @@ impl Manager {
                 "timeout",
                 Some(new_err(
                     CODE_COMMAND_TIMEOUT,
-                    "raise timeout_seconds (up to the profile's limit) or run something shorter",
-                    format!("the command was still running after {} seconds and was killed", limit.as_secs()),
+                    "raise timeout_seconds (up to the profile's limit), or run something shorter",
+                    format!("the command was still running after {} seconds and was stopped", limit.as_secs()),
                 )),
             )
         } else if leaked {
@@ -864,8 +863,11 @@ impl Manager {
                 "done",
                 Some(new_err(
                     CODE_TEARDOWN_FAILED,
-                    &format!("ask the operator to destroy the leftover guest limbo-{id} (virsh -c qemu:///system list --all)"),
-                    "the command ran but cleaning up the guest did not finish".into(),
+                    &format!(
+                        "ask an administrator to delete the leftover guest limbo-{id} (to see it: virsh -c qemu:///system list \
+                        --all)"
+                    ),
+                    "the command finished, but its guest couldn't be cleaned up completely".into(),
                 )),
             )
         } else if out.3 {
@@ -873,8 +875,8 @@ impl Manager {
                 "done",
                 Some(new_err(
                     CODE_OUTPUT_TRUNC,
-                    "filter the output (grep, tail) and rerun if the missing part matters",
-                    "the command ran but its output was cut at the profile's size limit".into(),
+                    "filter the output (grep, tail) and run it again if you need the missing part",
+                    "the command finished, but its output was cut off at the profile's size limit".into(),
                 )),
             )
         } else {
@@ -964,8 +966,8 @@ impl Manager {
                 Skipped {
                     name: String::new(),
                     code: CODE_PROFILE_INVALID.into(),
-                    reason: "the profile file name is not a valid profile name".into(),
-                    remedy: "rename it: lowercase letters, digits and hyphens".into(),
+                    reason: "the profile's file name isn't a valid profile name".into(),
+                    remedy: "rename it. Use only lowercase letters, digits, and hyphens".into(),
                 }
             } else {
                 match self.load_profile(&n) {
@@ -1014,7 +1016,7 @@ impl Manager {
         let missing = || {
             new_err(
                 CODE_IMAGE_MISSING,
-                "ask the operator to restore the profile's base image",
+                "ask an administrator to restore the profile's base image",
                 "the profile's base image is missing".into(),
             )
         };
@@ -1028,8 +1030,8 @@ impl Manager {
             Ok(()) => Ok(()),
             Err(CheckErr::Mismatch { .. }) => Err(new_err(
                 CODE_IMAGE_MISMATCH,
-                "ask the operator to re-verify the image and update the profile's sha256",
-                "the profile's base image does not match its recorded checksum".into(),
+                "ask an administrator to check the image and update the profile's sha256",
+                "the profile's base image doesn't match its recorded checksum".into(),
             )),
             Err(_) => Err(missing()),
         }
@@ -1074,8 +1076,8 @@ impl Manager {
             sk.push(Skipped {
                 name: String::new(),
                 code: CODE_MORE.into(),
-                reason: format!("{more} more profiles skipped"),
-                remedy: "see the Limbo log or 'limbo doctor'".into(),
+                reason: format!("{more} more profiles were skipped"),
+                remedy: "run limbo doctor, or see Limbo's log: journalctl -u limbo".into(),
             });
         }
         sk
@@ -1108,11 +1110,11 @@ fn skip_for(e: &Refusal) -> Skipped {
     if s.reason.is_empty() {
         match e.code.as_str() {
             CODE_IMAGE_MISSING => s.reason = "the profile's base image is missing".into(),
-            CODE_IMAGE_MISMATCH => s.reason = "the profile's base image does not match its recorded checksum".into(),
+            CODE_IMAGE_MISMATCH => s.reason = "the profile's base image doesn't match its recorded checksum".into(),
             _ => {
                 s.code = CODE_PROFILE_INVALID.into();
-                s.reason = "the profile file could not be read".into();
-                s.remedy = "ask the operator to fix the profile file".into();
+                s.reason = "couldn't read the profile file".into();
+                s.remedy = "ask an administrator to fix the profile file".into();
             }
         }
     }
@@ -1156,56 +1158,56 @@ pub fn classify(stage: &str, f: &Failure, deadline_exceeded: bool) -> Refusal {
     if deadline_exceeded && stage != "command" {
         return new_err(
             CODE_BOOT_TIMEOUT,
-            "retry once; if it repeats, check the host load and the guest image",
-            "the guest did not become ready within its boot budget".into(),
+            "try once more. If it happens again, check how busy your computer is, and check the guest image",
+            "the guest wasn't ready in time".into(),
         );
     }
     if f.not_exist && stage == "up" {
         return new_err(
             CODE_IMAGE_MISSING,
-            "ask the operator to restore the profile's base image",
+            "ask an administrator to restore the profile's base image",
             "the profile's base image is missing".into(),
         );
     }
     if f.mismatch {
         return new_err(
             CODE_IMAGE_MISMATCH,
-            "ask the operator to re-verify the image and update the profile's sha256",
-            "the profile's base image does not match its recorded checksum".into(),
+            "ask an administrator to check the image and update the profile's sha256",
+            "the profile's base image doesn't match its recorded checksum".into(),
         );
     }
     if text.contains("no space left") || text.contains("cannot allocate memory") || text.contains("out of memory") {
         return new_err(
             CODE_HOST_RESOURCES,
-            "ask the operator to free disk space or memory, then retry",
-            "the host ran out of disk space or memory".into(),
+            "ask an administrator to free up disk space or memory, then try again",
+            "your computer ran out of disk space or memory".into(),
         );
     }
     if f.not_found || text.contains("failed to connect to the hypervisor") || text.contains("failed to connect socket") {
         return new_err(
             CODE_VIRT_UNAVAIL,
-            "ask the operator to check that libvirtd and QEMU are running",
-            "the virtualization stack is unavailable on the host".into(),
+            "ask an administrator to run limbo doctor, and to check that libvirtd and QEMU are running",
+            "libvirt, QEMU, or another program that guests need isn't available on your computer".into(),
         );
     }
     if f.connection && stage == "command" {
         return new_err(
             CODE_GUEST_KILLED,
-            "retry; if it repeats the command may be crashing or powering off the guest",
+            "try again. If it happens again, the command might be crashing the guest or shutting it down",
             "the guest stopped responding while the command was running".into(),
         );
     }
     if stage == "command" {
         return new_err(
             CODE_RUN_FAILED,
-            "retry; if it repeats, ask the operator to read the Limbo logs",
-            "Limbo could not run the command in the guest (this is not the command failing)".into(),
+            "try again. If it happens again, ask an administrator to look at Limbo's log (journalctl -u limbo)",
+            "couldn't run the command in the guest (the command itself didn't fail)".into(),
         );
     }
     new_err(
         CODE_BOOT_FAILED,
-        "retry once; if it repeats, ask the operator to read the Limbo logs",
-        "the guest could not be started or never became reachable".into(),
+        "try once more. If it happens again, ask an administrator to look at Limbo's log (journalctl -u limbo)",
+        "couldn't start the guest, or couldn't reach it".into(),
     )
 }
 
@@ -1219,27 +1221,28 @@ pub fn hardware_err(e: &EngineErr) -> Refusal {
     let (code, remedy, msg, short) = match e {
         EngineErr::Hardware(Refused::NeedsApproval) => (
             CODE_APPROVAL_REQUIRED,
-            "tell the user a GPU test needs their approval (they run 'sudo limbo passthrough approve' at a terminal); you cannot approve it",
-            "the profile needs a real host device and the user has not approved a GPU test window",
-            "the profile needs a GPU test window the user has not approved",
+            "tell the user that a GPU test needs their approval. They can give it in a terminal: sudo limbo passthrough approve \
+            DEVICE. You can't approve it yourself",
+            "the profile needs a real device, and the user hasn't approved a GPU test window",
+            "the profile needs a GPU test window that the user hasn't approved",
         ),
         EngineErr::Hardware(Refused::Busy(_)) => (
             CODE_HARDWARE_BUSY,
-            "tell the user to close apps using the GPU, then retry",
-            "the device is in use on the host",
-            "the profile's device is in use on the host",
+            "tell the user to close the apps that use the GPU, then try again",
+            "the device is already in use",
+            "the profile's device is already in use",
         ),
         EngineErr::Hardware(Refused::RebootNeeded) => (
             CODE_REBOOT_REQUIRED,
-            "tell the user the GPU did not come back cleanly after an earlier run and the host must be rebooted",
-            "a passthrough device did not return to the host cleanly",
-            "a passthrough device needs a host reboot",
+            "tell the user that the GPU didn't come back correctly after an earlier run, and that the computer has to be restarted",
+            "a passthrough device didn't come back correctly",
+            "a passthrough device won't work again until you restart your computer",
         ),
         _ => (
             CODE_HARDWARE_DENIED,
-            "this profile cannot run on this host; use a profile without devices, or ask the operator",
-            "the profile needs a host device and this host does not allow it",
-            "the profile needs a host device this host does not allow",
+            "use a profile without devices, or ask an administrator",
+            "the profile needs a device that isn't allowed on your computer",
+            "the profile needs a device that isn't allowed on your computer",
         ),
     };
     let mut r = new_err(code, remedy, msg.into());

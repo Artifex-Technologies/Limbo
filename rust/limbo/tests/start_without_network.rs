@@ -220,7 +220,7 @@ fn devices_and_a_writable_shared_folder_still_need_the_password() {
     let outbox = format!("{}/exchange/outbox", h.dir);
     h.register("outbox", &format!(r#","exchange_dir":"{outbox}","exchange_writable":true"#));
     h.take_calls();
-    for (name, why) in [("usb", "gets devices (USB or PCI passthrough)"), ("outbox", "has a shared folder it can write to")] {
+    for (name, why) in [("usb", "uses devices of your computer (USB or PCI)"), ("outbox", "has a shared folder that it can write to")] {
         let (st, b) = h.ask(Principal::User, "POST", &format!("/v1/instances/{name}/start"), r#"{"network":"none"}"#);
         assert_eq!(st, 403, "{name}: {b}");
         assert!(b.contains(r#""code":"password_required""#) && b.contains(why), "{name}: {b}");

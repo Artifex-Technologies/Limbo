@@ -11,7 +11,7 @@ pub fn allocated(path: &str) -> i64 {
     }
 }
 
-pub const ERR_NOT_QCOW2: &str = "disk: not a qcow2 image";
+pub const ERR_NOT_QCOW2: &str = "it isn't a qcow2 image";
 
 fn open_nofollow(path: &str) -> std::io::Result<std::fs::File> {
     crate::sys::open_plain(path, false)

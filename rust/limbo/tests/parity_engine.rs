@@ -45,7 +45,7 @@ fn walk(dir: &str, out: &mut Vec<String>, norm: &dyn Fn(&str) -> String) {
 
 #[test]
 fn engine_matches_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     for c in fixture("engine") {
         let sc = &c["in"];
         let dir = tempdir();
@@ -105,7 +105,7 @@ fn engine_matches_go() {
         // the network link goes down although nft failed: for a hold that isolates since LIM-61, for every one since LIM-77
         // (docs/RUST_PORT.md)
         let and_the_link = op.starts_with("hold-") && op != "hold-bogus" && fail == "nft";
-        let instead = if and_the_link && op == "hold-restrict" { "; its network link is down instead" } else { "" };
+        let instead = if and_the_link && op == "hold-restrict" { ". Its network was turned off instead" } else { "" };
         d.eq(&format!("error of {what}"), &norm(&err.unwrap_or_default()), &(s(&o["error"]) + instead));
         // (whether the guest runs already, whether its network was left behind and whether libvirt saved it, asked before a start since
         // LIM-62, LIM-61 and LIM-60, which Go never did; they only ask)

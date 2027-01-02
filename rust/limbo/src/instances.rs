@@ -83,7 +83,7 @@ const HOST_RESERVE_MB: i64 = 2048;
 
 /// What says why libvirt does not answer: 'limbo doctor' only looks whether virsh is there.
 pub(crate) const ASK_YOURSELF: &str =
-    "see that libvirt runs (sudo virsh -c qemu:///system list; sudo limbo setup turns it on), then try again";
+    "check that libvirt is running (sudo virsh -c qemu:///system list), then try again. To turn it on: sudo limbo setup";
 
 /// How long the pass at the daemon's start waits for one guest's teardown (LIM-39): the sockets open only after it.
 const TEAR_DOWN: Duration = Duration::from_secs(60);
@@ -353,8 +353,8 @@ fn not_found(name: &str) -> Refusal {
     refuse(
         404,
         CODE_NOT_FOUND,
-        "list the instances (GET /v1/instances) for the names that exist",
-        format!("there is no instance named {}", gotext::quote(name)),
+        "list the instances (GET /v1/instances) to see which ones there are",
+        format!("couldn't find an instance named {}", gotext::quote(name)),
     )
 }
 
@@ -395,8 +395,8 @@ impl Service {
         let waited = self.free.wait_timeout_while(busy, self.patience, |b| b.contains(name));
         let (mut busy, _) = waited.unwrap_or_else(|e| e.into_inner());
         if !busy.insert(name.to_string()) {
-            let why = format!("instance {} is being started, stopped or changed already", gotext::quote(name));
-            return Err(refuse(409, CODE_RUNNING, "wait until that is over", why));
+            let why = format!("{} is already being started, stopped, or changed", gotext::quote(name));
+            return Err(refuse(409, CODE_RUNNING, "wait until that's finished, then try again", why));
         }
         Ok(Turn { of: self, name: name.to_string() })
     }
@@ -425,8 +425,8 @@ impl Service {
             return Err(refuse(
                 500,
                 CODE_BAD_REQUEST,
-                "ask root to fix or re-add it (limbo instance add)",
-                format!("the record of instance {q} is damaged"),
+                "ask an administrator to fix it or add it again (limbo instance add)",
+                format!("the record of {q} is damaged"),
             ));
         }
         match manifest::parse(e.manifest.json().as_bytes()) {
@@ -435,8 +435,8 @@ impl Service {
                 return Err(refuse(
                     500,
                     CODE_BAD_REQUEST,
-                    "ask root to fix or re-add it (limbo instance add)",
-                    format!("the manifest of instance {q} is not valid"),
+                    "ask an administrator to fix it or add it again (limbo instance add)",
+                    format!("the manifest of {q} isn't valid"),
                 ))
             }
         }
@@ -511,7 +511,7 @@ impl Service {
         if let Some(n) = &o.network {
             m.network = Network { mode: n.mode.clone(), allow: n.allow.clone().filter(|a| !a.is_empty()) };
         }
-        m.validate().map_err(|e| refuse(400, CODE_OUT_OF_RANGE, "choose values the guest's manifest allows", e))?;
+        m.validate().map_err(|e| refuse(400, CODE_OUT_OF_RANGE, "choose values that the guest's manifest allows", e))?;
         Ok(m)
     }
 
@@ -527,7 +527,7 @@ impl Service {
 
     fn running(&self) -> Result<HashSet<String>, Refusal> {
         self.guests.running_domains(&Ctx::background()).map_err(|e| {
-            let why = format!("libvirt did not say which guests run, so nothing was changed: {}", e.text);
+            let why = format!("couldn't find out which guests are running, so nothing was changed: {}", e.text);
             Refusal::new(Some(500), "internal", ASK_YOURSELF, why)
         })
     }
@@ -536,7 +536,7 @@ impl Service {
     /// what is to be deleted or changed is its disk.
     fn not_there(&self, m: &Manifest) -> Result<(), Refusal> {
         if self.running()?.contains(&virt::domain_name(m)) || self.guests.defined(&Ctx::background(), m) {
-            let why = format!("instance {} is running", gotext::quote(&m.name));
+            let why = format!("{} is running", gotext::quote(&m.name));
             return Err(refuse(409, CODE_RUNNING, "stop it first", why));
         }
         Ok(())
@@ -697,8 +697,8 @@ impl Service {
                     return Err(refuse(
                         409,
                         CODE_READ_ONLY,
-                        "only guests registered as instances (limbo instance add) can be changed here",
-                        format!("{} is a run or a guest started by hand, not an instance", gotext::quote(name)),
+                        "only instances can be changed here. To make one from a manifest: sudo limbo instance add FILE",
+                        format!("{} is a run, or a guest that someone started by hand, not an instance", gotext::quote(name)),
                     ));
                 }
                 return Err(err);
@@ -709,8 +709,8 @@ impl Service {
             return Err(refuse(
                 403,
                 CODE_NOT_OWNER,
-                &format!("ask {} or use the password", e.owner),
-                format!("instance {q} belongs to {}", e.owner),
+                &format!("ask {} to do it, or do it as an administrator", e.owner),
+                format!("{q} belongs to {}", e.owner),
             ));
         }
         if let Some(h) = self.hold(name) {
@@ -718,8 +718,8 @@ impl Service {
                 return Err(refuse(
                     409,
                     CODE_HELD,
-                    "decide about it on Heimdall's page (Settings > Security), which needs the password",
-                    format!("instance {q} is held ({}, {})", h.id, h.status),
+                    "first decide about it in Settings > Security. That needs your password",
+                    format!("{q} is held ({}, {})", h.id, h.status),
                 ));
             }
         }
@@ -739,9 +739,9 @@ impl Service {
         let q = gotext::quote(name);
         if how == Start::NoNetworkNoPassword {
             let needs = if m.devices.any() {
-                "gets devices (USB or PCI passthrough)"
+                "uses devices of your computer (USB or PCI)"
             } else if !m.exchange_dir.is_empty() && m.exchange_writable {
-                "has a shared folder it can write to"
+                "has a shared folder that it can write to"
             } else {
                 ""
             };
@@ -749,14 +749,14 @@ impl Service {
                 return Err(refuse(
                     403,
                     "password_required",
-                    "use the password: run the same action with pkexec or sudo (limbo ...)",
-                    format!("instance {q} {needs}, so starting it needs the password, with network or without"),
+                    "run the same command with sudo or pkexec",
+                    format!("{q} {needs}, so starting it always needs your password, even without a network"),
                 ));
             }
         }
         m.network = Network { mode: manifest::NET_NONE.into(), allow: None };
         m.validate().map_err(|e| {
-            refuse(400, CODE_OUT_OF_RANGE, "start it with its own network", format!("instance {q} cannot start without network: {e}"))
+            refuse(400, CODE_OUT_OF_RANGE, "start it with its own network", format!("couldn't start {q} without a network: {e}"))
         })?;
         Ok(m)
     }
@@ -773,8 +773,8 @@ impl Service {
         // seen to run)
         let alone = self.no_start_of(name)?;
         let runs = || {
-            let why = format!("instance {} is already running", gotext::quote(name));
-            refuse(409, CODE_RUNNING, "stop it first, or leave it running", why)
+            let why = format!("{} is already running", gotext::quote(name));
+            refuse(409, CODE_RUNNING, "to start it again, stop it first", why)
         };
         if self.running()?.contains(&virt::domain_name(&m)) {
             return Err(runs());
@@ -812,13 +812,17 @@ impl Service {
                     let why = if c.admin {
                         err.to_string()
                     } else {
-                        format!("its image {path} is not the file that it was registered with, whose SHA-256 is {want}")
+                        format!("its image {path} isn't the file it was added with. The right file's SHA-256 is {want}")
                     };
-                    (why, "compare with 'sha256sum' and that number: a wrong or broken download is to be downloaded again; if the file is the right one, an administrator registers the guest anew with the new number")
+                    (
+                        why,
+                        "check the file with sha256sum. If it's a damaged or wrong download, download it again. If it's the file you \
+                        want, ask an administrator to add the guest again with its SHA-256",
+                    )
                 }
-                _ => (err.to_string(), "see 'limbo doctor' and the Limbo log"),
+                _ => (err.to_string(), "run limbo doctor, or see Limbo's log: journalctl -u limbo"),
             };
-            refuse(500, CODE_START_FAILED, remedy, format!("instance {} did not start: {why}", gotext::quote(name)))
+            refuse(500, CODE_START_FAILED, remedy, format!("couldn't start {}: {why}", gotext::quote(name)))
         })?;
         drop(turn);
         let mut v = self.get(name, c)?;
@@ -826,7 +830,7 @@ impl Service {
             v.note = machine::no_key(&format!("limbo instance stop {name}; limbo instance free-space {name}"));
         }
         if !kept.is_empty() {
-            v.note = if v.note.is_empty() { kept } else { format!("{} {kept}", v.note) };
+            v.note = if v.note.is_empty() { kept } else { format!("{kept} {}", v.note) };
         }
         Ok(v)
     }
@@ -835,7 +839,7 @@ impl Service {
     fn no_start_of(&self, name: &str) -> Result<sys::FileLock, Refusal> {
         self.guests.starting(name, false).map_err(internal)?.ok_or_else(|| {
             let q = gotext::quote(name);
-            refuse(409, CODE_RUNNING, "wait until it runs, or stop it", format!("instance {q} is being started already"))
+            refuse(409, CODE_RUNNING, "wait until it's running, or stop it", format!("{q} is already being started"))
         })
     }
 
@@ -854,10 +858,10 @@ impl Service {
                 match record {
                     Ok(m) if runs => m,
                     Err(why) if runs => {
-                        let why = format!("instance {q} runs, but Limbo's record of its start cannot be read: {why}");
-                        return Err(refuse(500, CODE_STOP_FAILED, "root can take it down: limbo down with its manifest", why));
+                        let why = format!("{q} is running, but the record of its start can't be read: {why}");
+                        return Err(refuse(500, CODE_STOP_FAILED, "ask an administrator to shut it down: sudo limbo down MANIFEST", why));
                     }
-                    _ => return Err(refuse(409, CODE_NOT_RUNNING, "nothing to do", format!("instance {q} is not running"))),
+                    _ => return Err(refuse(409, CODE_NOT_RUNNING, "you don't need to do anything", format!("{q} isn't running"))),
                 }
             }
         };
@@ -866,8 +870,8 @@ impl Service {
             return Err(refuse(
                 500,
                 CODE_STOP_FAILED,
-                "see the Limbo log; root can run 'limbo down'",
-                format!("instance {q} did not stop cleanly: {err}"),
+                "see Limbo's log (journalctl -u limbo). An administrator can clean up with limbo down",
+                format!("couldn't stop {q} completely: {err}"),
             ));
         }
         drop(turn);
@@ -929,7 +933,13 @@ impl Service {
         let mut changed: Vec<&str> = vec![];
         if let Some(n) = ch.cpus {
             if n < 1 || n > cpus {
-                return Err(bad(format!("choose 1 to {cpus}"), format!("processors must be 1 to {cpus} (this computer has {cpus})")));
+                return Err(bad(
+                    format!("choose 1 to {cpus}"),
+                    format!(
+                        "the number of processors is out of range (your computer has \
+                    {cpus})"
+                    ),
+                ));
             }
             o.cpus = n;
             changed.push("cpus");
@@ -939,7 +949,7 @@ impl Service {
             if n < 512 || n > limit {
                 return Err(bad(
                     format!("choose 512 to {limit} MiB"),
-                    format!("memory must be 512 to {limit} MiB (the computer keeps {HOST_RESERVE_MB} MiB for itself)"),
+                    format!("the amount of memory is out of range (your computer keeps {HOST_RESERVE_MB} MiB for itself)"),
                 ));
             }
             o.memory_mb = n;
@@ -958,7 +968,7 @@ impl Service {
             if n < min || n > manifest::MAX_DISK_GB {
                 return Err(bad(
                     format!("choose {min} to {} GiB", manifest::MAX_DISK_GB),
-                    format!("a disk can only grow: {min} to {} GiB", manifest::MAX_DISK_GB),
+                    "the disk size is out of range (a disk can only get bigger)".into(),
                 ));
             }
             o.disk_gb = n;
@@ -984,9 +994,9 @@ impl Service {
             for d in devs {
                 if !allowed.contains(d) || !seen.insert(d.clone()) {
                     return Err(bad(
-                        "choose among the devices the instance's manifest names".into(),
+                        "choose only devices that the instance's manifest names".into(),
                         format!(
-                            "device {} is not one the manifest names (devices are given by root, then the host's passthrough policy)",
+                            "the manifest doesn't name device {}. An administrator decides which devices a guest can use",
                             gotext::quote(d)
                         ),
                     ));
@@ -1001,21 +1011,22 @@ impl Service {
                 return Err(refuse(
                     403,
                     CODE_NOT_OWNER,
-                    "Settings asks for the password and changes it as root",
-                    "a guest's network is changed by an administrator only".into(),
+                    "change it in Settings with your password",
+                    "only an administrator can change a guest's network".into(),
                 ));
             }
             if let Some(h) = self.hold(name) {
                 return Err(refuse(
                     409,
                     CODE_HELD,
-                    "decide about it on Heimdall's page (Settings > Security) first",
-                    format!("instance {} is held ({}): its network stays as it is", gotext::quote(name), h.id),
+                    "first decide about it in Settings > Security",
+                    format!("{} is held ({}), so its network stays as it is", gotext::quote(name), h.id),
                 ));
             }
             let n = Network { mode: n.mode.clone(), allow: n.allow.clone().filter(|a| !a.is_empty()) };
-            n.validate()
-                .map_err(|err| bad("none, internet-only, sinkhole, or allowlist with at least one address:proto:port".into(), err))?;
+            n.validate().map_err(|err| {
+                bad("choose none, internet-only, sinkhole, or allowlist with at least one address:proto:port".into(), err)
+            })?;
             d.insert("network".into(), n.mode.clone());
             o.network = Some(n);
             changed.push("network");
@@ -1024,7 +1035,7 @@ impl Service {
             if !(0..=MAX_START_SNAPSHOTS).contains(&n) {
                 return Err(bad(
                     format!("choose 1 to {MAX_START_SNAPSHOTS}, or 0 for none"),
-                    format!("snapshots taken before a start: 0 to {MAX_START_SNAPSHOTS} are kept"),
+                    format!("the number of snapshots before a start is out of range (at most {MAX_START_SNAPSHOTS})"),
                 ));
             }
             o.start_snapshots = n;
@@ -1036,14 +1047,14 @@ impl Service {
                 return Err(refuse(
                     403,
                     CODE_NOT_OWNER,
-                    "Settings asks for the password and changes it as root",
-                    "a guest's color is changed by an administrator only".into(),
+                    "run the command with sudo or pkexec",
+                    "only an administrator can change a guest's color".into(),
                 ));
             }
             if w != marks::AUTO && !marks::COLORS.contains(&w.as_str()) {
                 return Err(bad(
                     format!("choose {}, or {}", marks::COLORS.join(", "), marks::AUTO),
-                    format!("{} is no color for a guest", gotext::quote(w)),
+                    format!("{} isn't a color for guests", gotext::quote(w)),
                 ));
             }
             o.color = if w == marks::AUTO { String::new() } else { w.clone() };
@@ -1052,8 +1063,9 @@ impl Service {
         }
         if changed.is_empty() {
             return Err(bad(
-                "send at least one of cpus, memory_mb, disk_gb, shared_folder, clipboard, devices, network, start_snapshots, color".into(),
-                "nothing to change".into(),
+                "send at least one of cpus, memory_mb, disk_gb, shared_folder, clipboard, devices, network, start_snapshots, or color"
+                    .into(),
+                "there's nothing to change".into(),
             ));
         }
         self.effective(&e, &o)?;
@@ -1071,8 +1083,8 @@ impl Service {
             return Err(refuse(
                 409,
                 CODE_HELD,
-                "its disk is evidence; decide about it on Heimdall's page first",
-                format!("instance {q} is held ({})", h.id),
+                "first decide about it in Settings > Security. Its disk is evidence",
+                format!("{q} is held ({})", h.id),
             ));
         }
         let _turn = self.turn(name)?;
@@ -1124,19 +1136,16 @@ impl Service {
             return Err(refuse(
                 409,
                 CODE_NO_DISK,
-                "restore a snapshot of it (again), or free its space",
-                format!(
-                    "the firmware variables and the TPM's state that belong to the disk of instance {} are not there",
-                    gotext::quote(name)
-                ),
+                "go back to one of its snapshots (again), or free up its space",
+                format!("the firmware variables and TPM state of {} are missing", gotext::quote(name)),
             ));
         }
         if self.own_snapshots(&e.manifest).iter().filter(|s| !s.before_start()).count() >= MAX_SNAPSHOTS {
             return Err(refuse(
                 409,
                 CODE_TOO_MANY,
-                "forget one first",
-                format!("instance {} keeps {MAX_SNAPSHOTS} snapshots at most", gotext::quote(name)),
+                "forget a snapshot first",
+                format!("{} already has {MAX_SNAPSHOTS} snapshots, and it can't have more", gotext::quote(name)),
             ));
         }
         self.keep_as_it_is(&e.manifest, &p, SNAPSHOT_PREFIX, c)
@@ -1181,8 +1190,8 @@ impl Service {
         let none = |why: String| format!("No snapshot was taken before this start: {why}.");
         match (self.free_bytes)(&p) {
             Ok(free) if free >= ROOM_FOR_START_SNAPSHOT => {}
-            Ok(free) => return none(format!("only {} GB are free, and it takes 5", free >> 30)),
-            Err(err) => return none(format!("how much room is free could not be told ({err})")),
+            Ok(free) => return none(format!("only {} GB are free, and a snapshot needs 5", free >> 30)),
+            Err(err) => return none(format!("couldn't check how much space is free ({err})")),
         }
         if let Err(err) = self.keep_as_it_is(m, &p, START_PREFIX, c) {
             return none(err.message);
@@ -1191,7 +1200,7 @@ impl Service {
         let mine: Vec<Snapshot> = self.own_snapshots(m).into_iter().filter(Snapshot::before_start).collect();
         for old in mine.iter().take(mine.len().saturating_sub(o.start_snapshots as usize)) {
             if let Err(err) = self.drop_snapshot(m, &p, &old.id, c) {
-                return format!("The old snapshot {} could not be removed: {}.", old.id, err.message);
+                return format!("Couldn't remove the old snapshot {}: {}.", old.id, err.message);
             }
         }
         String::new()
@@ -1212,8 +1221,8 @@ impl Service {
             return Err(refuse(
                 409,
                 CODE_NO_DISK,
-                "choose another snapshot, or free its space",
-                format!("the firmware variables and the TPM's state that belong to snapshot {id} are not there"),
+                "go back to another snapshot, or free up the guest's space",
+                format!("the firmware variables and TPM state of snapshot {id} are missing"),
             ));
         }
         self.audit(EVENT_CHANGE, name, c, detail([("changed", "restore"), ("snapshot", id)]))?;
@@ -1270,8 +1279,8 @@ impl Service {
         Err(refuse(
             404,
             CODE_NOT_FOUND,
-            &format!("list them: limbo instance snapshots {name}"),
-            format!("instance {} has no snapshot {}", gotext::quote(name), gotext::quote(id)),
+            &format!("run limbo instance snapshots {name} to see which ones there are"),
+            format!("{} has no snapshot {}", gotext::quote(name), gotext::quote(id)),
         ))
     }
 
@@ -1284,8 +1293,8 @@ impl Service {
             return Err(refuse(
                 409,
                 CODE_HELD,
-                "its disk is evidence; decide about it on Heimdall's page first",
-                format!("instance {q} is held ({})", h.id),
+                "first decide about it in Settings > Security. Its disk is evidence",
+                format!("{q} is held ({})", h.id),
             ));
         }
         let alone = self.no_start_of(name)?;
@@ -1293,9 +1302,9 @@ impl Service {
         self.not_there(m)?;
         let p = sys::join(&[&self.state_dir, &virt::persistent_disk_name(m)]);
         if disk::virtual_size(&p).is_err() {
-            return Err(refuse(409, CODE_NO_DISK, "start it once first", format!("instance {q} has no disk of its own yet")));
+            return Err(refuse(409, CODE_NO_DISK, "start it once first", format!("{q} doesn't have a disk of its own yet")));
         }
-        engine::kept_overlay_on(&p, &m.image.path).map_err(|why| refuse(409, CODE_NO_DISK, "free its space to start again", why))?;
+        engine::kept_overlay_on(&p, &m.image.path).map_err(|why| refuse(409, CODE_NO_DISK, "free up its space to start over", why))?;
         Ok((e, p, alone))
     }
 
@@ -1309,7 +1318,12 @@ impl Service {
     /// Registers an instance (root only). `raw` is the manifest as the caller sent it (Go marshals and parses it).
     pub fn add(&self, m: &Manifest, owner: &str, c: &Caller) -> Result<View, Refusal> {
         if !c.admin {
-            return Err(refuse(403, CODE_BAD_REQUEST, "use the password (sudo or pkexec)", "only root registers instances".into()));
+            return Err(refuse(
+                403,
+                CODE_BAD_REQUEST,
+                "run the command with sudo or pkexec",
+                "only an administrator can add instances".into(),
+            ));
         }
         // what the manifest leaves out (0) comes from the settings' defaults, before Limbo's own fill it in
         let mut m = m.clone();
@@ -1323,13 +1337,13 @@ impl Service {
             }
         }
         let pm = manifest::parse(m.json().as_bytes())
-            .map_err(|e| refuse(400, CODE_BAD_REQUEST, "fix the manifest ('limbo validate FILE')", e))?;
+            .map_err(|e| refuse(400, CODE_BAD_REQUEST, "correct the manifest. To check it: limbo validate FILE", e))?;
         if pm.disposable {
             return Err(refuse(
                 400,
                 CODE_BAD_REQUEST,
-                "set \"disposable\": false; disposable guests are for runs",
-                "an instance is kept, so it cannot be disposable".into(),
+                "set \"disposable\": false. Disposable guests are for runs",
+                "an instance keeps its disk, so it can't be disposable".into(),
             ));
         }
         if crate::runs::run_id_ok(&pm.name) {
@@ -1337,15 +1351,15 @@ impl Service {
                 400,
                 CODE_BAD_REQUEST,
                 "choose another name",
-                format!("names like {} are kept for runs", gotext::quote(&pm.name)),
+                format!("names like {} are reserved for runs", gotext::quote(&pm.name)),
             ));
         }
         if !owner.is_empty() && !user_ok(owner) {
             return Err(refuse(
                 400,
                 CODE_BAD_REQUEST,
-                "give an account name",
-                format!("owner {} is not an account name", gotext::quote(owner)),
+                "use the name of an account on your computer",
+                format!("the owner {} isn't an account name", gotext::quote(owner)),
             ));
         }
         // (said now, and not first when it does not start)
@@ -1358,7 +1372,7 @@ impl Service {
                 409,
                 CODE_EXISTS,
                 "remove it first, or choose another name",
-                format!("instance {} already exists", gotext::quote(&pm.name)),
+                format!("there's already an instance named {}", gotext::quote(&pm.name)),
             ));
         }
         let internal = |e: std::io::Error| Refusal::new(Some(500), "internal", "", sys::go_err(&e));
@@ -1378,9 +1392,9 @@ impl Service {
             && disk::partition_table(own, &pm.image.path, false) == Some(disk::Table::Empty)
         {
             v.note = format!(
-                "nothing is installed on its disk yet, and its manifest names no machine, so it gets a BIOS and no TPM, which Windows 11 \
-                 does not support. For a new Windows add \"machine\": \"uefi-tpm\" to the manifest now, then: sudo limbo instance remove \
-                 {0}; sudo limbo instance add FILE. For the old machine say \"machine\": \"bios\"",
+                "Nothing is installed on its disk yet, and its manifest doesn't name a machine. So it gets a BIOS and no TPM, and \
+                Windows 11 doesn't support that. For a new Windows, add \"machine\": \"uefi-tpm\" to the manifest now, then run: sudo \
+                limbo instance remove {0}; sudo limbo instance add FILE. For an old Windows, add \"machine\": \"bios\"",
                 pm.name
             );
         }
@@ -1391,7 +1405,12 @@ impl Service {
     /// a TPM belongs to it (LIM-54), and is empty for every other instance.
     pub fn remove(&self, name: &str, delete_disk: bool, c: &Caller) -> Result<String, Refusal> {
         if !c.admin {
-            return Err(refuse(403, CODE_BAD_REQUEST, "use the password (sudo or pkexec)", "only root removes instances".into()));
+            return Err(refuse(
+                403,
+                CODE_BAD_REQUEST,
+                "run the command with sudo or pkexec",
+                "only an administrator can remove instances".into(),
+            ));
         }
         let e = self.load(name)?;
         let _turn = self.turn(name)?;
@@ -1403,8 +1422,8 @@ impl Service {
                 return Err(refuse(
                     409,
                     CODE_HELD,
-                    "its disk is evidence; decide about it on Heimdall's page first",
-                    format!("instance {q} is held ({})", h.id),
+                    "first decide about it in Settings > Security. Its disk is evidence",
+                    format!("{q} is held ({})", h.id),
                 ));
             }
         }
@@ -1425,8 +1444,8 @@ impl Service {
         }
         Ok(match (machine.is_empty(), delete_disk) {
             (true, _) => String::new(),
-            (_, true) => "its own disk was deleted, with its firmware variables and its TPM's state".into(),
-            (_, false) => format!("its own disk stays, with its firmware variables and its TPM's state: {}", machine.join(", ")),
+            (_, true) => "its own disk was deleted, with its firmware variables and TPM state".into(),
+            (_, false) => format!("its own disk stays, with its firmware variables and TPM state: {}", machine.join(", ")),
         })
     }
 }

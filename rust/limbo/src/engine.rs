@@ -170,7 +170,7 @@ pub fn wait_limited(ctx: &Ctx, limit: Option<Duration>, child: &mut std::process
     let (st, killed) = wait_ctx(&limit.map_or_else(|| ctx.clone(), |l| ctx.with_timeout(l)), child)?;
     Ok(match limit {
         _ if st.success() => Ok(()),
-        Some(l) if killed && !ctx.done() => Err((format!("no answer within {} s", l.as_secs()), true)),
+        Some(l) if killed && !ctx.done() => Err((format!("no response within {} s", l.as_secs()), true)),
         _ => Err((status_text(&st), killed)),
     })
 }
@@ -305,7 +305,7 @@ impl Exec {
         let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
         if end.is_ok() && out.len() >= KEPT {
             // (a list that was cut says of some guests that they are not there)
-            return Err(CmdErr::new(cmd_err(name, args, "its answer has more than 1 MiB, and only a part of it was kept", &err)));
+            return Err(CmdErr::new(cmd_err(name, args, "the answer is larger than 1 MiB, so only part of it was kept", &err)));
         }
         end.map(|()| out).map_err(|(why, no_answer)| CmdErr { no_answer, ..CmdErr::new(cmd_err(name, args, &why, &err)) })
     }
@@ -345,21 +345,24 @@ pub enum EngineErr {
 impl std::fmt::Display for EngineErr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EngineErr::Quarantined(r) => write!(f, "engine: guest is quarantined: {r}"),
-            EngineErr::Hardware(r) => write!(f, "engine: hardware passthrough denied: {r}"),
-            EngineErr::NoPolicy => f.write_str("engine: hardware passthrough denied: no host policy is configured"),
+            EngineErr::Quarantined(r) => write!(f, "{r}"),
+            EngineErr::Hardware(r) => write!(f, "couldn't give the guest its device: {r}"),
+            EngineErr::NoPolicy => f.write_str("couldn't give the guest its device: passthrough isn't set up"),
             EngineErr::Image(e) => write!(f, "{e}"),
             EngineErr::Machine(e) => write!(f, "{e}"),
             EngineErr::Runs(g) => {
-                write!(f, "engine: a guest named {g} runs already, and nothing was changed: to start it anew, stop it first (limbo down)")
+                write!(
+                    f,
+                    "a guest named {g} is already running, so nothing was changed. To start it again, shut it down first (limbo \
+                    down)"
+                )
             }
-            EngineErr::TakenDown => {
-                f.write_str("engine: the guest was taken down while its start waited for the installation CD: no key was pressed")
-            }
+            EngineErr::TakenDown => f.write_str("the guest was shut down before the installation CD started, so no key was pressed"),
             EngineErr::Cmd(c) => f.write_str(&c.text),
             EngineErr::MayRun(why) => write!(
                 f,
-                "{why}\nengine: the guest may still run, so its network, its firewall and its disk stay: once libvirt answers, take it down again"
+                "{why}\nThe guest might still be running, so its network, firewall, and disk stay. Shut it down again when libvirt is \
+                responding"
             ),
             EngineErr::Other(s) => f.write_str(s),
         }
@@ -384,7 +387,7 @@ fn other(e: impl std::fmt::Display) -> EngineErr {
 
 /// What was done, for a hold, although its event could not be written.
 fn no_event(done: &str, e: &std::io::Error) -> EngineErr {
-    other(format!("engine: {done}, but the event could not be recorded: {}", sys::go_err(e)))
+    other(format!("{done}, but the event couldn't be recorded: {}", sys::go_err(e)))
 }
 
 fn io_other(e: std::io::Error) -> EngineErr {
@@ -430,9 +433,9 @@ pub fn load_guest(state_dir: &str, guest: &str) -> Result<Manifest, String> {
     let probe = Manifest { name: guest.to_string(), ..Manifest::default() };
     probe.validate_name()?;
     let m = manifest::load(&manifest_path(state_dir, guest))
-        .map_err(|e| format!("engine: no record of a running guest {}: {e}", gotext::quote(guest)))?;
+        .map_err(|e| format!("there's no record of a running guest {}: {e}", gotext::quote(guest)))?;
     if m.name != guest {
-        return Err(format!("engine: manifest record for {} names a different guest", gotext::quote(guest)));
+        return Err(format!("the record of {} is for another guest", gotext::quote(guest)));
     }
     Ok(m)
 }
@@ -470,18 +473,18 @@ fn open_found(at: Option<OwnedFd>) -> std::io::Result<File> {
 
 /// Root follows no link that others than root can change: they would choose what it leads to.
 fn by_their_link(key: &str, path: &str, link: &str, guest: &str) -> EngineErr {
-    let why = format!("engine: {key} {path} is found by the link {link}, which others than root can change, so nothing was started");
-    machine::Misfit::manifest(why, "name what it leads to", guest).into()
+    let why = format!("{key} {path} goes through the link {link}, which other accounts can change, so nothing was started");
+    machine::Misfit::manifest(why, "use the path that the link leads to", guest).into()
 }
 
 /// The way to a file of the manifest, as libvirt and QEMU see it: the daemon has no /home, and a /tmp of its own. There is a plain
 /// file at its end, or nothing, which is theirs to say.
 fn way_to(root: &str, key: &str, path: &str) -> Result<(sys::Way, Option<OwnedFd>), EngineErr> {
     let q = gotext::quote(path);
-    let (way, at) = sys::find(root, path)
-        .map_err(|e| other(format!("engine: {key} {q} could not be looked at, so nothing was started: {}", sys::go_err(&e))))?;
+    let (way, at) =
+        sys::find(root, path).map_err(|e| other(format!("couldn't look at {key} {q}, so nothing was started: {}", sys::go_err(&e))))?;
     if way.end.is_some_and(|kind| kind != rustix::fs::FileType::RegularFile) {
-        return Err(other(format!("engine: {key} {q} is not a plain file, so nothing was started")));
+        return Err(other(format!("{key} {q} isn't a plain file, so nothing was started")));
     }
     Ok((way, at))
 }
@@ -493,9 +496,9 @@ pub(crate) fn below_fits(root: &str, m: &Manifest, theirs: Option<String>, below
     let (mut at, mut open, mut below) = (path.clone(), theirs, below);
     for _ in 0..disk::MAX_BACKING {
         if let Some(folder) = open {
-            let why =
-                format!("engine: the image {path} lies on another one, and others than root can change {folder}, so nothing was done");
-            let change = "make one file of them (qemu-img convert -O qcow2), or keep them all where only root can change what is there";
+            let why = format!("the image {path} is based on another one, and other accounts can change {folder}, so nothing was done");
+            let change = "make a single file of them where only root can change it (qemu-img convert -O qcow2), and put its path and \
+                SHA-256 in the manifest";
             return Err(machine::Misfit::manifest(why, change, &m.name).into());
         }
         if below.is_empty() {
@@ -508,11 +511,11 @@ pub(crate) fn below_fits(root: &str, m: &Manifest, theirs: Option<String>, below
             continue;
         }
         let f = open_found(found)
-            .map_err(|e| other(format!("engine: what lies below the image {path} could not be opened: {at}: {}", sys::go_err(&e))))?;
+            .map_err(|e| other(format!("couldn't open a file that the image {path} is based on: {at}: {}", sys::go_err(&e))))?;
         // (the last one may be of another kind, which names nothing)
         below = disk::backing_of(&f).unwrap_or_default();
     }
-    Err(other(format!("engine: more than {} files lie below the image {path}", disk::MAX_BACKING)))
+    Err(other(format!("the image {path} is based on a chain of more than {} other files", disk::MAX_BACKING)))
 }
 
 impl Engine {
@@ -610,7 +613,7 @@ impl Engine {
 
     fn not_held(&self, g: &str) -> Result<(), EngineErr> {
         let Some(rec) = self.holds.as_ref().and_then(|h| h.holding(g)) else { return Ok(()) };
-        let reason = format!("guest is quarantined ({}, {})", rec.id, rec.status);
+        let reason = format!("the guest is quarantined ({}, {})", rec.id, rec.status);
         let _ = self.events.emit(events::GATE_BLOCKED, g, detail([("reason", &reason)]));
         Err(EngineErr::Quarantined(reason))
     }
@@ -680,7 +683,7 @@ impl Engine {
         // before the subnet: the daemon's pass gives a stopped guest's back, and a start must not go on with one it read earlier
         let _starting = self.starting(&g, true).map_err(EngineErr::Other)?;
         let Some(setting_up) = self.changing(ctx, &g).map_err(EngineErr::Other)? else {
-            return Err(EngineErr::Other(format!("engine: {g} is still being taken down: start it again when that is over")));
+            return Err(EngineErr::Other(format!("{g} is still being shut down. Start it again when that's finished")));
         };
         self.not_held(&g)?;
         // From here on a start that fails takes down what there is of the guest, and one that throws its disk away has done that before:
@@ -718,9 +721,7 @@ impl Engine {
             let r = self.teardown(ctx, &left, false);
             if self.networks(ctx)?.contains(&net) {
                 let why = r.err().map(|e| format!(": {e}")).unwrap_or_default();
-                return Err(EngineErr::Other(format!(
-                    "engine: an earlier start of {g} left its network {net}, which could not be removed{why}"
-                )));
+                return Err(EngineErr::Other(format!("an earlier start of {g} left its network {net}, and it couldn't be removed{why}")));
             }
         }
         self.note_drivers(m).map_err(blocked)?;
@@ -751,9 +752,9 @@ impl Engine {
         m.subnet = was.subnet;
         if was.json() != m.json() {
             let e = machine::Misfit {
-                why: format!("libvirt saved {g} with its memory, and its manifest or its settings are others now than when it was started"),
-                by_hand: "start it with those it had, or give up what it had in memory (limbo down)".into(),
-                instance: format!("set them back, or give up what it had in memory: limbo instance stop {g}"),
+                why: format!("libvirt saved {g} with its memory, and its manifest or settings have changed since it was started"),
+                by_hand: "start it with the settings it had then, or give up what was in its memory (limbo down)".into(),
+                instance: format!("set them back, or give up what was in its memory: limbo instance stop {g}"),
             };
             let _ = self.events.emit(events::GATE_BLOCKED, &g, detail([("reason", &e.to_string())]));
             return Err(EngineErr::Machine(e));
@@ -784,7 +785,7 @@ impl Engine {
         let Err(e) = begun else { return Ok(()) };
         match (self.saved(&Ctx::background(), m), e) {
             (Ok(true), EngineErr::Cmd(e)) => {
-                let text = format!("{}\nengine: {g} is still as libvirt saved it, with its memory; limbo down gives that up", e.text);
+                let text = format!("{}\n{g} is still saved in libvirt, with its memory (limbo down discards it)", e.text);
                 Err(EngineErr::Cmd(CmdErr { text, ..e }))
             }
             (Ok(true), e) => Err(e),
@@ -839,7 +840,7 @@ impl Engine {
             }
             self.emit(events::POLICY_APPLY, g, detail([("table", &policy::table_name(m))]))?;
             self.load_table(ctx, m, &rules)
-                .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: loading firewall rules: {}", e.text), ..e }))?;
+                .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("couldn't load the firewall rules: {}", e.text), ..e }))?;
             self.open_host_firewall(ctx, m)?;
             self.virsh(ctx, &["define", &dom_path])?;
             if m.uefi() {
@@ -886,9 +887,9 @@ impl Engine {
             if Instant::now() >= by || ctx.done() {
                 let s = self.uefi.starts_cd.as_secs();
                 return Err(EngineErr::Other(match said {
-                    Err(e) => format!("engine: the firmware's messages could not be read in {log} within {s} s: {}", sys::go_err(&e)),
+                    Err(e) => format!("couldn't read the firmware's messages in {log} within {s} seconds: {}", sys::go_err(&e)),
                     Ok(_) => format!(
-                        "engine: the firmware did not start the installation CD {} within {s} s: is it Windows' own, for a 64-bit PC?",
+                        "the installation CD {} didn't start within {s} seconds. It might not be a Windows CD for 64-bit PCs",
                         m.windows.iso
                     ),
                 }));
@@ -917,7 +918,7 @@ impl Engine {
                 _ => return Err(EngineErr::TakenDown),
             }
         }
-        Err(EngineErr::Other("engine: the guest stopped by itself before the firmware had started the installation CD".into()))
+        Err(EngineErr::Other("the guest shut itself down before the installation CD started".into()))
     }
 
     /// QEMU and swtpm may pass through the folder of the disk's machine from now on. Every swtpm runs as one account, and a guest
@@ -945,9 +946,9 @@ impl Engine {
         let at_stake = m.uefi() || self.disks(&m.name).iter().any(|d| machine::exists(&machine::dir(d)));
         if at_stake && self.defined(ctx, m) {
             return Err(machine::Misfit {
-                why: format!("a guest named {} is there already: it stopped and was not taken down", m.name),
-                by_hand: "take it down first (limbo down)".into(),
-                instance: format!("limbo instance stop {}", m.name),
+                why: format!("there's already a guest named {}: it stopped, but wasn't shut down completely", m.name),
+                by_hand: "shut it down completely first (limbo down)".into(),
+                instance: format!("run limbo instance stop {}", m.name),
             });
         }
         machine::fits(&self.state_dir, m, &self.uefi, true)
@@ -973,16 +974,16 @@ impl Engine {
         }
         if m.one_time_key {
             return layer::close_with_its_guest(&*self.runner, &m.name).map_err(|e| {
-                EngineErr::Cmd(CmdErr { text: format!("engine: the key of {}'s disk would outlive the guest: {}", m.name, e.text), ..e })
+                EngineErr::Cmd(CmdErr { text: format!("the key of {}'s disk would stay after the guest is gone: {}", m.name, e.text), ..e })
             });
         }
         let Some(folder) = files.shown else { return Ok(()) };
         let why = match (self.uefi.shows)(&dom) {
             Ok(shown) if shown == folder => return self.virsh(ctx, &["resume", &dom]),
             Ok(_) => "another folder was put in its place".into(),
-            Err(e) => format!("what the guest would see could not be looked at: {}", sys::go_err(&e)),
+            Err(e) => format!("couldn't check what the guest would see: {}", sys::go_err(&e)),
         };
-        let e = other(format!("engine: exchange_dir {}: {why}, so the guest did not run", m.exchange_dir));
+        let e = other(format!("exchange_dir {}: {why}, so the guest didn't run", m.exchange_dir));
         let _ = self.events.emit(events::GATE_BLOCKED, &m.name, detail([("reason", &e.to_string())]));
         Err(e)
     }
@@ -999,10 +1000,11 @@ impl Engine {
         let known = if !machine::exists(&disk) {
             None
         } else if let Some(uuid) = machine::uuid(&disk).map_err(|why| {
-            let why = format!("engine: the UUID that {} had until now cannot be read, so nothing was started: {why}", m.name);
+            let why = format!("couldn't read the UUID that {} had until now, so nothing was started: {why}", m.name);
             machine::Misfit::either(
                 why,
-                "write it into that file, or delete the file: the guest gets a new one then, and Windows may ask for its activation",
+                "write it into that file, or delete the file. If you delete it, the guest gets a new UUID, and Windows might ask \
+                you to activate it again",
             )
         })? {
             Some(uuid)
@@ -1097,13 +1099,13 @@ impl Engine {
                     "qemu-img",
                     &s(&["create", "-u", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", overlay, &files.size.to_string()]),
                 )
-                .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: creating the guest's overlay: {}", e.text), ..e }))?;
+                .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("couldn't create the guest's disk: {}", e.text), ..e }))?;
         }
         if m.disk_gb > 0 {
             let alone = disk::source(&[overlay], true);
             self.runner.run(ctx, "", "qemu-img", &s(&["resize", &alone, &format!("{}G", m.disk_gb)])).map_err(|e| {
                 EngineErr::Cmd(CmdErr {
-                    text: format!("engine: growing the guest's disk to {} GiB (a disk can only grow): {}", m.disk_gb, e.text),
+                    text: format!("couldn't make the guest's disk {} GiB large (a disk can only get bigger): {}", m.disk_gb, e.text),
                     ..e
                 })
             })?;
@@ -1115,9 +1117,9 @@ impl Engine {
     fn prepare_layer(&self, ctx: &Ctx, m: &Manifest, file: &str, image: i64) -> Result<(), EngineErr> {
         let size = if m.disk_gb > 0 { m.disk_gb << 30 } else { image };
         if size < image {
-            return Err(EngineErr::Other(format!("engine: disk_gb {} is less than the image has (a disk can only grow)", m.disk_gb)));
+            return Err(EngineErr::Other(format!("disk_gb {} is smaller than the image (a disk can only get bigger)", m.disk_gb)));
         }
-        let failed = |e: CmdErr| EngineErr::Cmd(CmdErr { text: format!("engine: creating the guest's encrypted layer: {}", e.text), ..e });
+        let failed = |e: CmdErr| EngineErr::Cmd(CmdErr { text: format!("couldn't create the guest's encrypted disk: {}", e.text), ..e });
         let device = layer::open(&*self.runner, ctx, &self.kernel, file, &m.name, size as u64).map_err(failed)?;
         let create = ["create", "-u", "-f", "qcow2", "-b", &m.image.path, "-F", "qcow2", &device, &size.to_string()];
         self.runner.run(ctx, "", "qemu-img", &s(&create)).map_err(failed)
@@ -1189,7 +1191,7 @@ impl Engine {
             if step[0] == "undefine" {
                 // (the guest stays in libvirt then, off, and the next stop or start takes it from there)
                 if let Err(e) = self.save_known(ctx, m) {
-                    errs.push(format!("engine: the UUID of {} could not be written down, so libvirt keeps the guest: {e}", m.name));
+                    errs.push(format!("couldn't save the UUID of {}, so the guest stays in libvirt: {e}", m.name));
                     had = true;
                     continue;
                 }
@@ -1227,7 +1229,7 @@ impl Engine {
         disks.iter().for_each(|d| machine::remove_log(d));
         // (by its device and not by the manifest, whose record can be gone)
         if let Err(e) = layer::close(&*self.runner, &self.kernel, &m.name) {
-            errs.push(format!("engine: the key of {}'s disk is still in memory: {}", m.name, e.text));
+            errs.push(format!("the key of {}'s disk is still in memory: {}", m.name, e.text));
         }
         if m.disposable {
             for r in [self.discard_overlay(m), self.discard_machine(m)] {
@@ -1239,7 +1241,7 @@ impl Engine {
         }
         if let Err(e) = self.with_table(m, || self.runner.run(ctx, "", "nft", &s(&["delete", "table", "inet", &policy::table_name(m)]))) {
             if tables::has_owner(&e.text) {
-                errs.push(format!("engine: {} is off, and its firewall table stays until its next start or stop: {}", m.name, e.text));
+                errs.push(format!("{} is off, but its firewall table stays until its next start or stop: {}", m.name, e.text));
             } else if !no_such_table(&e) {
                 errs.push(e.text);
             }
@@ -1289,9 +1291,7 @@ impl Engine {
 
     fn note_driver(&self, m: &Manifest, anew: bool) -> Result<(), EngineErr> {
         let Some(h) = self.hardware.as_ref().filter(|_| !m.devices.pci().is_empty()) else { return Ok(()) };
-        h.note(m, anew).map_err(|e| {
-            other(format!("engine: which driver the guest's device has could not be written down, so nothing was started: {e}"))
-        })
+        h.note(m, anew).map_err(|e| other(format!("couldn't save which driver the guest's device has, so nothing was started: {e}")))
     }
 
     /// `had`: libvirt had this guest until now ([`Policy::settle`]).
@@ -1308,7 +1308,7 @@ impl Engine {
         for args in hostfw::ufw_open_mode(&virt::bridge_name(m), &m.network.mode) {
             if let Err(e) = self.runner.run(ctx, "", "ufw", &args) {
                 return Err(EngineErr::Cmd(CmdErr {
-                    text: format!("engine: opening the bridge in the host firewall (ufw {}): {}", args.join(" "), e.text),
+                    text: format!("couldn't let the guest's network through the firewall (ufw {}): {}", args.join(" "), e.text),
                     ..e
                 }));
             }
@@ -1339,7 +1339,9 @@ impl Engine {
             return Ok(());
         }
         match &self.sinkhole {
-            None => Err("network mode sinkhole needs limbo serve, which runs the sinkhole's responder for the guest's whole life: start the guest as a sample or validation run, or from the Settings page".into()),
+            None => Err("network mode sinkhole only works through Limbo's service, which runs the sinkhole for as long as the guest is \
+                on. Start the guest in Settings, or as a sample or validation run"
+                .into()),
             Some(sh) => sh.ready(),
         }
     }
@@ -1364,16 +1366,14 @@ impl Engine {
                 return Err(by_their_link(key, path, &link, &m.name));
             }
             let Some(folder) = way.open else { continue };
-            let f = open_found(at).map_err(|e| {
-                other(format!("engine: {key} {} could not be opened, so nothing was started: {}", gotext::quote(path), sys::go_err(&e)))
-            })?;
+            let f = open_found(at)
+                .map_err(|e| other(format!("couldn't open {key} {}, so nothing was started: {}", gotext::quote(path), sys::go_err(&e))))?;
             if !for_a_guest(&f) {
                 let why = format!(
-                    "engine: {key} {path} is not for everybody to read and does not look like a CD, and others than root can change \
-                     {folder}, so nothing was started"
+                    "not everyone can read {key} {path}, it doesn't look like a CD, and other accounts can change {folder}, so nothing \
+                    was started"
                 );
-                let what =
-                    "if the guest may have it, let everybody read it (chmod a+r), or keep it where only root can change what is there";
+                let what = "if the guest may have it, let everyone read it (chmod a+r), or keep it where only root can change the files";
                 return Err(machine::Misfit::either(why, what).into());
             }
             files.given.push((name, f));
@@ -1391,23 +1391,23 @@ impl Engine {
     /// ([`Engine::begin`]), and shown with the rights of who has that say alone ([`crate::share`]).
     fn share_fits(&self, m: &Manifest) -> Result<Option<(u64, u64)>, EngineErr> {
         let dir = &m.exchange_dir;
-        let failed = |why: &str| other(format!("engine: exchange_dir {} {why}, so nothing was started", gotext::quote(dir)));
-        let (way, at) = sys::find(&self.uefi.root, dir).map_err(|e| failed(&format!("could not be looked at ({})", sys::go_err(&e))))?;
+        let failed = |why: &str| other(format!("exchange_dir {} {why}, so nothing was started", gotext::quote(dir)));
+        let (way, at) = sys::find(&self.uefi.root, dir).map_err(|e| failed(&format!("couldn't be checked ({})", sys::go_err(&e))))?;
         if let Some(link) = way.link {
             return Err(by_their_link("exchange_dir", dir, &link, &m.name));
         }
         if way.who.is_none() {
             return Ok(None);
         }
-        let at = at.filter(|_| way.end == Some(rustix::fs::FileType::Directory)).ok_or_else(|| failed("is not a folder"))?;
-        let st = rustix::fs::fstat(&at).map_err(|e| failed(&format!("could not be looked at ({})", sys::go_err(&e.into()))))?;
+        let at = at.filter(|_| way.end == Some(rustix::fs::FileType::Directory)).ok_or_else(|| failed("isn't a folder"))?;
+        let st = rustix::fs::fstat(&at).map_err(|e| failed(&format!("couldn't be checked ({})", sys::go_err(&e.into()))))?;
         Ok(Some((st.st_dev, st.st_ino)))
     }
 
     /// What a start needs of the image that was just proven, and that is still open here. Where others can put another file in its place
     /// (`theirs`: in which folder) QEMU gets this one.
     fn image_fits(&self, m: &Manifest, image: File, theirs: Option<String>, files: &mut Files) -> Result<(), EngineErr> {
-        let not = |why: String| other(format!("engine: the image {} cannot be used, so nothing was started: {why}", m.image.path));
+        let not = |why: String| other(format!("couldn't use the image {}, so nothing was started: {why}", m.image.path));
         files.size = disk::size_of(&image).map_err(not)?;
         let below = disk::backing_of(&image).map_err(not)?;
         files.alone = below.is_empty();
@@ -1426,7 +1426,7 @@ impl Engine {
             return Ok(());
         }
         if let Some(folder) = way_to(&self.uefi.root, "console_log", &m.console_log)?.0.open {
-            let why = format!("engine: root writes console_log {}, and others than root can change {folder}", m.console_log);
+            let why = format!("root writes console_log {}, and other accounts can change {folder}", m.console_log);
             return Err(machine::Misfit::manifest(why, machine::A_PLACE, &m.name).into());
         }
         Ok(())
@@ -1439,14 +1439,20 @@ impl Engine {
         let own = sys::join(&[&self.exchange_root, &m.name]);
         if self.exchange_root.is_empty() || m.exchange_dir != own {
             return Err(format!(
-                "exchange_dir {} is writable for the guest, but a guest may only write to its own outbox {own}, where nothing reaches a person before ClamAV has scanned it (limbo exchange take)",
+                "the guest can write to exchange_dir {}, but a guest may only write to its own outbox {own}. From there, files only \
+                reach you after a virus scan (limbo exchange take)",
                 m.exchange_dir
             ));
         }
         exchange::prepare(&self.exchange_root, &m.name)?;
         match sys::mount_nosuid_nodev(&m.exchange_dir) {
             Err(e) => Err(format!("exchange_dir {}: {}", m.exchange_dir, sys::go_err(&e))),
-            Ok(false) => Err(format!("exchange_dir {} is writable for the guest but its mount allows setuid programs and device nodes: put it on a mount with nosuid,nodev (for example a bind mount of the folder onto itself with those options), or make the share read-only", m.exchange_dir)),
+            Ok(false) => Err(format!(
+                "the guest can write to exchange_dir {}, but that mount allows setuid programs and device nodes. \
+                Mount it with nosuid,nodev (for example, bind mount the folder onto itself with those options), or make the share \
+                read-only",
+                m.exchange_dir
+            )),
             Ok(true) => Ok(()),
         }
     }
@@ -1459,7 +1465,7 @@ impl Engine {
         match self.close_firewall(ctx, m) {
             Err(EngineErr::Cmd(e)) => {
                 let text = match self.link_down(ctx, m) {
-                    Ok(()) => format!("{}; its network link is down instead", e.text),
+                    Ok(()) => format!("{}. Its network was turned off instead", e.text),
                     Err(also) => format!("{}; {also}", e.text),
                 };
                 Err(EngineErr::Cmd(CmdErr { text, ..e }))
@@ -1472,7 +1478,7 @@ impl Engine {
         let rules = policy::nft_restrict(m).map_err(other)?;
         let log_err = self.events.emit(events::POLICY_RESTRICT, &m.name, detail([("table", &policy::table_name(m))]));
         self.load_table(ctx, m, &rules)
-            .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: restricting {}: {}", m.name, e.text), ..e }))?;
+            .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("couldn't restrict {}: {}", m.name, e.text), ..e }))?;
         log_err.map_err(|e| no_event(&format!("the firewall of {} is closed", m.name), &e))
     }
 
@@ -1481,11 +1487,17 @@ impl Engine {
         let closed = self.close_firewall(ctx, m);
         let logged = self.events.emit(events::LINK_DOWN, &m.name, detail([("interface", &virt::tap_name(m))]));
         let down = self.set_link_down(ctx, m);
-        let mut errs: Vec<EngineErr> =
-            [closed, down, logged.map_err(|e| no_event(&format!("the network link of {} was told to go down", m.name), &e))]
-                .into_iter()
-                .filter_map(Result::err)
-                .collect();
+        let mut errs: Vec<EngineErr> = [
+            closed,
+            down,
+            logged.map_err(|e| {
+                // (whether it is off is what `down` says)
+                other(format!("couldn't record the event for turning off the network of {}: {}", m.name, sys::go_err(&e)))
+            }),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
         match errs.len() {
             0 | 1 => errs.pop().map_or(Ok(()), Err),
             _ => Err(other(errs.iter().map(EngineErr::to_string).collect::<Vec<_>>().join("; "))),
@@ -1494,7 +1506,7 @@ impl Engine {
 
     pub(crate) fn set_link_down(&self, ctx: &Ctx, m: &Manifest) -> Result<(), EngineErr> {
         self.virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "down"])
-            .map_err(|e| EngineErr::Other(format!("engine: taking link down for {}: {e}", m.name)))
+            .map_err(|e| EngineErr::Other(format!("couldn't turn off the network of {}: {e}", m.name)))
     }
 
     /// Takes the guest's network down, also when that cannot be written down.
@@ -1516,7 +1528,7 @@ impl Engine {
         let rules = policy::nft_release(m).map_err(other)?;
         self.emit(events::POLICY_RELEASE, &m.name, detail([("table", &policy::table_name(m))]))?;
         self.load_table(ctx, m, &rules)
-            .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("engine: releasing {}: {}", m.name, e.text), ..e }))?;
+            .map_err(|e| EngineErr::Cmd(CmdErr { text: format!("couldn't lift the restrictions of {}: {}", m.name, e.text), ..e }))?;
         self.emit(events::LINK_UP, &m.name, detail([("interface", &virt::tap_name(m))]))?;
         self.virsh(ctx, &["domif-setlink", &virt::domain_name(m), &virt::tap_name(m), "up"])
     }
@@ -1580,7 +1592,7 @@ impl Engine {
         match rec.status.as_str() {
             quarantine::STATUS_DANGEROUS => {}
             quarantine::STATUS_OPEN => return Ok(None),
-            _ => return Err(format!("engine: the throwaway disk of {} stays, it may be evidence: {}", m.name, rec.id)),
+            _ => return Err(format!("the throwaway disk of {} stays, because it might be evidence: {}", m.name, rec.id)),
         }
         let dir = sys::join(&[&self.state_dir, "evidence"]);
         sys::mkdir_all(&dir, 0o700).map_err(|e| sys::go_path_error("mkdir", &dir, &e))?;
@@ -1677,7 +1689,7 @@ impl Engine {
         let ask = ctx.with_timeout(ASK_LIBVIRT);
         let out =
             self.runner.output(&ask, "virsh", &s(&["-c", CONNECT, "list", "--name"])).map_err(|e| match ask.done() && !ctx.done() {
-                true => CmdErr { text: format!("virsh -c {CONNECT} list --name: no answer within {} s", ASK_LIBVIRT.as_secs()), ..e },
+                true => CmdErr { text: format!("virsh -c {CONNECT} list --name: no response within {} s", ASK_LIBVIRT.as_secs()), ..e },
                 false => e,
             })?;
         Ok(out.split('\n').map(gotext::trim_space).filter(|n| !n.is_empty()).map(String::from).collect())
@@ -1692,10 +1704,11 @@ fn place(guest: &str) -> u32 {
 /// A persistent guest's kept overlay must be based on the manifest's image, and hold its content itself. QEMU's account writes the
 /// overlay, its header included, and root's qemu-img opens the files which that names.
 pub(crate) fn kept_overlay_on(overlay: &str, base: &str) -> Result<(), String> {
-    let failed = |e: String| format!("engine: reading the guest's own disk {overlay}: {e}");
+    let failed = |e: String| format!("couldn't read the guest's own disk {overlay}: {e}");
     if disk::data_elsewhere(overlay).map_err(failed)? {
         return Err(format!(
-            "engine: the guest's own disk {overlay} says that its content is in another file, which Limbo's disks never do, and that file is not opened"
+            "the guest's own disk {overlay} says that its content is in another file. Limbo's disks never do that, so the file wasn't \
+            opened"
         ));
     }
     let b = disk::backing_file(overlay).map_err(failed)?;
@@ -1707,7 +1720,8 @@ pub(crate) fn kept_overlay_on(overlay: &str, base: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "engine: the guest's own disk {overlay} is based on {}, but its manifest names {base}; put that image back in the manifest, or free the guest's space (its own disk) to start again from the manifest's image",
+        "the guest's own disk {overlay} is based on {}, but its manifest names {base}. Put that image back in the manifest, or free up \
+        the guest's space to start over from the manifest's image (this deletes the guest's own disk)",
         gotext::quote(&b)
     ))
 }
@@ -1800,7 +1814,7 @@ mod tests {
         };
         assert_eq!(says(KEPT - 1), Ok(KEPT - 1));
         let e = says(KEPT + 1).unwrap_err();
-        assert!(e.contains("its answer has more than 1 MiB"), "{e}");
+        assert!(e.contains("the answer is larger than 1 MiB"), "{e}");
     }
 
     /// LIM-62: a libvirt that takes the question and never answers it holds up nobody for longer than that. A start that was stopped
@@ -1824,7 +1838,7 @@ mod tests {
         }
         let eng = Engine::new(Arc::new(Hangs), Arc::new(events::Recorder::default()), "/nonexistent");
         let late = eng.running_domains(&Ctx::background()).unwrap_err().text;
-        assert_eq!(late, "virsh -c qemu:///system list --name: no answer within 1 s");
+        assert_eq!(late, "virsh -c qemu:///system list --name: no response within 1 s");
         let (ctx, stop) = Ctx::background().with_cancel();
         stop.store(true, Ordering::SeqCst);
         assert_eq!(eng.running_domains(&ctx).unwrap_err().text, "ended");
@@ -1854,7 +1868,7 @@ mod tests {
             wait_limited(ctx, limit, &mut std::process::Command::new("sh").args(["-c", sh]).spawn().unwrap()).unwrap()
         };
         let (none, soon) = (Ctx::background(), Some(Duration::from_millis(1100)));
-        assert_eq!(ended(&none, soon, "exec sleep 30"), Err(("no answer within 1 s".into(), true)));
+        assert_eq!(ended(&none, soon, "exec sleep 30"), Err(("no response within 1 s".into(), true)));
         // the caller's own end is told as before
         assert_eq!(ended(&none.with_timeout(Duration::from_millis(50)), soon, "exec sleep 30"), Err(("signal: killed".into(), true)));
         assert!(t.elapsed() < Duration::from_secs(15));
@@ -1948,7 +1962,7 @@ mod tests {
         let mut m = manifest::parse(doc.as_bytes()).unwrap();
         // the command line's engine has no responders
         let err = e.up(&Ctx::background(), &mut m).unwrap_err().to_string();
-        assert!(err.contains("needs limbo serve"), "{err}");
+        assert!(err.contains("only works through Limbo's service"), "{err}");
         // the daemon's, without the account
         let mut sh = sinkhole::Service::new(rec.clone());
         sh.account = Some("limbo-no-such-account-x".into());

@@ -79,7 +79,7 @@ fn tempdir(tag: &str) -> String {
 
 #[test]
 fn hostpolicy_matches_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     for c in fixture("hostpolicy") {
         let sc = &c["in"];
         let name = s(&sc["name"]);

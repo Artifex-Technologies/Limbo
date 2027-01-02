@@ -13,7 +13,7 @@ fn st(b: &[u8]) -> String {
 
 #[test]
 fn client_pieces_match_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     for c in fixture("cliclient") {
         let i = &c["in"];
         let o = &c["out"];

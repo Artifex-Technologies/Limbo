@@ -221,7 +221,9 @@ impl Viewer {
         };
         let v = gojson::unmarshal(&text, Viewer::default(), "viewer").map_err(|e| format!("{file}: {}", e.0))?;
         if v.format != FORMAT || !v.image.path.starts_with('/') {
-            return Err(format!("{file} is not one that this limbo reads: sudo limbo viewer remove, then limbo viewer setup"));
+            return Err(format!(
+                "this version of Limbo can't read {file}. To start over: sudo limbo viewer remove, then limbo viewer setup"
+            ));
         }
         Ok(Some(v))
     }

@@ -77,8 +77,23 @@ impl Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}. Remedy: {}", self.code, self.message, self.remedy)
+        write!(f, "{}: {}", self.code, and_then(&self.message, &self.remedy))
     }
+}
+
+/// What happened and what to do about it, as the two sentences that a person reads.
+pub fn and_then(what: &str, remedy: &str) -> String {
+    if remedy.is_empty() {
+        what.into()
+    } else {
+        format!("{what}. {}", capital(remedy))
+    }
+}
+
+/// The text with its first letter as a capital one.
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
 /// The audit log's detail: strings only, written with sorted keys (Go's map order in JSON).

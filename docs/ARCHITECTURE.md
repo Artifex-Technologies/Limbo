@@ -347,7 +347,7 @@ Limbo is built and tested against Linux guests first. Nothing in the repo
 downloads, bundles or installs Windows. The Windows backend path is implemented
 behind a check: a Windows guest can be created only from a user-supplied ISO
 and product key/license that the user points Limbo at; if absent, `limbo`
-reports "Windows guest not configured" and does nothing else. Windows-specific
+reports "the Windows guest isn't set up" and does nothing else. Windows-specific
 code is written but cannot be exercised end to end until the user provides
 those, and it will be labelled **unverified** until then.
 

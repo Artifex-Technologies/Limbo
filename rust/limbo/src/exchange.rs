@@ -112,19 +112,19 @@ fn refuse(status: u16, code: &str, remedy: &str, msg: String) -> Refusal {
 }
 
 fn busy(why: String) -> Refusal {
-    refuse(503, "busy", "try again when that is over", why)
+    refuse(503, "busy", "try again when that's finished", why)
 }
 
 /// Makes the outbox (and the root above it) root-only. The engine calls it before a guest with a writable share starts.
 pub fn prepare(root: &str, guest: &str) -> Result<(), String> {
     if !crate::manifest::name_ok(guest) {
-        return Err("exchange: bad guest name".into());
+        return Err("that isn't a guest's name".into());
     }
     for d in [root.to_string(), sys::join(&[root, guest])] {
         sys::mkdir_all(&d, 0o700).map_err(|e| sys::go_path_error("mkdir", &d, &e))?;
         let m = std::fs::symlink_metadata(&d).map_err(|e| sys::go_path_error("lstat", &d, &e))?;
         if !m.is_dir() {
-            return Err(format!("exchange: {d} is not a folder"));
+            return Err(format!("{d} isn't a folder"));
         }
         sys::chmod(&d, 0o700).map_err(|e| sys::go_path_error("chmod", &d, &e))?;
     }
@@ -179,11 +179,16 @@ impl Service {
 
     fn open(&self, guest: &str) -> Result<OwnedFd, Refusal> {
         if !crate::manifest::name_ok(guest) {
-            return Err(refuse(404, "not_found", "give a guest's name", format!("there is no guest named {}", gotext::quote(guest))));
+            return Err(refuse(
+                404,
+                "not_found",
+                "check the guest's name",
+                format!("couldn't find a guest named {}", gotext::quote(guest)),
+            ));
         }
         let dir = self.outbox(guest);
         let no_outbox =
-            || refuse(404, "not_found", "turn on the guest's shared folder first", format!("guest {} has no outbox", gotext::quote(guest)));
+            || refuse(404, "not_found", "turn on the guest's shared folder first", format!("{} has no outbox", gotext::quote(guest)));
         match std::fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() => {}
             _ => return Err(no_outbox()),
@@ -237,7 +242,7 @@ impl Service {
     /// The place of one more file for an account, to be held until the file has reached it.
     pub fn turn(&self, uid: Option<u32>) -> Result<Turn, Refusal> {
         let whose = format!("account {uid:?}");
-        self.turns.begin(whose, MAX_OF_ACCOUNT).ok_or_else(|| busy(format!("your account takes out {MAX_OF_ACCOUNT} files already")))
+        self.turns.begin(whose, MAX_OF_ACCOUNT).ok_or_else(|| busy(format!("your account is already taking out {MAX_OF_ACCOUNT} files")))
     }
 
     /// Copies one file out of the outbox, scans the copy, and returns it if ClamAV finds nothing. One at a time for each guest: nobody
@@ -247,24 +252,29 @@ impl Service {
             return Err(refuse(
                 400,
                 "bad_request",
-                "use a path exactly as the listing shows it",
-                "that is not a file name in the outbox".into(),
+                "use the path exactly as it's listed",
+                "that isn't the name of a file in the outbox".into(),
             ));
         };
         let root = self.open(guest)?;
         let _turn = self
             .turns
             .begin(format!("guest {guest}"), 1)
-            .ok_or_else(|| busy(format!("another file is being taken out of {guest}'s outbox")))?;
+            .ok_or_else(|| busy(format!("another file is already being taken out of {guest}'s outbox")))?;
         let src = beneath(&root, &p, OFlags::RDONLY | OFlags::NONBLOCK)
-            .map_err(|_| refuse(404, "not_found", "list the outbox again", format!("there is no such file in {guest}'s outbox")))?;
+            .map_err(|_| refuse(404, "not_found", "list the outbox again", format!("couldn't find that file in {guest}'s outbox")))?;
         let mut src = std::fs::File::from(src);
         let md = src.metadata();
         if !md.as_ref().is_ok_and(|m| m.is_file()) {
-            return Err(refuse(400, "not_a_file", "only plain files can be taken out", "that is not a plain file".into()));
+            return Err(refuse(400, "not_a_file", "choose a file, not a folder or anything else", "that isn't a plain file".into()));
         }
         if md.map(|m| m.len() as i64).unwrap_or(0) > MAX_FILE_BYTES {
-            return Err(refuse(413, "too_large", "split it inside the guest", format!("the file is larger than {MAX_FILE_BYTES} bytes")));
+            return Err(refuse(
+                413,
+                "too_large",
+                "split the file inside the guest",
+                format!("the file is larger than {MAX_FILE_BYTES} bytes"),
+            ));
         }
         let internal = |e: std::io::Error| Refusal::new(Some(500), "internal", "", sys::go_err(&e));
         for d in [&self.scratch, &self.held] {
@@ -286,20 +296,20 @@ impl Service {
                 n += k as i64;
             }
             if n > MAX_FILE_BYTES {
-                return Err(std::io::Error::other("the file grew past the limit while it was copied"));
+                return Err(std::io::Error::other("the file got too large while it was being copied"));
             }
             Ok(())
         })();
         if let Err(e) = copied {
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(refuse(500, "copy_failed", "try again", format!("copying the file failed: {}", sys::go_err(&e))));
+            return Err(refuse(500, "copy_failed", "try again", format!("couldn't copy the file: {}", sys::go_err(&e))));
         }
         let sum = sys::hex(&h.finalize());
         detail.insert("path".into(), clip(&p, 200));
         detail.insert("sha256".into(), sum.clone());
         detail.insert("size".into(), n.to_string());
         let scanned = match &self.scanner {
-            None => Err("no scanner configured".to_string()),
+            None => Err("no virus scanner is set up".to_string()),
             Some(s) => s.scan(&tmp_path),
         };
         let (result, sig) = match scanned {
@@ -311,8 +321,8 @@ impl Service {
                 return Err(refuse(
                     503,
                     "scanner_unavailable",
-                    "make sure ClamAV works ('clamscan --version'; its database is updated by freshclam), then try again",
-                    "the file could not be scanned, so it stays in the outbox".into(),
+                    "check that ClamAV works (clamscan --version) and has its database (freshclam downloads it), then try again",
+                    "couldn't scan the file for viruses, so it stays in the outbox".into(),
                 ));
             }
         };
@@ -327,14 +337,14 @@ impl Service {
             return Err(refuse(
                 409,
                 "infected",
-                "nothing to do: it is held, and Heimdall can take it into its quarantine",
-                format!("ClamAV knows this file ({}); it was held and not handed out", clip(&sig, 120)),
+                "you don't need to do anything",
+                format!("a virus scan found something in the file ({}), so it was held back", clip(&sig, 120)),
             ));
         }
         detail.insert("scan".into(), CLEAN.into());
         if let Err(e) = self.emit(EVENT_FILE, guest, detail) {
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(Refusal::new(Some(500), "internal", "", format!("cannot record the file in the audit log: {}", sys::go_err(&e))));
+            return Err(Refusal::new(Some(500), "internal", "", format!("couldn't record the file in the audit log: {}", sys::go_err(&e))));
         }
         if let Err(e) = tmp.seek(std::io::SeekFrom::Start(0)) {
             let _ = std::fs::remove_file(&tmp_path);
@@ -409,7 +419,7 @@ impl Scanner for ClamAV {
             }
         }
         if last.is_empty() {
-            last = "no ClamAV scanner found".into();
+            last = "couldn't find a ClamAV scanner".into();
         }
         Err(last)
     }
@@ -431,7 +441,7 @@ fn says(ctx: &Ctx, argv: &[&str]) -> Result<(String, String), String> {
     })?;
     let (st, killed) = engine::wait_ctx(ctx, &mut child).map_err(failed)?;
     if killed {
-        return Err("it did not end in its time".into());
+        return Err("the scan took too long".into());
     }
     let said = said.join().unwrap_or_default();
     if st.success() {
@@ -459,7 +469,7 @@ mod tests {
         assert_eq!(ClamAV::default().within, Duration::from_secs(600));
         let t = std::time::Instant::now();
         let ask = |ms: u64, sh: &str| says(&Ctx::background().with_timeout(Duration::from_millis(ms)), &["sh", "-c", sh]);
-        assert_eq!(ask(300, "echo '/x: OK'; exec sleep 30"), Err("it did not end in its time".into()));
+        assert_eq!(ask(300, "echo '/x: OK'; exec sleep 30"), Err("the scan took too long".into()));
         assert!(t.elapsed() < Duration::from_secs(15));
         assert_eq!(ask(20_000, "echo '/x: OK'"), Ok((CLEAN.into(), String::new())));
         assert_eq!(ask(20_000, "echo '/x: Eicar: Test FOUND'; exit 1"), Ok((INFECTED.into(), "Eicar: Test".into())));

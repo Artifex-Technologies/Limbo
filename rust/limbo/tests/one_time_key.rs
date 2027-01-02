@@ -204,7 +204,7 @@ fn the_disk_has_the_size_that_was_asked_for() {
     assert!(std::fs::metadata(h.layer()).unwrap().len() > 20 << 30);
     eng.down(&Ctx::background(), &m).unwrap();
     m.disk_gb = 9;
-    assert!(eng.up(&Ctx::background(), &mut m).unwrap_err().to_string().contains("a disk can only grow"));
+    assert!(eng.up(&Ctx::background(), &mut m).unwrap_err().to_string().contains("a disk can only get bigger"));
     assert_eq!(h.there(), (false, false));
 }
 
@@ -217,7 +217,7 @@ fn only_a_throwaway_linux_guest_without_files_here_can_have_one() {
         format!(r#"{whole},"exchange_dir":"/srv/x""#),
         format!(r#"{whole},"console_log":"/var/log/x""#),
     ] {
-        assert!(manifest::parse(text("/i", &more).as_bytes()).unwrap_err().contains("one_time_key is for"), "{more}");
+        assert!(manifest::parse(text("/i", &more).as_bytes()).unwrap_err().contains("one_time_key only works for"), "{more}");
     }
     assert!(manifest::parse(text("/i", whole).replace("linux", "windows").as_bytes()).is_err());
 }
