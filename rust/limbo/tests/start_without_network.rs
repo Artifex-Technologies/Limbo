@@ -303,7 +303,7 @@ fn the_cli_asks_for_a_start_without_network() {
             err: &mut err,
         };
         match limbo::cli::commands::run("instance", &args, &mut io).unwrap() {
-            Err(limbo::cli::commands::Fail::Msg(m)) => assert_eq!(m, "--no-network goes with start", "{sub}"),
+            Err(limbo::cli::commands::Fail::Msg(m)) => assert_eq!(m, "--no-network only works with start", "{sub}"),
             _ => panic!("{sub}: --no-network was taken"),
         }
     }

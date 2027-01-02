@@ -1,17 +1,15 @@
 post_install() {
-	echo "==> Limbo is installed, but its runtime (libvirt, QEMU, ...) is not."
-	echo "    Check what is missing:   limbo doctor"
-	echo "    Install and enable it:   sudo limbo setup"
-	echo "    (If pacman reports a stale database, run: sudo pacman -Syu  first.)"
+	if ! command -v virsh >/dev/null 2>&1; then
+		echo "==> Limbo is installed, but the software it runs on (libvirt, QEMU, and others) isn't."
+		echo "    See what's missing:        limbo doctor"
+		echo "    Install and turn it on:    sudo limbo setup"
+		echo "    If pacman says its database is out of date, run this first:  sudo pacman -Syu"
+	fi
 	start_image_timer
 }
 
 post_upgrade() {
-	if ! command -v virsh >/dev/null 2>&1; then
-		post_install
-	else
-		start_image_timer
-	fi
+	post_install
 	rust_daemon_note
 }
 
@@ -21,12 +19,12 @@ post_upgrade() {
 # (The service itself starts anew after an update: limbo-after-update.hook.)
 rust_daemon_note() {
 	if [ -f /etc/systemd/system/limbo.service.d/rust.conf ]; then
-		echo "==> limbo.service is the Rust daemon from this package now; the hand-made drop-in can go:"
+		echo "==> limbo.service now runs the Rust service from this package. You can remove the override you made for it:"
 		echo "    sudo rm /etc/systemd/system/limbo.service.d/rust.conf && sudo systemctl daemon-reload"
 		echo "    sudo systemctl restart limbo.service && sudo rm /usr/lib/limbo/limbo-rs"
 	fi
 	if [ -e /usr/lib/limbo/limbo-go ]; then
-		echo "==> /usr/lib/limbo/limbo-go (the Go build) is used by nothing now; it can go:"
+		echo "==> Nothing uses /usr/lib/limbo/limbo-go (the old Go build) anymore. You can remove it:"
 		echo "    sudo rm /usr/lib/limbo/limbo-go"
 	fi
 }
@@ -44,6 +42,6 @@ start_image_timer() {
 # A throwaway guest runs on without Limbo, and then nothing would end it before its memory is written to the disk.
 pre_remove() {
 	if [ -d /run/systemd/system ]; then
-		systemctl stop limbo-throwaway.service || echo "==> A throwaway guest may still run: sudo virsh -c qemu:///system list"
+		systemctl stop limbo-throwaway.service || echo "==> A throwaway guest might still be running. To check: sudo virsh -c qemu:///system list"
 	fi
 }

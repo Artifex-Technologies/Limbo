@@ -127,8 +127,8 @@ impl Run<'_> {
             Outcome::NoManager => {
                 let _ = writeln!(
                     std::io::stderr(),
-                    "limbo wine: this desktop offers no Wayland security context, so it cannot keep screen capture and other \
-                     windows from the program"
+                    "limbo wine: your desktop has no Wayland security contexts, so it can't stop the app from recording the screen \
+                     or seeing other windows"
                 );
                 None
             }
@@ -137,7 +137,7 @@ impl Run<'_> {
             Outcome::Unreachable(why) => {
                 let _ = writeln!(
                     std::io::stderr(),
-                    "limbo wine: no Wayland security context for this run ({why}); the desktop's own socket is used"
+                    "limbo wine: couldn't get a Wayland security context for this run ({why}), so it uses the desktop's own socket"
                 );
                 None
             }
@@ -151,7 +151,7 @@ impl Run<'_> {
             self.via = "cli".into();
         }
         if self.log.is_none() {
-            return (1, Some("wine: no event log, so nothing was run".into()));
+            return (1, Some("wine: there's no event log, so nothing was run".into()));
         }
         let g = guest(&self.options.prefix);
         let refuse = |me: &Self, err: String| -> (i32, Option<String>) {
@@ -160,16 +160,16 @@ impl Run<'_> {
             (1, Some(err))
         };
         if rustix::process::geteuid().is_root() {
-            return refuse(self, "wine: refusing to run Windows programs as root; run limbo wine as yourself".into());
+            return refuse(self, "wine: can't run Windows apps as an administrator. Run limbo wine without sudo".into());
         }
         if !executable(BWRAP_PATH) {
             return refuse(
                 self,
-                format!("wine: bubblewrap is not installed ({BWRAP_PATH}); Limbo runs Wine only inside it: sudo pacman -S bubblewrap"),
+                format!("wine: bubblewrap isn't installed ({BWRAP_PATH}), and Limbo only runs Wine inside it: sudo pacman -S bubblewrap"),
             );
         }
         if !executable(WINE_PATH) {
-            return refuse(self, format!("wine: Wine is not installed ({WINE_PATH}): sudo pacman -S wine (or wine-staging)"));
+            return refuse(self, format!("wine: Wine isn't installed ({WINE_PATH}): sudo pacman -S wine (or wine-staging)"));
         }
         if let Err(e) = self.check() {
             return refuse(self, e);
@@ -209,7 +209,7 @@ impl Run<'_> {
         let started_at = Instant::now();
         let (id, dir) = match record::new_run_dir(&self.dirs.state, &start) {
             Ok(x) => x,
-            Err(e) => return refuse(self, format!("wine: the run folder: {e}")),
+            Err(e) => return refuse(self, format!("wine: couldn't make the run's folder: {e}")),
         };
         // the sandbox's own Wayland socket when the compositor offers one (LIM-12); it closes when the run ends
         let _wayland = self.secure_wayland(&mut s, &id);
@@ -276,12 +276,12 @@ impl Run<'_> {
             start_detail.insert("allow".into(), self.options.allow.join(","));
         }
         if let Err(e) = rec.save(&dir) {
-            return (1, Some(format!("wine: the run record could not be written, so nothing was run: {e}")));
+            return (1, Some(format!("wine: couldn't write the run's record, so nothing was run: {e}")));
         }
         if let Err(e) = self.emit(WINE_START, &g, start_detail) {
             rec.status = "not_started".into();
             let _ = rec.save(&dir);
-            return (1, Some(format!("wine: the event log could not be written, so nothing was run: {e}")));
+            return (1, Some(format!("wine: couldn't write to the event log, so nothing was run: {e}")));
         }
 
         let env = if self.options.trace { s.with_env("WINEDEBUG", TRACE_CHANNELS) } else { s.env.clone() };
@@ -321,11 +321,11 @@ impl Run<'_> {
         }
         if let Err(e) = self.emit(WINE_STOP, &g, stop) {
             if res.err.is_none() {
-                res.err = Some(format!("wine: the program ran, but its end could not be logged: {e}"));
+                res.err = Some(format!("wine: the app ran, but its end couldn't be written to the event log: {e}"));
             }
         }
         if res.err.is_none() && !res.started {
-            res.err = Some(format!("wine: the sandbox could not be set up (bwrap exit status {}; its message is above)", res.code));
+            res.err = Some(format!("wine: couldn't set up the sandbox (bwrap exit status {}; its message is above)", res.code));
         }
         if res.err.is_none() {
             res.err = save_err;
@@ -345,7 +345,7 @@ impl Run<'_> {
         }
         valid_network(&o.network)?;
         if o.network == NET_ALLOW && net::parse_list(&o.allow)?.is_empty() {
-            return Err("wine: network allow needs at least one HOST[:PORT] (for no network at all, none)".into());
+            return Err("wine: network allow needs at least one HOST[:PORT] (for no network at all, use none)".into());
         }
         if o.shares.len() > MAX_SHARES {
             return Err(format!("wine: more than {MAX_SHARES} shares"));
@@ -358,13 +358,13 @@ impl Run<'_> {
             check_share(sh, &self.host.home, &self.dirs)?;
         }
         if self.program.is_empty() {
-            return Err("wine: no program to run (limbo wine [options] -- PROGRAM [ARGS], or a profile's \"program\")".into());
+            return Err("wine: there's no app to run. Name one: limbo wine [options] -- PROGRAM [ARGS], or \"program\" in a profile".into());
         }
         if self.program.contains('/') {
             let p = self.unix_program();
             if std::fs::metadata(&p).is_ok() && !visible(&p, o, &self.dirs) {
                 return Err(format!(
-                    "wine: {p} is outside the sandbox, so Wine would not find it: share its folder read-only (--share {}) or copy it into the prefix ({})",
+                    "wine: {p} is outside the sandbox, so Wine can't find it. Share its folder read-only (--share {}), or copy it into the prefix ({})",
                     sys::dir(&p),
                     sys::join(&[&self.dirs.prefix(&o.prefix), "drive_c"])
                 ));
@@ -390,7 +390,7 @@ impl Run<'_> {
         for rel in self.dx_due() {
             if !prefix::exists(&dx::archive(&self.dirs, rel)) {
                 return Err(format!(
-                    "wine: {} {} is not on this computer yet, and a run fetches nothing: limbo wine-tools fetch {}",
+                    "wine: {} {} isn't downloaded yet. Download it first: limbo wine-tools fetch {}",
                     rel.pin.title, rel.pin.version, rel.name
                 ));
             }
@@ -462,9 +462,9 @@ impl Run<'_> {
             if !res.stopped.is_empty() {
                 return (res.code.max(1), format!("wine: stopped while setting up prefix {}", quote(name)));
             }
-            (res.code.max(1), format!("wine: setting up prefix {} ({step}) failed with exit status {}{hint}", quote(name), res.code))
+            (res.code.max(1), format!("wine: couldn't set up prefix {} ({step}): exit status {}{hint}", quote(name), res.code))
         };
-        let logged = |e: String| (1, format!("wine: the event log could not be written, so nothing was run: {e}"));
+        let logged = |e: String| (1, format!("wine: couldn't write to the event log, so nothing was run: {e}"));
         if !prefix::prefix_exists(&pfx) || prefix::exists(&creating) {
             let arch = if self.options.arch.is_empty() { ARCH_WIN64.to_string() } else { self.options.arch.clone() };
             let win = if self.options.windows.is_empty() { DEFAULT_WINDOWS.to_string() } else { self.options.windows.clone() };
@@ -483,7 +483,7 @@ impl Run<'_> {
             );
             if res.err.is_some() || res.code != 0 || !res.stopped.is_empty() || !res.started {
                 let hint = if arch == ARCH_WIN32 {
-                    "; this Wine may not make 32-bit prefixes at all (a WoW64-only build, as Arch's Wine 11 is): a 64-bit prefix runs 32-bit programs too"
+                    ". This Wine might not be able to make 32-bit prefixes at all (a WoW64-only build, such as Arch's Wine 11). A 64-bit prefix runs 32-bit apps too"
                 } else {
                     ""
                 };
@@ -503,7 +503,7 @@ impl Run<'_> {
             return Err((
                 1,
                 format!(
-                    "wine: prefix {} is {arch}, and a prefix's architecture is fixed when it is made; use another --prefix for {}",
+                    "wine: prefix {} is {arch}, and you can't change that after it's made. Use another --prefix for {}",
                     quote(name),
                     self.options.arch
                 ),
@@ -539,10 +539,10 @@ impl Run<'_> {
                 &g,
                 crate::detail([("run", id), ("step", rel.name), ("version", rel.pin.version), ("sha256", rel.pin.sha256)]),
             )
-            .map_err(|e| (1, format!("wine: the event log could not be written, so nothing was run: {e}")))?;
+            .map_err(|e| (1, format!("wine: couldn't write to the event log, so nothing was run: {e}")))?;
             let _ = writeln!(
                 std::io::stderr(),
-                "limbo wine: putting {} {} ({}) into prefix {}...",
+                "limbo wine: installing {} {} ({}) in prefix {}...",
                 rel.pin.title,
                 rel.pin.version,
                 rel.what,
@@ -551,7 +551,7 @@ impl Run<'_> {
             let unpacked = rel
                 .pin
                 .verify(&dx::archive(&self.dirs, rel))
-                .map_err(|e| format!("wine: {e}: fetch it again (limbo wine-tools fetch {})", rel.name))
+                .map_err(|e| format!("wine: {e}. Download it again: limbo wine-tools fetch {}", rel.name))
                 .and_then(|f| {
                     let dir = dx::unpack_dir(&self.dirs).map_err(|e| format!("wine: {e}"))?;
                     match dx::unpack(rel, &f, &dir) {
@@ -693,7 +693,7 @@ impl Run<'_> {
                 if !pasta_pid_file.is_empty() {
                     net::stop_pasta(&pasta_pid_file);
                 }
-                res.err = Some(if e.starts_with("wine: ") { e } else { format!("wine: starting bwrap: {e}") });
+                res.err = Some(if e.starts_with("wine: ") { e } else { format!("wine: couldn't start bwrap: {e}") });
                 return res;
             }
         };
@@ -742,7 +742,7 @@ impl Run<'_> {
                         continue;
                     }
                     res.stopped = name.into();
-                    let _ = writeln!(std::io::stderr(), "limbo wine: {name}: stopping the program (again to kill it at once)");
+                    let _ = writeln!(std::io::stderr(), "limbo wine: {name}: stopping the app (to end it right away, do it again)");
                     let _ = rustix::io::write(&stop_w, b"stop\n");
                     deadline = Some(Instant::now() + grace);
                 }
@@ -792,7 +792,7 @@ impl Run<'_> {
             let arch = if o.arch.is_empty() { ARCH_WIN64 } else { &o.arch };
             let win = if o.windows.is_empty() { DEFAULT_WINDOWS } else { &o.windows };
             out.push_str(&format!(
-                "# it does not exist yet: it would first be made {arch}, reporting Windows version {win} (wineboot --init; winecfg -v {win})\n"
+                "# it doesn't exist yet, so it would be made first: {arch}, reporting Windows version {win} (wineboot --init; winecfg -v {win})\n"
             ));
         } else if !o.windows.is_empty() {
             out.push_str(&format!("# its Windows version would be set to {} if Limbo last set another\n", o.windows));
@@ -815,7 +815,7 @@ impl Run<'_> {
         ));
         if net::user_mode(&o.network) {
             out.push_str(&format!(
-                "# network {}: a network of the sandbox's own through pasta (IPv4 only), started before the program; its filter:\n",
+                "# network {}: the sandbox's own network through pasta (IPv4 only), started before the app; its filter:\n",
                 o.network
             ));
             let entries = net::parse_list(&o.allow)?;
@@ -849,12 +849,12 @@ impl Run<'_> {
             let a = dx::archive(&self.dirs, rel);
             if prefix::exists(&a) {
                 out.push_str(&format!(
-                    "# {} {} ({}) would be put into the prefix from {a}, checked against its pinned SHA-256 {} first\n",
+                    "# {} {} ({}) would be installed in the prefix from {a}, after a check against its pinned SHA-256 {}\n",
                     rel.pin.title, rel.pin.version, rel.what, rel.pin.sha256
                 ));
             } else {
                 out.push_str(&format!(
-                    "# {} {} ({}) is not fetched yet, so the run would refuse: limbo wine-tools fetch {}\n",
+                    "# {} {} ({}) isn't downloaded yet, so the app wouldn't run. To download it: limbo wine-tools fetch {}\n",
                     rel.pin.title, rel.pin.version, rel.what, rel.name
                 ));
             }
@@ -908,12 +908,12 @@ impl Run<'_> {
 fn net_tools(network: &str, pasta: &str, nft: &str) -> Result<(), String> {
     if !executable(pasta) {
         return Err(format!(
-            "wine: network {network} runs through pasta, which is not installed ({pasta}): sudo pacman -S passt; the sandbox never falls back to another network"
+            "wine: network {network} needs pasta, which isn't installed ({pasta}): sudo pacman -S passt. The sandbox never uses another network instead"
         ));
     }
     if !executable(nft) {
         return Err(format!(
-            "wine: network {network} needs nft for the sandbox's filter, which is not installed ({nft}): sudo pacman -S nftables"
+            "wine: network {network} needs nft to filter the sandbox's network, and it isn't installed ({nft}): sudo pacman -S nftables"
         ));
     }
     Ok(())
@@ -1234,7 +1234,7 @@ mod tests {
     #[test]
     fn a_user_mode_network_needs_its_programs() {
         let e = net_tools("internet", "/nonexistent/pasta", "/usr/bin/sh").unwrap_err();
-        assert!(e.contains("pasta, which is not installed (/nonexistent/pasta)") && e.contains("never falls back"), "{e}");
+        assert!(e.contains("pasta, which isn't installed (/nonexistent/pasta)") && e.contains("never uses another network"), "{e}");
         let e = net_tools("allow", "/usr/bin/sh", "/nonexistent/nft").unwrap_err();
         assert!(e.contains("nft") && e.contains("/nonexistent/nft"), "{e}");
         assert!(net_tools("allow", "/usr/bin/sh", "/usr/bin/sh").is_ok());

@@ -103,7 +103,7 @@ pub const DISTROS: [Distro; 4] = [
     Distro {
         id: "arch",
         title: "Arch Linux",
-        about: "always the newest programs",
+        about: "always the newest apps",
         folder: "https://geo.mirror.pkgbuild.com/images/latest/",
         file: "Arch-Linux-x86_64-cloudimg.qcow2",
         list: "Arch-Linux-x86_64-cloudimg.qcow2.SHA256",
@@ -122,7 +122,7 @@ pub const DISTROS: [Distro; 4] = [
     Distro {
         id: "debian",
         title: "Debian 13",
-        about: "changes little for years, and is small",
+        about: "small, and changes little for years",
         folder: "https://cloud.debian.org/images/cloud/trixie/latest/",
         file: "debian-13-genericcloud-amd64.qcow2",
         list: "SHA512SUMS",
@@ -134,7 +134,7 @@ pub const DISTROS: [Distro; 4] = [
     Distro {
         id: "fedora",
         title: "Fedora 45",
-        about: "new programs, a release every half year",
+        about: "new apps, with a release every six months",
         folder: "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/",
         file: "Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
         list: "Fedora-Cloud-45-1.4-x86_64-CHECKSUM",
@@ -227,7 +227,7 @@ impl Web {
     /// A small file, whole, as the new file `path`.
     fn small(&self, url: &str, path: &str) -> Result<(), String> {
         let f = new_file(path)?;
-        self.get(url, &f, 0, MAX_TEXT).map_err(|(_, e)| format!("{url} did not come ({e})"))
+        self.get(url, &f, 0, MAX_TEXT).map_err(|(_, e)| format!("couldn't download {url} ({e})"))
     }
 }
 
@@ -306,13 +306,13 @@ fn signature(key: &Key, notes: &Notes, files: &[&str], inside: Option<&str>) -> 
     let said = |what: &str| text.lines().filter_map(|l| l.strip_prefix("[GNUPG:] ")?.strip_prefix(what)?.strip_prefix(' ')).next();
     let who = format!("{} ({})", key.owner, key.fingerprint);
     if said("EXPKEYSIG").is_some() {
-        return Err(format!("the key of {who} that Limbo knows has run out; an update of Limbo has to bring the new one"));
+        return Err(format!("Limbo's copy of the key of {who} has expired. Update Limbo to get the new one"));
     }
     let valid: Vec<&str> = said("VALIDSIG").unwrap_or_default().split(' ').collect();
     // (fingerprint, day, ..., the primary key's fingerprint)
     match valid[..] {
         [_, day, .., primary] if out.status.success() && said("GOODSIG").is_some() && primary == key.fingerprint => Ok(day.into()),
-        _ => Err(format!("it is not signed by {who}")),
+        _ => Err(format!("it isn't signed by {who}")),
     }
 }
 
@@ -346,8 +346,8 @@ fn unchanged(seen: &str, build: &str, want: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "the image is another one than on the last fetch, and its build is not a newer one ({b} then, {build} now). Nobody signs these images, so \
-         this can be a mistake there or somebody else's image, and nothing was fetched. If the distribution explains it, delete {seen} and try again"
+        "the image isn't the one you downloaded last time, and its build isn't newer ({b} then, {build} now). These images aren't signed, so this \
+         can be a mistake by the distribution or someone else's image. Nothing was downloaded. If the distribution explains it, delete {seen} and try again"
     ))
 }
 
@@ -364,7 +364,7 @@ impl Distro {
         let lock = sys::join(&[cache, ".lock"]);
         let _alone = sys::try_lock_file(&lock)
             .map_err(|e| sys::go_path_error("open", &lock, &e))?
-            .ok_or_else(|| not("another limbo is fetching an image".into()))?;
+            .ok_or_else(|| not("another limbo is downloading an image right now".into()))?;
         let notes = Notes::new(cache)?;
         let Listed { want, day: mut signed, build } = self.checksum(&notes, web).map_err(not)?;
         let seen = sys::join(&[cache, &format!("{}.seen", self.id)]);
@@ -384,7 +384,7 @@ impl Distro {
                         remember()?;
                         return Ok(Image { path, sha256, fetched: false, signed: day.or(signed), build });
                     }
-                    Err(e) => say(&format!("{path} is not used: {e}")),
+                    Err(e) => say(&format!("Not using {path}: {e}")),
                 }
             }
         }
@@ -399,7 +399,7 @@ impl Distro {
         self.download(&part, &want, web, say).map_err(not)?;
         let (sha256, day) = self.check(&part, &want, &notes).map_err(|e| {
             let _ = std::fs::remove_file(&part);
-            not(format!("{e}. It was deleted; nothing of it was used"))
+            not(format!("{e}. The download was deleted, and nothing from it was used"))
         })?;
         signed = day.or(signed);
         let path = sys::join(&[cache, &format!("{name}.qcow2")]);
@@ -411,7 +411,7 @@ impl Distro {
     fn checksum(&self, notes: &Notes, web: &Web) -> Result<Listed, String> {
         let mut list = notes.at("list");
         web.small(&format!("{}{}", self.folder, self.list), &list)?;
-        let bad = |e: String| format!("the list of checksums cannot be trusted: {e}. Nothing was fetched");
+        let bad = |e: String| format!("the list of checksums can't be trusted: {e}. Nothing was downloaded");
         let day = match &self.signed {
             Signed::List(sig, key) => {
                 let sig_file = notes.at("list.sig");
@@ -437,17 +437,18 @@ impl Distro {
         let text = std::fs::read(&list).map_err(|e| sys::go_path_error("read", &list, &e))?;
         let text = String::from_utf8_lossy(&text);
         let named = |file: &str| {
-            listed(&text, file, self.sum).ok_or_else(|| format!("the list of checksums {}{} does not name {file}", self.folder, self.list))
+            listed(&text, file, self.sum)
+                .ok_or_else(|| format!("the list of checksums {}{} doesn't have {file} in it", self.folder, self.list))
         };
         let build = match &self.signed {
             Signed::Nothing(about) => {
                 let at = notes.at("about");
                 let f = File::open(&at).map_err(|e| sys::go_path_error("open", &at, &e))?;
                 if self.sum.of(&f).map_err(|e| sys::go_path_error("read", &at, &e))? != named(about)? {
-                    return Err(bad(format!("{}{about} is not the one that it names", self.folder)));
+                    return Err(bad(format!("{}{about} isn't the file it lists", self.folder)));
                 }
                 let text = std::fs::read(&at).map_err(|e| sys::go_path_error("read", &at, &e))?;
-                Some(build_of(&text).ok_or_else(|| bad(format!("{}{about} does not say which build the image is", self.folder)))?)
+                Some(build_of(&text).ok_or_else(|| bad(format!("{}{about} doesn't say which build the image is", self.folder)))?)
             }
             _ => None,
         };
@@ -468,8 +469,8 @@ impl Distro {
                 _ => std::fs::OpenOptions::new().append(true).open(part).map_err(|e| sys::go_path_error("open", part, &e))?,
             };
             say(&match from {
-                0 => format!("Fetching {url}"),
-                _ => format!("Fetching the rest of {url} ({} came already)", crate::cli::text::size(from as i64)),
+                0 => format!("Downloading {url}"),
+                _ => format!("Downloading the rest of {url} ({} already downloaded)", crate::cli::text::size(from as i64)),
             });
             let r = web.get(&url, &f, from, MAX_IMAGE);
             let now = f.metadata().map_or(0, |m| m.len());
@@ -477,10 +478,10 @@ impl Distro {
                 Ok(()) => return Ok(()),
                 // the server cannot go on in the middle of a file
                 Err((Some(CURL_NO_RANGES), _)) if from > 0 => from = 0,
-                Err((_, e)) if now == 0 => return Err(format!("the image did not come ({e})")),
+                Err((_, e)) if now == 0 => return Err(format!("couldn't download the image ({e})")),
                 Err((_, e)) => {
                     return Err(format!(
-                        "the download broke off ({e}). The {} that came are kept: the same command goes on from there",
+                        "the download was interrupted ({e}). The first {} are kept. To continue from there, run the same command again",
                         crate::cli::text::size(now as i64)
                     ))
                 }
@@ -497,22 +498,22 @@ impl Distro {
         };
         let got = sum(self.sum)?;
         if got != want {
-            return Err(format!("what came is not the image that the distribution lists: its {} is {got}, not {want}", self.sum.title()));
+            return Err(format!("the download isn't the image that the distribution lists: its {} is {got}, not {want}", self.sum.title()));
         }
         let day = match &self.signed {
             Signed::Image(_, key) => {
                 let files = [&notes.at("image.sig"), path];
-                Some(signature(key, notes, &files, None).map_err(|e| format!("the image cannot be trusted: {e}"))?)
+                Some(signature(key, notes, &files, None).map_err(|e| format!("the image can't be trusted: {e}"))?)
             }
             _ => None,
         };
         let sha256 = if self.sum == Sum::Sha256 { got } else { sum(Sum::Sha256)? };
         // an image that has part of its content in another file would show the guest that file of this computer
         if disk::virtual_size(path).is_err() {
-            return Err("what came is not a disk image (qcow2)".into());
+            return Err("the download isn't a disk image (qcow2)".into());
         }
         if !disk::backing_file(path)?.is_empty() || disk::data_elsewhere(path)? {
-            return Err("the image names another file of this computer as a part of it".into());
+            return Err("the image uses another file on your computer as a part of it".into());
         }
         Ok((sha256, day))
     }
@@ -722,7 +723,7 @@ mod tests {
         let t = Try::new("list");
         let refused = |signed| {
             let e = t.go(signed).unwrap_err();
-            assert!(e.contains("is not signed by test@limbo.invalid") && e.contains("Nothing was fetched"), "{e}");
+            assert!(e.contains("it isn't signed by test@limbo.invalid") && e.contains("Nothing was downloaded"), "{e}");
             assert!(t.s.asked().is_empty() && t.left().is_empty(), "{:?}", t.left());
         };
         // somebody else's signature, one of something else, none at all
@@ -736,7 +737,7 @@ mod tests {
         let other = Key { fingerprint: "0000000000000000000000000000000000000000", ..KEY };
         t.s.put("list", LIST);
         let e = t.go(Signed::List("list.sig", other)).unwrap_err();
-        assert!(e.contains("not signed by"), "{e}");
+        assert!(e.contains("isn't signed by"), "{e}");
         // a line of another list before the signed text does not count
         let forged = [format!("SHA256 (image.img) = {}\n", "a".repeat(64)).as_bytes(), TAGGED].concat();
         t.s.put("tagged", &forged);
@@ -745,7 +746,7 @@ mod tests {
         }
         let changed = String::from_utf8_lossy(TAGGED).replace("300000 bytes", "300001 bytes");
         t.s.put("tagged", changed.as_bytes());
-        assert!(t.go(Signed::Inside(KEY)).unwrap_err().contains("not signed by"));
+        assert!(t.go(Signed::Inside(KEY)).unwrap_err().contains("isn't signed by"));
     }
 
     #[test]
@@ -755,13 +756,13 @@ mod tests {
         b[200_000] ^= 1;
         t.s.put("image.img", &b);
         let e = t.go(LIST_SIGNED).unwrap_err();
-        assert!(e.contains("not the image that the distribution lists") && e.contains("It was deleted"), "{e}");
+        assert!(e.contains("isn't the image that the distribution lists") && e.contains("The download was deleted"), "{e}");
         assert!(t.left().is_empty());
         // the list agrees (nobody signs it), but the image's own signature does not
         t.s.put("image.img", &image());
         t.s.put("image.sig", include_bytes!("../../../testdata/distros/else.sig"));
         let e = t.go(Signed::Image("image.sig", KEY)).unwrap_err();
-        assert!(e.contains("the image cannot be trusted") && e.contains("It was deleted"), "{e}");
+        assert!(e.contains("the image can't be trusted") && e.contains("The download was deleted"), "{e}");
         assert!(t.left().is_empty());
     }
 
@@ -775,7 +776,7 @@ mod tests {
         b[1000..1011].copy_from_slice(b"/etc/shadow");
         let mut data = image();
         data[79] = 1 << 2;
-        for (b, why) in [(b, "names another file"), (data, "names another file"), (b"no disk at all".to_vec(), "not a disk image")] {
+        for (b, why) in [(b, "uses another file"), (data, "uses another file"), (b"no disk at all".to_vec(), "isn't a disk image")] {
             t.s.put("image.img", &b);
             t.s.unsigned("20261201-7", &sys::hex(&sha2::Sha256::digest(&b)));
             let e = t.go(UNSIGNED).unwrap_err();
@@ -798,16 +799,16 @@ mod tests {
         for build in ["20261201-7", "20261201-6", "20261130-99"] {
             t.s.unsigned(build, &sum);
             let e = t.go(UNSIGNED).unwrap_err();
-            assert!(e.contains("not a newer one (20261201-7 then") && e.contains(&seen) && t.s.asked().is_empty(), "{e}");
+            assert!(e.contains("its build isn't newer (20261201-7 then") && e.contains(&seen) && t.s.asked().is_empty(), "{e}");
         }
         t.s.unsigned("20261201-10", &sum);
         assert_eq!(t.go(UNSIGNED).unwrap().sha256, sum);
         // the word on the build is in the list too, and has to be there
         t.s.put("about", br#"{"items":[{"data":{"info":{"version":"20270101-1"}}}]}"#);
-        assert!(t.go(UNSIGNED).unwrap_err().contains("is not the one that it names"));
+        assert!(t.go(UNSIGNED).unwrap_err().contains("isn't the file it lists"));
         for none in ["latest", "20261201", "2026120-1", ""] {
             t.s.unsigned(none, &sum);
-            assert!(t.go(UNSIGNED).unwrap_err().contains("does not say which build"), "{none}");
+            assert!(t.go(UNSIGNED).unwrap_err().contains("doesn't say which build"), "{none}");
         }
     }
 
@@ -816,9 +817,9 @@ mod tests {
         let t = Try::new("resume");
         t.s.files.lock().unwrap().cuts = vec![100_000, 50_000];
         let e = t.go(LIST_SIGNED).unwrap_err();
-        assert!(e.contains("broke off") && e.contains("goes on from there"), "{e}");
+        assert!(e.contains("was interrupted") && e.contains("continue from there"), "{e}");
         assert_eq!(t.left(), [PART]);
-        assert!(t.go(LIST_SIGNED).unwrap_err().contains("broke off"));
+        assert!(t.go(LIST_SIGNED).unwrap_err().contains("was interrupted"));
         assert!(t.go(LIST_SIGNED).unwrap().fetched);
         assert_eq!(t.s.asked(), [0, 100_000, 150_000]);
         assert_eq!(t.left(), [NAME]);

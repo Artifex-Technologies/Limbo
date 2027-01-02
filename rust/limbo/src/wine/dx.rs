@@ -138,7 +138,7 @@ fn entry_name(rel: &Release, raw: &str) -> Result<String, String> {
     } else {
         return Ok(n.to_string());
     };
-    Err(format!("{}: the archive's entry {} is refused ({why}), so nothing of it is used", rel.pin.label(), quote(raw)))
+    Err(format!("{}: the archive's entry {} isn't allowed ({why}), so nothing from the archive is used", rel.pin.label(), quote(raw)))
 }
 
 /// The release's DLLs from the verified archive into `dest` (an empty folder of Limbo's): `dest/DIR64/NAME.dll` and
@@ -151,7 +151,7 @@ pub fn unpack(rel: &Release, archive: &File, dest: &str) -> Result<(), String> {
     } else if rel.pin.file().ends_with(".tar.zst") {
         (ZSTD_PATH, &["-dcq"])
     } else {
-        return Err(format!("{}: {} is neither .tar.gz nor .tar.zst", rel.pin.label(), rel.pin.file()));
+        return Err(format!("{}: {} isn't a .tar.gz or .tar.zst file", rel.pin.label(), rel.pin.file()));
     };
     let mut want = std::collections::BTreeMap::new();
     for dir in [rel.dir64, rel.dir32] {
@@ -182,7 +182,7 @@ pub fn unpack(rel: &Release, archive: &File, dest: &str) -> Result<(), String> {
     let st = child.wait().map_err(|e| sys::go_err(&e))?;
     read?;
     if !st.success() {
-        return Err(format!("{}: {prog} could not read the archive ({st}): {}", rel.pin.label(), err.trim()));
+        return Err(format!("{}: {prog} couldn't read the archive ({st}): {}", rel.pin.label(), err.trim()));
     }
     if let Some(missing) = want.keys().next() {
         return Err(format!("{}: the archive has no {missing}", rel.pin.label()));
@@ -192,7 +192,7 @@ pub fn unpack(rel: &Release, archive: &File, dest: &str) -> Result<(), String> {
 
 /// The tar stream's entries; each wanted file is written and taken off `want`.
 fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMap<String, String>) -> Result<(), String> {
-    let short = || format!("{}: the archive ends before its end", rel.pin.label());
+    let short = || format!("{}: the archive is incomplete", rel.pin.label());
     let (mut total, mut n) = (0u64, 0usize);
     loop {
         let mut h = [0u8; BLOCK];
@@ -212,16 +212,16 @@ fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMa
                 raw = [pre, b"/", &raw].concat();
             }
         }
-        let raw =
-            String::from_utf8(raw).map_err(|_| format!("{}: an entry's name is not UTF-8, so nothing of it is used", rel.pin.label()))?;
+        let raw = String::from_utf8(raw)
+            .map_err(|_| format!("{}: the name of an entry isn't UTF-8, so nothing from the archive is used", rel.pin.label()))?;
         let name = entry_name(rel, &raw)?;
-        let size = octal(&h[124..136]).ok_or_else(|| format!("{}: the size of {} cannot be read", rel.pin.label(), quote(&raw)))?;
+        let size = octal(&h[124..136]).ok_or_else(|| format!("{}: couldn't read the size of {}", rel.pin.label(), quote(&raw)))?;
         match h[156] {
             b'0' | 0 => {}
             b'5' if size == 0 => continue,
             t => {
                 return Err(format!(
-                    "{}: the archive's entry {} is refused (type {}: only folders and regular files are taken), so nothing of it is used",
+                    "{}: the archive's entry {} isn't allowed (type {}: only folders and regular files are), so nothing from the archive is used",
                     rel.pin.label(),
                     quote(&raw),
                     quote(&(t as char).to_string())
@@ -230,7 +230,7 @@ fn entries(rel: &Release, r: &mut dyn Read, want: &mut std::collections::BTreeMa
         }
         total += size;
         if size > MAX_FILE || total > MAX_TOTAL {
-            return Err(format!("{}: {} is larger than Limbo takes from an archive", rel.pin.label(), quote(&raw)));
+            return Err(format!("{}: {} is larger than Limbo allows in an archive", rel.pin.label(), quote(&raw)));
         }
         let pad = (BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64;
         let mut body = (&mut *r).take(size);

@@ -1,5 +1,5 @@
 [Unit]
-Description=Limbo's guests that nobody waits for
+Description=Limbo's guests in the background
 Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
 
 [Slice]

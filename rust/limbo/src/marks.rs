@@ -54,12 +54,12 @@ pub fn socket(name: &str, color: &str, throwaway: bool, env: &dyn Fn(&str) -> St
     // (one of a limbo that was killed, whose number this one has now)
     let _ = std::fs::remove_file(dir.join("wayland-0"));
     let _ = std::fs::remove_dir(&dir);
-    let unmarked = |why: &str| format!("limbo: {why}, so nothing on the desktop marks {name}'s windows as a guest's");
+    let unmarked = |why: &str| format!("limbo: {why}, so nothing marks {name}'s windows as a guest's");
     match wayland::make(Path::new(&from), &dir, &app_id(name, color, throwaway), &id) {
         Outcome::Made(c) => (Some(c), None),
-        Outcome::NoManager => (None, Some(unmarked("this desktop offers no Wayland security context"))),
+        Outcome::NoManager => (None, Some(unmarked("your desktop has no Wayland security contexts"))),
         Outcome::Unreachable(why) if why.starts_with("connect:") => (None, None),
-        Outcome::Unreachable(why) => (None, Some(unmarked(&format!("no Wayland security context ({why})")))),
+        Outcome::Unreachable(why) => (None, Some(unmarked(&format!("couldn't get a Wayland security context ({why})")))),
     }
 }
 
@@ -71,8 +71,8 @@ const CLOSED: &str = "yggdrasil_closed_selection_v1";
 pub fn closed(socket: &Context) -> Result<(), String> {
     match wayland::globals(&socket.socket) {
         Ok(all) if all.iter().any(|g| g == CLOSED) => Ok(()),
-        Ok(_) => Err("this desktop does not keep the clipboard from the guest's window, as a current Yggdrasil does".into()),
-        Err(e) => Err(format!("the desktop does not answer on the window's own socket ({e})")),
+        Ok(_) => Err("your desktop doesn't keep the guest's window away from your clipboard, as an up-to-date Yggdrasil does".into()),
+        Err(e) => Err(format!("your desktop isn't responding on the window's own socket ({e})")),
     }
 }
 

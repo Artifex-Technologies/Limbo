@@ -108,3 +108,27 @@ fn throwaway_guests_end_before_the_memory_is_written_to_the_disk() {
     // LIM-73: longer than serve.rs waits for the guests of open files
     assert!(service.contains("\nTimeoutStopSec=90\n"));
 }
+
+/// LIM-82: pacman's message says that the software Limbo runs on is missing only where it is, after an install and after an update.
+#[test]
+fn the_package_speaks_of_missing_software_only_where_it_is_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/arch/limbo.install");
+    let dir = std::env::temp_dir().join(format!("limbo-install-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // (with nothing else on PATH there is no systemctl that it could call)
+    let says = |step: &str| {
+        let out = std::process::Command::new("/bin/sh").args(["-c", ". \"$1\"; $2", "sh", file, step]).env("PATH", &dir).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for step in ["post_install", "post_upgrade"] {
+        let said = says(step);
+        assert!(said.contains("(libvirt, QEMU, and others) isn't.") && said.contains("sudo limbo setup"), "{step}: {said}");
+    }
+    let virsh = dir.join("virsh");
+    std::fs::write(&virsh, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&virsh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let said = ["post_install", "post_upgrade"].map(says);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(said.iter().all(|s| !s.contains("isn't")), "{said:?}");
+}

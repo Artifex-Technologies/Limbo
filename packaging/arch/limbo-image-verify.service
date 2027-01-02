@@ -1,5 +1,5 @@
 [Unit]
-Description=Limbo: hash every proven base image in full again, and refuse any that changed
+Description=Limbo: check the base images in full again, and stop trusting any that changed
 Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
 # Nothing to re-check until a start has proven an image (limbo serve or limbo up, as root).
 ConditionPathExists=/var/lib/limbo/state/image-proofs.json

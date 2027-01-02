@@ -30,16 +30,16 @@ fn local_rfc3339(t: &Time) -> String {
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("passthrough");
-    fs.string("state-dir", &default_state_dir(io), "directory for the event log and the approval");
-    fs.string("run-dir", "/run/limbo", "directory for the reboot-needed marker");
+    fs.string("state-dir", &default_state_dir(io), "folder for the event log and the approval");
+    fs.string("run-dir", "/run/limbo", "folder for the note that a restart is needed");
     fs.int("minutes", 30, "approve: how long the approval lasts (max 120)");
-    fs.bool("i-know", false, "allow a state folder other than the daemon's");
+    fs.bool("i-know", false, "allow a state folder other than the service's");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
     let pos = r.map_err(Fail::Msg)?;
     if io.euid != 0 {
-        return Err("passthrough: must run as root (it changes what guests may take from the host)".into());
+        return Err("passthrough: this needs an administrator (it decides which of your devices guests can use). Run it with sudo".into());
     }
     let state = fs.str("state-dir");
     check_root_state_dir(io, &state, fs.is_true("i-know"))?;
@@ -67,24 +67,24 @@ fn passthrough(pos: &[String], d: i64, p: &Policy, log: &dyn Emitter, io: &mut I
                     );
                 }
                 None => {
-                    let _ = writeln!(io.out, "approved: nothing for now");
+                    let _ = writeln!(io.out, "approved: nothing right now");
                 }
             }
             let (standing, ignored) = p.standing();
             if !standing.is_empty() {
                 let _ = writeln!(
                     io.out,
-                    "standing approval: {} (usb_standing in /etc/limbo/host-policy.json; lasts until removed there)",
+                    "always approved: {} (until you remove it from usb_standing in /etc/limbo/host-policy.json)",
                     standing.join(", ")
                 );
             }
             if !ignored.is_empty() {
-                let _ = writeln!(io.out, "ignored in usb_standing: {} (not a USB ID on usb_allow)", ignored.join(", "));
+                let _ = writeln!(io.out, "ignored in usb_standing: {} (not a USB ID from usb_allow)", ignored.join(", "));
             }
             if p.blocked() {
                 let _ = writeln!(
                     io.out,
-                    "BLOCKED: an earlier run left a device unusable; reboot the host (or 'limbo passthrough clear' once you have recovered it)"
+                    "BLOCKED: an earlier run left a device unusable. Restart your computer (or run 'limbo passthrough clear' if the device already works again)"
                 );
             }
             Ok(())
@@ -92,12 +92,12 @@ fn passthrough(pos: &[String], d: i64, p: &Policy, log: &dyn Emitter, io: &mut I
         "revoke" => {
             p.revoke()?;
             let _ = log.emit(events::PASSTHROUGH_REVOKE, "", detail([("by", who)]));
-            let _ = writeln!(io.out, "approval removed");
+            let _ = writeln!(io.out, "Approval removed.");
             Ok(())
         }
         "clear" => {
             p.clear()?;
-            let _ = writeln!(io.out, "reboot-needed marker removed");
+            let _ = writeln!(io.out, "Removed the note that a restart is needed.");
             Ok(())
         }
         "approve" => approve(&pos[1..], d, p, log, io, tty, who),
@@ -112,13 +112,15 @@ fn usb_only(devs: &[String]) -> bool {
 
 fn approve(devs: &[String], d: i64, p: &Policy, log: &dyn Emitter, io: &mut Io, tty: bool, who: &str) -> Result<(), Fail> {
     if devs.is_empty() {
-        return Err("approve: name the device(s), e.g. 0000:03:00.0 0000:03:00.1, or a USB device by its ID, e.g. 5059:4040".into());
+        return Err(
+            "approve: no device given. Name each one, e.g. 0000:03:00.0 0000:03:00.1, or a USB device by its ID, e.g. 5059:4040".into()
+        );
     }
     if !tty {
-        return Err("approve: run this from a terminal; it asks you to confirm".into());
+        return Err("approve: run this in a terminal, because it asks you to confirm".into());
     }
     if p.blocked() {
-        return Err("approve: an earlier run left a device unusable; reboot the host first".into());
+        return Err("approve: an earlier run left a device unusable. Restart your computer first".into());
     }
     if let Err(e) = p.can_approve(devs) {
         if let Refused::Busy(who) = &e {
@@ -128,7 +130,7 @@ fn approve(devs: &[String], d: i64, p: &Policy, log: &dyn Emitter, io: &mut Io, 
             }
             let _ = writeln!(io.out, "Save your work and close them, then run this again.");
             if !usb_only(devs) {
-                let _ = writeln!(io.out, "(If it is your desktop session, the display must run on the other GPU first.)");
+                let _ = writeln!(io.out, "(If it's your desktop, your screens have to run on the other GPU first.)");
             }
         }
         return Err(Fail::Msg(e.to_string()));
@@ -139,13 +141,13 @@ fn approve(devs: &[String], d: i64, p: &Policy, log: &dyn Emitter, io: &mut Io, 
         let _ = write!(
             io.out,
             "USB passthrough approval for: {names}
-For the next {span}, guests that ask for this device may take it from the host.
+For the next {span}, guests that ask for this device can take it from your computer.
 
-  - While a guest holds it, programs on the host cannot reach it.
-  - The guest gets the device's raw USB traffic: it can send the device anything, including
+  - While a guest has it, apps on your computer can't use it.
+  - The guest controls the device directly and can send it anything, including
     commands that change its contents or update its firmware. Approve only a device you
-    accept may be changed.
-  - Nothing on the host is using it right now.
+    don't mind being changed.
+  - Nothing on your computer is using it right now.
 
 Type \"yes\" to approve: "
         );
@@ -153,13 +155,13 @@ Type \"yes\" to approve: "
         let _ = write!(
             io.out,
             "GPU test approval for: {names}
-For the next {span}, validation runs (Sarina's) may take this device away from the host.
+For the next {span}, validation runs (Sarina's) can take this device from your computer.
 
-  - While a run holds it, the host cannot use it. Anything using it fails or is killed.
-  - After a run the card may not reset cleanly. If it does not, Limbo refuses further
-    passthrough runs until you reboot the host, and unsaved work on a display driven by
-    this card could be lost.
-  - Nothing appears to be using the device right now. Keep it that way: save your work
+  - While a run has it, your computer can't use it. Any app using it fails or is ended.
+  - After a run, the card might not reset properly. If so, Limbo doesn't allow any more
+    passthrough runs until you restart your computer, and you could lose unsaved work on
+    screens that use this card.
+  - Nothing seems to be using the device right now. Keep it that way: save your work
     and close anything that draws on this GPU (games, video, compositors, AI models).
 
 Type \"yes\" to approve: "
@@ -168,7 +170,7 @@ Type \"yes\" to approve: "
     let _ = io.out.flush();
     let line = read_line(io);
     if gotext::trim_space(&gotext::lossy(&line)) != "yes" {
-        let _ = writeln!(io.out, "not approved");
+        let _ = writeln!(io.out, "Not approved.");
         return Ok(());
     }
     let a = p.approve(devs, d, who)?;
@@ -178,7 +180,7 @@ Type \"yes\" to approve: "
         let _ = p.revoke(); // an approval that cannot be audited does not stand
         return Err(Fail::Msg(sys::go_err(&e)));
     }
-    let _ = writeln!(io.out, "approved until {}", local_rfc3339(&a.expires));
+    let _ = writeln!(io.out, "Approved until {}", local_rfc3339(&a.expires));
     Ok(())
 }
 

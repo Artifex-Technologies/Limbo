@@ -17,7 +17,7 @@ use rustix::fd::{AsRawFd, OwnedFd};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
 
 const USAGE: &str =
-    "usage: limbo forget NAME [--delete-disk] [--yes]   (root; a guest started with limbo up; an instance: limbo instance remove)";
+    "usage: limbo forget NAME [--delete-disk] [--yes]   (with sudo; for a guest that was started with limbo up; for an instance: limbo instance remove)";
 
 /// Limbo's folders whose files are never one guest's own: base images, files people and guests exchange, the daemon's
 /// records.
@@ -48,7 +48,7 @@ impl Found {
         let failed = |e: rustix::io::Errno| sys::go_path_error("remove", &self.path, &e.into());
         let st = rustix::fs::statat(&self.dir, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(failed)?;
         if (st.st_dev, st.st_ino) != self.id {
-            return Err(format!("remove {}: it is another file now", self.path));
+            return Err(format!("couldn't delete {}: it was replaced by another file", self.path));
         }
         if self.folder {
             let found_in = format!("/proc/self/fd/{}", self.dir.as_raw_fd());
@@ -71,7 +71,7 @@ fn beneath(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, 
 pub(super) fn find(root: &str, path: &str, what: &'static str) -> Result<Option<Found>, String> {
     let rel = path.strip_prefix(root).and_then(|r| r.strip_prefix('/')).ok_or("outside Limbo's folders")?;
     let (parent, name) = rel.rsplit_once('/').unwrap_or((".", rel));
-    let not_read = |e: rustix::io::Errno| format!("cannot be read: {}", sys::go_err(&e.into()));
+    let not_read = |e: rustix::io::Errno| format!("couldn't be read: {}", sys::go_err(&e.into()));
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let dir = rustix::fs::open(root, flags, Mode::empty())
         .and_then(|r| rustix::fs::openat2(&r, parent, flags, Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS));
@@ -161,7 +161,7 @@ fn named_file(p: &Places, m: &Manifest, others: &[(String, String)], path: &str,
         let rel = path.strip_prefix(p.limbo_root).and_then(|r| r.strip_prefix('/')).ok_or("outside Limbo's folders")?;
         let top = rel.split('/').next().unwrap_or_default();
         if SHARED.contains(&top) || path.starts_with(&format!("{}/", p.state)) {
-            return Err("in a folder that is not this guest's alone".into());
+            return Err("in a folder that isn't only for this guest".into());
         }
         p.limbo_root
     };
@@ -205,14 +205,14 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
     let disk = in_state(&virt::persistent_disk_name(m));
     match (beneath(p.state, &disk, "its own disk"), named_by(&others, &disk)) {
         (Ok(Some(_)), Some(g)) => plan.stays.push((disk.clone(), format!("its own disk; guest {g} uses it too"))),
-        (Ok(Some(_)), None) if !delete_disk => plan.stays.push((disk.clone(), "its own disk; --delete-disk deletes it too".into())),
+        (Ok(Some(_)), None) if !delete_disk => plan.stays.push((disk.clone(), "its own disk; to delete it too, add --delete-disk".into())),
         (f, _) => plan.add(&disk, f),
     }
     // so does the UUID that Windows knows the guest by (LIM-60), and the note that its disk is VirtIO's (LIM-55)
     for (path, what) in machine::beside(&disk) {
         // (one that a kill left before it was whole belongs to nothing: it goes in any case)
         let unfinished = machine::unfinished(&path);
-        plan.add(&unfinished, beneath(p.state, &unfinished, "a note that was not written to its end"));
+        plan.add(&unfinished, beneath(p.state, &unfinished, "an unfinished note"));
         match beneath(p.state, &path, what) {
             Ok(Some(_)) if plan.stays.iter().any(|(s, _)| *s == disk) => plan.stays.push((path, format!("{what}; it stays with the disk"))),
             f => plan.add(&path, f),
@@ -226,7 +226,7 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
         for dir in machine::folders(disk) {
             let what = match dir.strip_prefix(&machine::dir(disk)) {
                 Some("") => own,
-                Some(".new" | ".old") => "firmware variables and TPM state left by a restore that was cut off",
+                Some(".new" | ".old") => "firmware variables and TPM state left by an interrupted restore",
                 _ => "firmware variables and TPM state of a snapshot",
             };
             match find(p.state, &dir, what) {
@@ -242,7 +242,7 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
     for (end, what) in [("network.xml", "its network's definition"), ("domain.xml", "its definition"), ("manifest.json", "its record")] {
         let path = in_state(&format!("{}.{end}", m.name));
         match beneath(p.state, &path, what) {
-            Err(why) => return Err(format!("forget: {path}: {why}; nothing is deleted")),
+            Err(why) => return Err(format!("forget: couldn't delete {path}: {why}. Nothing was deleted")),
             f => plan.add(&path, f),
         }
     }
@@ -253,7 +253,7 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
         for (f, _) in sys::read_dir_sorted(&folder).unwrap_or_default() {
             let path = sys::join(&[&folder, &f]);
             if !plan.delete.iter().any(|d| d.path == path) && !plan.stays.iter().any(|(s, _)| *s == path) {
-                plan.stays.push((path, "beside its seed CD; delete it by hand if it was this guest's".into()));
+                plan.stays.push((path, "next to its seed CD; if it was this guest's, delete it yourself".into()));
             }
         }
     }
@@ -263,7 +263,7 @@ fn plan(p: &Places, m: &Manifest, delete_disk: bool) -> Result<Plan, String> {
 /// Refuses for a held guest, also one that is no longer there: what it left is evidence.
 fn not_held(p: &Places, name: &str) -> Result<(), String> {
     match Store::open(&sys::join(&[p.state, "quarantine"]))?.holding(name) {
-        Some(h) => Err(format!("forget: {name} is held ({}): what it left is evidence; decide about it first", h.id)),
+        Some(h) => Err(format!("forget: {name} is held ({}), so what it left is evidence. Decide about the hold first", h.id)),
         None => Ok(()),
     }
 }
@@ -274,10 +274,10 @@ fn gone_from_libvirt(runner: &dyn Runner, m: &Manifest, record: &str) -> Result<
         let args = ["-c", engine::CONNECT, list, "--all", "--name"].map(String::from);
         let known = runner
             .output(&Ctx::background().with_timeout(engine::ASK_LIBVIRT), "virsh", &args)
-            .map_err(|e| format!("forget: libvirt cannot say whether {} is still there, so nothing is deleted: {}", m.name, e.text))?;
+            .map_err(|e| format!("forget: couldn't ask libvirt whether {} still exists, so nothing was deleted: {}", m.name, e.text))?;
         if known.lines().any(|l| l.trim() == name) {
             return Err(format!(
-                "forget: {} is running, or was not taken down; nothing is deleted. First: sudo limbo down {record}",
+                "forget: {} is running or wasn't shut down completely. Nothing was deleted. Shut it down first: sudo limbo down {record}",
                 m.name
             ));
         }
@@ -297,16 +297,16 @@ fn left_behind(state: &str, name: &str) -> bool {
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("forget");
     fs.string("state-dir", &default_state_dir(io), "the state folder the guest was started with");
-    fs.bool("delete-disk", false, "delete the guest's own disk too");
-    fs.bool("yes", false, "do not ask");
-    fs.bool("i-know", false, "allow a state folder other than the daemon's");
+    fs.bool("delete-disk", false, "also delete the guest's own disk");
+    fs.bool("yes", false, "don't ask");
+    fs.bool("i-know", false, "allow a state folder other than the service's");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
     let pos = r.map_err(Fail::Msg)?;
     let [name] = pos.as_slice() else { return Err(USAGE.into()) };
     if io.euid != 0 {
-        return Err("forget: must run as root (it deletes a guest's files)".into());
+        return Err("forget: this needs an administrator. Run it with sudo".into());
     }
     let state = sys::clean(&fs.str("state-dir"));
     check_root_state_dir(io, &state, fs.is_true("i-know"))?;
@@ -316,14 +316,14 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
 
 fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Runner, io: &mut Io) -> Result<(), Fail> {
     if !name_ok(name) {
-        return Err(format!("forget: {} is not a guest's name", quote(name)).into());
+        return Err(format!("forget: {} isn't a valid guest name", quote(name)).into());
     }
     if runs::run_id_ok(name) {
-        return Err(format!("forget: {name} is a validation run; limbo serve clears those away when it starts").into());
+        return Err(format!("forget: {name} is a validation run. Limbo's service deletes those when it starts").into());
     }
     let entry = sys::join(&[p.instances, &format!("{name}.json")]);
     match std::fs::symlink_metadata(&entry) {
-        Ok(_) => return Err(format!("forget: {name} is a registered instance: sudo limbo instance remove {name}").into()),
+        Ok(_) => return Err(format!("forget: {name} is a registered instance. To remove it: sudo limbo instance remove {name}").into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(sys::go_path_error("lstat", &entry, &e).into()),
     }
@@ -338,7 +338,10 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
     // (LIM-63: whether its card came back is looked at last)
     // (and the key of its disk is still in memory while the kernel has the device)
     if machine::exists(&crate::hostpolicy::Policy::note_path(p.state, name)) || layer::is_open(p.kernel, name) {
-        return Err(format!("forget: {name} was not taken down to the end; nothing is deleted. First: sudo limbo down {record}").into());
+        return Err(format!(
+            "forget: {name} wasn't shut down completely. Nothing was deleted. Shut it down first: sudo limbo down {record}"
+        )
+        .into());
     }
     let plan = plan(p, &m, delete_disk)?;
     // (without a record there may be nothing but a disk that stays)
@@ -359,10 +362,10 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
         return Ok(());
     }
     if !yes {
-        let _ = write!(io.err, "Type yes to go on: ");
+        let _ = write!(io.err, "You can't undo this. Type yes to continue: ");
         let _ = io.err.flush();
         if trim_space(&commands::read_line(io.stdin, usize::MAX)) != b"yes" {
-            return Err("forget: not confirmed; nothing is deleted".into());
+            return Err("forget: canceled. Nothing was deleted".into());
         }
         // the question may have waited for long
         not_held(p, name)?;
@@ -377,9 +380,9 @@ fn forget(name: &str, delete_disk: bool, yes: bool, p: &Places, runner: &dyn Run
     log.emit(events::GUEST_FORGET, name, detail([("files", &files), ("user", &who)])).map_err(|e| Fail::Msg(sys::go_err(&e)))?;
     Subnets { path: sys::join(&[p.state, "subnets.json"]), in_use: None }.release(name)?;
     for f in &plan.delete {
-        f.delete().map_err(|e| format!("forget: {e}; the rest is still there, run it again"))?;
+        f.delete().map_err(|e| format!("forget: {e}. The rest is still there. Run the command again"))?;
     }
-    let _ = writeln!(io.out, "{name} is forgotten");
+    let _ = writeln!(io.out, "Limbo has forgotten {name}.");
     Ok(())
 }
 
@@ -534,8 +537,8 @@ mod tests {
         ("lab.overlay.qcow2.machine", "its throwaway disk's firmware variables and TPM state"),
         ("lab.disk.qcow2.machine", "its firmware variables and its TPM's state"),
         ("lab.disk.qcow2.machine.limbo-20261201T120000Z", "firmware variables and TPM state of a snapshot"),
-        ("lab.disk.qcow2.machine.new", "firmware variables and TPM state left by a restore that was cut off"),
-        ("lab.disk.qcow2.machine.old", "firmware variables and TPM state left by a restore that was cut off"),
+        ("lab.disk.qcow2.machine.new", "firmware variables and TPM state left by an interrupted restore"),
+        ("lab.disk.qcow2.machine.old", "firmware variables and TPM state left by an interrupted restore"),
     ];
 
     impl Host {
@@ -601,7 +604,7 @@ mod tests {
         assert!(h.forget("lab", true, None).0.unwrap_err().contains("no record of a running guest"));
         std::fs::remove_file(&record).unwrap();
         *h.libvirt.lock().unwrap() = vec![Some("limbo-lab\n")];
-        assert!(h.forget("lab", true, None).0.unwrap_err().contains("was not taken down"));
+        assert!(h.forget("lab", true, None).0.unwrap_err().contains("wasn't shut down completely"));
         *h.libvirt.lock().unwrap() = vec![Some("\n")];
         // the disk of an instance that was removed without it
         let (r, out) = h.forget("lab", false, None);
@@ -657,7 +660,7 @@ mod tests {
                 }
                 let (r, out) = h.forget("lab", false, None);
                 r.unwrap();
-                assert!(!h.has(&cut) && out.contains("(a note that was not written to its end)"), "{out}");
+                assert!(!h.has(&cut) && out.contains("(an unfinished note)"), "{out}");
                 assert_eq!(h.has("state/lab.disk.qcow2"), disk);
                 let _ = std::fs::remove_file(format!("{}/state/lab.disk.qcow2", h.root));
             }
@@ -678,7 +681,7 @@ mod tests {
         assert!(!h.has("guest/console.log.0") && !h.has("guest/console.log.1"), "{out}");
         assert!(out.contains("/guest/console.log.1\"  (an older part of its console log)"), "{out}");
         for f in others {
-            assert!(h.has(f) && out.contains(&format!("/{f}\"  (beside its seed CD")), "{f}: {out}");
+            assert!(h.has(f) && out.contains(&format!("/{f}\"  (next to its seed CD")), "{f}: {out}");
         }
 
         let h = Host::new("parts-shared");
@@ -716,26 +719,26 @@ mod tests {
         let h = Host::new("refused");
         let libvirt = |answers: Vec<Option<&'static str>>| *h.libvirt.lock().unwrap() = answers;
         libvirt(vec![Some("limbo-lab\nlimbo-other\n\n")]);
-        h.refused("lab", None, "First: sudo limbo down");
+        h.refused("lab", None, "Shut it down first: sudo limbo down");
         // its network alone is still there
         libvirt(vec![Some("\n"), Some("default\nlimbo-lab\n\n")]);
-        h.refused("lab", None, "First: sudo limbo down");
+        h.refused("lab", None, "Shut it down first: sudo limbo down");
         libvirt(vec![None]);
-        h.refused("lab", None, "libvirt cannot say");
+        h.refused("lab", None, "couldn't ask libvirt whether lab still exists, so nothing was deleted");
         // started while the question waited
         libvirt(vec![Some("\n"), Some("\n"), Some("limbo-lab\n")]);
-        h.refused("lab", Some("yes\n"), "First: sudo limbo down");
+        h.refused("lab", Some("yes\n"), "Shut it down first: sudo limbo down");
         libvirt(vec![Some("\n")]);
         for answer in ["", "y\n", "no\n"] {
-            h.refused("lab", Some(answer), "not confirmed");
+            h.refused("lab", Some(answer), "canceled");
         }
         // LIM-63: whether its card is back was not looked at yet
         h.write("state/lab.drivers", "x");
-        h.refused("lab", None, "was not taken down to the end");
+        h.refused("lab", None, "wasn't shut down completely");
         std::fs::remove_file(format!("{}/state/lab.drivers", h.root)).unwrap();
         std::fs::create_dir_all(format!("{}/block/dm-3/dm", h.root)).unwrap();
         h.write("block/dm-3/dm/name", "limbo-layer-lab\n");
-        h.refused("lab", None, "was not taken down to the end");
+        h.refused("lab", None, "wasn't shut down completely");
         std::fs::remove_dir_all(format!("{}/block", h.root)).unwrap();
         // held while the question waited, and before it
         h.held_meanwhile.store(true, Ordering::Relaxed);
@@ -747,7 +750,7 @@ mod tests {
     fn only_a_guest_started_by_hand_is_forgotten() {
         let h = Host::new("names");
         for odd in ["../lab", "lab/", "LAB", "", "lab.manifest", "lab\n", "/etc/passwd"] {
-            h.refused(odd, None, "is not a guest's name");
+            h.refused(odd, None, "isn't a valid guest name");
         }
         h.refused("r0123abcd", None, "validation run");
         h.refused("nobody", None, "no record");
@@ -762,7 +765,7 @@ mod tests {
             err: &mut std::io::sink(),
         };
         let r = run(&["lab".to_string(), "--yes".to_string()], &mut io);
-        assert!(matches!(r, Err(Fail::Msg(m)) if m.contains("must run as root")));
+        assert!(matches!(r, Err(Fail::Msg(m)) if m.contains("this needs an administrator")));
     }
 
     #[test]
@@ -771,12 +774,12 @@ mod tests {
         for (iso, keeps, why) in [
             ("outside/link.iso", "outside/link.iso", "a link"),
             ("linked/seed.iso", "outside/seed.iso", "behind a link"),
-            ("images/base.qcow2", "images/base.qcow2", "not this guest's alone"),
-            ("exchange/seed.iso", "exchange/seed.iso", "not this guest's alone"),
+            ("images/base.qcow2", "images/base.qcow2", "isn't only for this guest"),
+            ("exchange/seed.iso", "exchange/seed.iso", "isn't only for this guest"),
             ("state/events.jsonl", "state/events.jsonl", "the state folder's own"),
             ("state/other.manifest.json", "state/other.manifest.json", "the state folder's own"),
             ("state/lab.disk.qcow2", "state/lab.disk.qcow2", "the state folder's own"),
-            ("state/quarantine/q.json", "state/quarantine/q.json", "not this guest's alone"),
+            ("state/quarantine/q.json", "state/quarantine/q.json", "isn't only for this guest"),
             ("guest/shared.iso", "guest/shared.iso", "guest other uses it too"),
             ("guest/registered.iso", "guest/registered.iso", "guest reg uses it too"),
             ("guest", "guest/ssh_host_ed25519_key", "not a plain file"),
@@ -818,7 +821,7 @@ mod tests {
         let h = Host::new("record");
         std::fs::rename(format!("{}/state/lab.domain.xml", h.root), format!("{}/outside/d", h.root)).unwrap();
         symlink("../outside/d", format!("{}/state/lab.domain.xml", h.root)).unwrap();
-        h.refused("lab", None, ": a link; nothing is deleted");
+        h.refused("lab", None, ": a link. Nothing was deleted");
     }
 
     /// A file swapped after it was named is not the file that was named.
@@ -829,7 +832,7 @@ mod tests {
         let f = beneath(&h.root, &iso, "its seed CD").unwrap().unwrap();
         h.write("guest/new", "another");
         std::fs::rename(format!("{}/guest/new", h.root), &iso).unwrap();
-        assert!(f.delete().unwrap_err().contains("another file now"));
+        assert!(f.delete().unwrap_err().contains("replaced by another file"));
         assert_eq!(std::fs::read_to_string(&iso).unwrap(), "another");
     }
 }

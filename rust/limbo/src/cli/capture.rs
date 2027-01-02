@@ -28,13 +28,13 @@ fn block_signals() -> Option<OwnedFd> {
 pub fn capture(m: &Manifest, out: &str, seconds: i64, io: &mut Io) -> Result<(), Fail> {
     let usb = m.devices.usb.clone().unwrap_or_default();
     if usb.is_empty() {
-        return Err(Fail::Msg(format!("capture: {}'s manifest names no USB device", m.name)));
+        return Err(Fail::Msg(format!("capture: {}'s manifest doesn't name a USB device", m.name)));
     }
     if !out.starts_with('/') {
-        return Err("capture: the output file needs an absolute path".into());
+        return Err("capture: the file to write needs an absolute path".into());
     }
     if !(1..=3600).contains(&seconds) {
-        return Err("capture: --seconds must be 1 to 3600".into());
+        return Err("capture: --seconds must be from 1 to 3600".into());
     }
     let devs = usbcap::find("/sys/bus/usb/devices", &usb)?;
     if std::fs::metadata(format!("/dev/usbmon{}", devs[0].bus)).is_err() {

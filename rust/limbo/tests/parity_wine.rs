@@ -180,7 +180,7 @@ fn make_tree(entries: &Value) -> String {
 
 #[test]
 fn wine_matches_go() {
-    let mut d = Diffs::default();
+    let mut d = Diffs { reworded: true, ..Default::default() };
     let mut root = String::new();
     let mut test_host = Host::default();
     let no_log = |e: &std::io::Error| e.to_string();

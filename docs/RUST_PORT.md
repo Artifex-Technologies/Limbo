@@ -277,9 +277,9 @@ no error); a command's end was noticed only every 25 ms (now a pidfd in poll(2))
   the bytes; Wine and the system write none). A profile that shrinks between its stat and its read: Go fails with
   `EOF`, the port reads what is there (a race only). The environment bwrap gets is the same list in the same order.
 - **A command line that is not UTF-8** (2026-11-15, with the Go build gone): refused with exit status 2 and `limbo:
-  argument N is not UTF-8 (...)`, the daemon's included (never a panic); so is one of the variables the commands read
-  (SUDO_USER, USER, PKEXEC_UID, SUDO_UID, SUDO_GID, HOME, LIMBO_STATE_DIR, TMPDIR, WAYLAND_DISPLAY): `limbo: $NAME is not
-  UTF-8; limbo reads it`. Go took any bytes. `limbo wine` reads the whole environment: a variable that is not UTF-8 is
+  argument N isn't UTF-8 (...)`, the daemon's included (never a panic); so is one of the variables the commands read
+  (SUDO_USER, USER, PKEXEC_UID, SUDO_UID, SUDO_GID, HOME, LIMBO_STATE_DIR, TMPDIR, WAYLAND_DISPLAY): `limbo: $NAME, which
+  limbo reads, isn't UTF-8`. Go took any bytes. `limbo wine` reads the whole environment: a variable that is not UTF-8 is
   refused only when wine reads it or hands it to the sandbox (the probe's, the folders', the shim's and the caller's
   variables, every `XDG_` one and every name the sandbox passes through); any other is left out, which is what Go's
   sandbox did with it too. A working folder that is not UTF-8 is refused for `limbo wine`. The practical case is a
@@ -566,6 +566,12 @@ an answer) needs no entry when no fixture or case reaches it.
 - 2026-12-31, `limbo harmless --text FILE` (LIM-80, docs/ARCHITECTURE.md "A harmless copy whose text can be searched") and
   the key `texts` in `/var/lib/limbo/viewer.json`: the same is true of them.
 - 2026-12-31, `limbo harmless` takes documents too (LIM-81, docs/ARCHITECTURE.md "A harmless copy of a document"): the same is true of it.
+- 2027-01-01, what limbo says to a person has other words (LIM-82): its help, answers, questions, and errors, where no program reads
+  them. The JSON answers of the daemon, the events' names and details, and the run records keep Go's words, except an event's
+  reason that is an error a command showed. `testdata/parity/reworded.json` lists Go's texts beside limbo's. The CLI and daemon
+  differentials (`rust/parity/reworded.py`) and `parity_wine.rs` read Go's side with that list, after the changes above. They never read
+  limbo's side with it, so an old text that is still there is a difference.
+  A command that limbo doesn't know is called unknown also without a file; Go asked for its manifest.
 
 ## The switch: why not a week of shadow mode
 

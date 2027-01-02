@@ -209,7 +209,7 @@ const Q_USAGE: &str =
 
 fn quarantine(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("quarantine");
-    fs.string("socket", ADMIN_SOCK, "admin socket (root only)");
+    fs.string("socket", ADMIN_SOCK, "the service's admin socket (administrators only)");
     fs.string("note", "", "verdict: a note for the record");
     fs.string("reason", "manually quarantined", "restrict: why");
     fs.string("level", "restrict", "restrict: restrict or isolate");
@@ -240,7 +240,7 @@ fn quarantine(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "show" => {
             if pos.len() != 2 {
-                return Err("show: record id required".into());
+                return Err("show: this needs a record ID. Usage: limbo quarantine show ID".into());
             }
             let raw = do_json(&sock, "GET", &format!("/v1/quarantine/{}", pos[1]), None)?;
             let r = gojson::unmarshal(&raw, Record::default(), "quarantine.Record").map_err(|e| e.0)?;
@@ -249,7 +249,7 @@ fn quarantine(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "restrict" => {
             if pos.len() != 2 {
-                return Err("restrict: guest name required".into());
+                return Err("restrict: this needs a guest's name. Usage: limbo quarantine restrict GUEST".into());
             }
             let body = Obj::new()
                 .str("guest", &pos[1])
@@ -270,11 +270,13 @@ fn quarantine(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "verdict" => {
             if pos.len() != 3 {
-                return Err("verdict: usage: verdict ID safe|dangerous".into());
+                return Err(
+                    "verdict: this needs a record ID and safe or dangerous. Usage: limbo quarantine verdict ID safe|dangerous".into()
+                );
             }
             let v = &pos[2];
             if v != "safe" && v != "dangerous" {
-                return Err("verdict must be exactly 'safe' or 'dangerous'".into());
+                return Err("verdict: the verdict must be safe or dangerous".into());
             }
             let raw = do_json(&sock, "GET", &format!("/v1/quarantine/{}", pos[1]), None)?;
             let r = gojson::unmarshal(&raw, Record::default(), "quarantine.Record").map_err(|e| e.0)?;
@@ -288,7 +290,7 @@ fn quarantine(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "close" => {
             if pos.len() != 2 {
-                return Err("close: record id required".into());
+                return Err("close: this needs a record ID. Usage: limbo quarantine close ID".into());
             }
             let body = Obj::new().str("by", &who_am_i(io)).end();
             do_json(&sock, "POST", &format!("/v1/quarantine/{}/close", pos[1]), Some(body))?;
@@ -308,8 +310,8 @@ fn print_record(out: &mut dyn Write, r: &Record) {
     }
     for a in r.advisory.iter().flatten() {
         s.push_str(&format!("\n--- ADVISORY from {} ({}) ---\n", a.source, text::rfc3339(&a.time)));
-        s.push_str("This is an automated opinion produced from guest-derived data. It is untrusted,\n");
-        s.push_str("informational only, and has not changed anything.\n");
+        s.push_str("This is an automated opinion, based on data from the guest. It's untrusted,\n");
+        s.push_str("for your information only, and hasn't changed anything.\n");
         s.push_str(&a.text);
         s.push_str("\n--- end advisory ---\n");
     }
@@ -334,8 +336,12 @@ struct Cli {
 
 fn new_cli(name: &'static str, io: &Io) -> FlagSet {
     let mut fs = FlagSet::new(name);
-    fs.string("socket", if io.euid == 0 { ADMIN_SOCK } else { USER_SOCK }, "socket: admin.sock as root, user.sock otherwise");
-    fs.bool("json", false, "print the server's JSON answer");
+    fs.string(
+        "socket",
+        if io.euid == 0 { ADMIN_SOCK } else { USER_SOCK },
+        "the service's socket: admin.sock with sudo, user.sock otherwise",
+    );
+    fs.bool("json", false, "print the service's answer as JSON");
     fs
 }
 
@@ -470,7 +476,7 @@ fn print_instances(out: &mut dyn Write, raw: &[u8]) -> Result<(), Fail> {
     for r in rows {
         let mut st = r.state.clone();
         if st == crate::instances::STATE_UNKNOWN {
-            st = "unknown: libvirt does not answer".into();
+            st = "unknown: libvirt isn't responding".into();
         }
         if r.held_by_heimdall {
             st = "held by Heimdall".into();
@@ -507,7 +513,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let c = Cli::from(&fs);
     if pos.is_empty() {
         return Err(
-            "usage: limbo settings show [--json] | limbo settings password on|off (root) | limbo settings defaults CPUS MEMORY_MB (root)"
+            "usage: limbo settings show [--json] | limbo settings password on|off (with sudo) | limbo settings defaults CPUS MEMORY_MB (with sudo)"
                 .into(),
         );
     }
@@ -568,10 +574,10 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
         }
         "password" => {
             if pos.len() != 2 || (pos[1] != "on" && pos[1] != "off") {
-                return Err("usage: limbo settings password on|off (needs root: sudo or pkexec)".into());
+                return Err("usage: limbo settings password on|off (with sudo)".into());
             }
             if c.sock == USER_SOCK {
-                return Err("settings password: needs root (sudo or pkexec)".into());
+                return Err("settings password: this needs an administrator. Run it with sudo".into());
             }
             let body = Obj::new().bool("ask_password", pos[1] == "on").end();
             let raw = match c.do_("POST", "/v1/settings", Some(body)) {
@@ -581,7 +587,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
             if c.as_json {
                 c.emit_json(io, &raw);
             } else {
-                w(io.out, format!("Ask for my password for Limbo changes: {}\n", pos[1]).as_bytes());
+                w(io.out, format!("Ask for my password to change Limbo: {}\n", pos[1]).as_bytes());
             }
             Ok(())
         }
@@ -589,10 +595,10 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
         "defaults" => {
             let n = |i: usize| pos.get(i).and_then(|v| v.parse::<i64>().ok());
             let (Some(cpus), Some(mem), 3) = (n(1), n(2), pos.len()) else {
-                return Err("usage: limbo settings defaults CPUS MEMORY_MB (0 0: Limbo's own; needs root: sudo or pkexec)".into());
+                return Err("usage: limbo settings defaults CPUS MEMORY_MB (with sudo; 0 0 goes back to Limbo's defaults)".into());
             };
             if c.sock == USER_SOCK {
-                return Err("settings defaults: needs root (sudo or pkexec)".into());
+                return Err("settings defaults: this needs an administrator. Run it with sudo".into());
             }
             let body = Obj::new().int("default_cpus", cpus).int("default_memory_mb", mem).end();
             let raw = match c.do_("POST", "/v1/settings/defaults", Some(body)) {
@@ -602,7 +608,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
             if c.as_json {
                 c.emit_json(io, &raw);
             } else {
-                let own = |v: i64, unit: &str| if v == 0 { "Limbo's own".to_string() } else { format!("{v}{unit}") };
+                let own = |v: i64, unit: &str| if v == 0 { "Limbo's default".to_string() } else { format!("{v}{unit}") };
                 w(io.out, format!("A new guest gets: processors {}, memory {}\n", own(cpus, ""), own(mem, " MiB")).as_bytes());
             }
             Ok(())
@@ -611,7 +617,7 @@ fn settings(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
 }
 
-const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] [--start-snapshots off|1-5] [--color COLOR|auto] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (root) | remove NAME [--delete-disk] (root)";
+const I_USAGE: &str = "usage: limbo instance list | show NAME | open NAME | shortcut NAME [--label TEXT] [--remove] | start NAME [--no-network] | stop NAME | set NAME [--cpus N] [--memory-mb N] [--disk-gb N] [--shared-folder on|off] [--clipboard off|text] [--devices A,B] [--network none|internet-only|sinkhole|allowlist --allow A:tcp:443,...] [--start-snapshots off|1-5] [--color COLOR|auto] | free-space NAME [--yes] | snapshots NAME | snapshot NAME | restore NAME ID [--yes] | forget-snapshot NAME ID [--yes] | add MANIFEST [--owner USER] (with sudo) | remove NAME [--delete-disk] (with sudo)";
 
 /// bufio.Reader.ReadString('\n') on stdin (at most `limit` bytes): the line with its newline, or what came before EOF.
 pub(super) fn read_line(stdin: &mut dyn Read, limit: usize) -> Vec<u8> {
@@ -643,10 +649,10 @@ fn network_change(mode: &str, allow: &str) -> Result<String, String> {
         let i = a.rfind(':');
         let j = a[..i.unwrap_or(0)].rfind(':');
         let (Some(i), Some(j)) = (i, j) else {
-            return Err(format!("--allow {}: write ADDRESS:tcp|udp:PORT", quote(a)));
+            return Err(format!("--allow {}: write it as ADDRESS:tcp|udp:PORT", quote(a)));
         };
         let Some(port) = gotext::atoi(&a[i + 1..]) else {
-            return Err(format!("--allow {}: the port is not a number", quote(a)));
+            return Err(format!("--allow {}: the port isn't a number", quote(a)));
         };
         list.push(Obj::new().str("addr", &a[..j]).int("port", port).str("proto", &a[j + 1..i]).end());
     }
@@ -660,29 +666,29 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     fs.int("disk-gb", 0, "set: disk size in GiB (grows only)");
     fs.string("shared-folder", "", "set: on|off");
     fs.string("clipboard", "", "set: off|text");
-    fs.string("color", "", "set (root): the frame of its windows on the desktop: blue, teal, green, yellow, orange, red, pink, purple, or auto (goes by the name)");
+    fs.string("color", "", "set (with sudo): the color of the frame around its windows: blue, teal, green, yellow, orange, red, pink, purple, or auto (from its name)");
     fs.string(
         "devices",
         "\x00",
-        "set: comma-separated PCI addresses or USB IDs (vendor:product), from the manifest's own list; empty for none",
+        "set: comma-separated PCI addresses or USB IDs (vendor:product), from the manifest's list; empty for none",
     );
-    fs.string("network", "", "set (root): none, internet-only, sinkhole, or allowlist (with --allow); from the guest's next start");
+    fs.string("network", "", "set (with sudo): none, internet-only, sinkhole, or allowlist (with --allow); from the guest's next start");
     fs.string("allow", "", "set --network allowlist: comma-separated ADDRESS[/BITS]:tcp|udp:PORT, e.g. 1.2.3.4:tcp:443");
     fs.string(
         "start-snapshots",
         "",
-        "set: a snapshot before each start, and how many of these are kept (1 to 5), or off; those taken by hand always stay",
+        "set: take a snapshot before each start and keep the newest 1 to 5 of them, or off; snapshots you take yourself always stay",
     );
     fs.bool(
         "no-network",
         false,
-        "start: this start only, with no network at all (a member of limbo-users needs no password for it, unless the guest gets devices or a shared folder it can write to)",
+        "start: without any network, this time only (members of limbo-users don't need a password for it, unless the guest gets devices or a shared folder it can write to)",
     );
-    fs.string("owner", "", "add: the account that may change it without the password (default: the sudo user)");
+    fs.string("owner", "", "add: the account that can change it without a password (default: the sudo user)");
     fs.bool("delete-disk", false, "remove: also delete the guest's own disk");
-    fs.bool("yes", false, "free-space, restore, forget-snapshot: do not ask");
-    fs.string("label", "", "shortcut: its name in the app list (default: Windows for a Windows guest, else the instance's name)");
-    fs.bool("remove", false, "shortcut: delete it instead");
+    fs.bool("yes", false, "free-space, restore, forget-snapshot: don't ask");
+    fs.string("label", "", "shortcut: its name in the app list (default: Windows for a Windows guest, otherwise the instance's name)");
+    fs.bool("remove", false, "shortcut: remove it instead");
     let pos = parse_flags(&mut fs, args, io)?;
     let c = Cli::from(&fs);
     if pos.is_empty() {
@@ -690,10 +696,10 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
     }
     let need = |n: usize| if pos.len() != n { Err(Fail::from(I_USAGE)) } else { Ok(()) };
     if fs.is_true("no-network") && pos[0] != "start" {
-        return Err("--no-network goes with start".into());
+        return Err("--no-network only works with start".into());
     }
     if (!fs.str("label").is_empty() || fs.is_true("remove")) && pos[0] != "shortcut" {
-        return Err("--label and --remove go with shortcut".into());
+        return Err("--label and --remove only work with shortcut".into());
     }
     let r = match pos[0].as_str() {
         "list" => {
@@ -721,7 +727,7 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
                     Fail::Msg(m) => m.clone(),
                     _ => format!("Run limbo instance open {} in a terminal to see why.", pos[1]),
                 };
-                super::open::notify(&format!("{} did not open", pos[1]), &why);
+                super::open::notify(&format!("Couldn't open {}", pos[1]), &super::view::cap(&why));
             }
             return r;
         }
@@ -762,7 +768,7 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
             if !network.is_empty() {
                 ch = ch.raw("network", &network_change(&network, &allow)?);
             } else if !allow.is_empty() {
-                return Err("set: --allow goes with --network allowlist".into());
+                return Err("set: --allow only works with --network allowlist".into());
             }
             if !fs.str("shared-folder").is_empty() {
                 ch = ch.str("shared_folder", &fs.str("shared-folder"));
@@ -772,7 +778,7 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
                 "off" => ch = ch.int("start_snapshots", 0),
                 n => match gotext::atoi(n) {
                     Some(n) => ch = ch.int("start_snapshots", n),
-                    None => return Err("set: --start-snapshots takes off or a number from 1 to 5".into()),
+                    None => return Err("set: --start-snapshots must be off or a number from 1 to 5".into()),
                 },
             }
             c.do_("POST", &format!("/v1/instances/{}/settings", pos[1]), Some(ch.end()))
@@ -780,11 +786,11 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
         "free-space" => {
             need(2)?;
             if !fs.is_true("yes") {
-                w(io.err, format!("This deletes everything {} changed since its base image. Type yes to go on: ", pos[1]).as_bytes());
+                w(io.err, format!("This deletes everything {} changed since its base image, including its snapshots. You can't undo it. Type yes to continue: ", pos[1]).as_bytes());
                 let _ = io.err.flush();
                 let line = read_line(io.stdin, usize::MAX);
                 if trim_space(&line) != b"yes" {
-                    return Err("free-space: not confirmed".into());
+                    return Err("free-space: canceled. Nothing was deleted".into());
                 }
             }
             c.do_("POST", &format!("/v1/instances/{}/free-space", pos[1]), Some(Obj::new().bool("confirm", true).end()))
@@ -802,15 +808,18 @@ fn instance(args: &[String], io: &mut Io) -> Result<(), Fail> {
             let restore = pos[0] == "restore";
             if !fs.is_true("yes") {
                 let ask = if restore {
-                    format!("This deletes everything {} changed since snapshot {}. Type yes to go on: ", pos[1], pos[2])
+                    format!(
+                        "This deletes everything {} changed since snapshot {}. You can't undo it. Type yes to continue: ",
+                        pos[1], pos[2]
+                    )
                 } else {
-                    format!("This deletes snapshot {} of {}. Type yes to go on: ", pos[2], pos[1])
+                    format!("This deletes snapshot {} of {}. You can't undo it. Type yes to continue: ", pos[2], pos[1])
                 };
                 w(io.err, ask.as_bytes());
                 let _ = io.err.flush();
                 let line = read_line(io.stdin, usize::MAX);
                 if trim_space(&line) != b"yes" {
-                    return Err(format!("{}: not confirmed", pos[0]).into());
+                    return Err(format!("{}: canceled. Nothing was deleted", pos[0]).into());
                 }
             }
             let body = Some(Obj::new().bool("confirm", true).end());
@@ -992,7 +1001,7 @@ fn exchange(args: &[String], io: &mut Io) -> Result<(), Fail> {
                 return Ok(());
             }
             let l = gojson::unmarshal(&raw, XList::default(), XLIST_TY).map_err(|e| e.0)?;
-            let mut s = format!("Files the guest {} left (names come from the guest: untrusted):\n", pos[1]);
+            let mut s = format!("Files the guest {} left (the guest chose the names, so they're untrusted):\n", pos[1]);
             for f in &l.files {
                 s.push_str(&format!("  {}  {}\n", quote(&f.path), text::size(f.size)));
             }
@@ -1119,7 +1128,7 @@ fn sudo_ids(io: &Io) -> Option<(i64, i64)> {
 fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
     use super::open::{self, Step};
     if !crate::manifest::name_ok(name) {
-        return Err(format!("open: {} is not an instance name", quote(name)).into());
+        return Err(format!("open: {} isn't a valid instance name", quote(name)).into());
     }
     let path = format!("/v1/instances/{name}");
     let raw = c.do_("GET", &path, None).map_err(|e| c.finish(io, e))?;
@@ -1150,7 +1159,7 @@ fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         if !up {
-            return Err(format!("{} did not start within 60 seconds (limbo instance show {name})", quote(name)).into());
+            return Err(format!("{} didn't start within 60 seconds. To see its state: limbo instance show {name}", quote(name)).into());
         }
     }
     // (a screen has no clipboard and takes no drag, whichever guest's it is)
@@ -1167,13 +1176,13 @@ fn open_instance(c: &Cli, name: &str, io: &mut Io) -> Result<(), Fail> {
 fn shortcut(c: &Cli, name: &str, label: &str, remove: bool, io: &mut Io) -> Result<(), Fail> {
     use super::open;
     if !crate::manifest::name_ok(name) {
-        return Err(format!("shortcut: {} is not an instance name", quote(name)).into());
+        return Err(format!("shortcut: {} isn't a valid instance name", quote(name)).into());
     }
     let raw = c.do_("GET", &format!("/v1/instances/{name}"), None).map_err(|e| c.finish(io, e))?;
     let g = open::read_view(&raw)?;
     let path = open::shortcut_path(&open::shortcut_dir(io.env)?, name);
     if remove {
-        let line = if open::remove_shortcut(&path)? { format!("Removed {path}\n") } else { format!("No shortcut at {path}\n") };
+        let line = if open::remove_shortcut(&path)? { format!("Removed {path}\n") } else { format!("There's no shortcut at {path}\n") };
         w(io.out, line.as_bytes());
         return Ok(());
     }
@@ -1183,6 +1192,6 @@ fn shortcut(c: &Cli, name: &str, label: &str, remove: bool, io: &mut Io) -> Resu
     }
     let label = if label.is_empty() { open::default_label(name, &g.os) } else { label.to_string() };
     open::write_shortcut(&path, &open::desktop_entry(name, &g.os, &label)?)?;
-    w(io.out, format!("Wrote {path}: the app list opens {name} from it\n").as_bytes());
+    w(io.out, format!("Added {name} to the app list ({path})\n").as_bytes());
     Ok(())
 }

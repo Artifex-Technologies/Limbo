@@ -1,5 +1,5 @@
 [Unit]
-Description=Limbo: make the image that files are opened in anew, with Debian's updates
+Description=Limbo: make a new image for limbo view, with Debian's updates
 Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
 # Only where somebody has set it up (limbo viewer setup). It does nothing while the image is younger than 30 days
 # and has all that this version of Limbo needs in it.

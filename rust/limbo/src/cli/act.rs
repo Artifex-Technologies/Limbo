@@ -25,7 +25,7 @@ fn preflight() -> Result<(), String> {
         return Ok(());
     }
     let parts: Vec<String> = missing.iter().map(|(c, p, _)| format!("{c} ({p})")).collect();
-    Err(format!("Limbo's runtime dependencies are not installed: {}. Run: sudo limbo setup", parts.join(", ")))
+    Err(format!("some of the software Limbo needs isn't installed: {}. Run: sudo limbo setup", parts.join(", ")))
 }
 
 /// The engine of a command that root runs beside `limbo serve`.
@@ -129,8 +129,8 @@ fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, i
     } else {
         let v = ask_limbo(&m.name).map_err(|e| {
             format!(
-                "launch: Limbo could not be asked whether {} is held ({e}); a person's launch goes through user.sock: join the \
-                 limbo-users group (sudo gpasswd -a $USER limbo-users, then log in again)",
+                "launch: couldn't ask Limbo whether {} is held ({e}). If you aren't in the limbo-users group yet, join it \
+                 (sudo gpasswd -a $USER limbo-users), then log out and sign in again",
                 m.name
             )
         })?;
@@ -138,7 +138,7 @@ fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, i
             return Err(refuse(format!("guest is quarantined ({}, {})", h.id, h.status)));
         }
         if !v.running || v.address.is_empty() {
-            return Err(Fail::Msg(format!("launch: {} is not running", m.name)));
+            return Err(Fail::Msg(format!("launch: {} isn't running", m.name)));
         }
         (v.address, v.color)
     };
@@ -148,7 +148,7 @@ fn prepare_launch(m: &Manifest, state: &str, store: &Store, log: &dyn Emitter, i
     }
     let (n, v) = sscanf_dotted(&addr);
     if n != 4 || v[0] != 10 || v[1] != 213 || v[2] < 1 || v[2] > 254 || v[3] != 2 {
-        return Err(Fail::Msg(format!("launch: {} is not a Limbo guest address", quote(&addr))));
+        return Err(Fail::Msg(format!("launch: {} isn't the address of a Limbo guest", quote(&addr))));
     }
     let mut cp = m.clone();
     cp.subnet = v[2];
@@ -236,20 +236,25 @@ fn launch_check(m: &Manifest, c: &launch::Command, io: &mut Io) -> Result<(), Fa
                 break;
             }
         } else if app.is_empty() {
-            report(io, false, b"", b"app.exec names no program to look for in the guest");
+            report(io, false, b"", b"app.exec in the manifest doesn't name an app to look for in the guest");
         } else {
             report(
                 io,
                 err.is_ok(),
                 format!("the guest has {} and waypipe", quote(app[0])).as_bytes(),
-                format!("the guest lacks {} or waypipe (install them in its image)", quote(app[0])).as_bytes(),
+                format!("the guest doesn't have {} or waypipe (install them in its image)", quote(app[0])).as_bytes(),
             );
         }
     }
     let wp = goexec::look_path("waypipe").is_ok();
-    report(io, wp, b"waypipe is installed here", b"waypipe is not installed here (sudo pacman -S waypipe)");
+    report(io, wp, b"waypipe is installed on your computer", b"waypipe isn't installed on your computer (sudo pacman -S waypipe)");
     let wl = !(io.env)("WAYLAND_DISPLAY").is_empty();
-    report(io, wl, b"a Wayland display is here", b"no Wayland display here (WAYLAND_DISPLAY is not set): run launch from the desktop");
+    report(
+        io,
+        wl,
+        b"there is a Wayland desktop to show windows on",
+        b"there is no Wayland desktop to show windows on (WAYLAND_DISPLAY isn't set): run limbo launch from your desktop",
+    );
     if failed > 0 {
         return Err(Fail::Msg(format!("launch check: {failed} of the checks failed")));
     }
@@ -288,7 +293,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 fn own_disk(m: &Manifest, state: &str) -> Result<(String, std::fs::File), Fail> {
     let disk = sys::join(&[state, &virt::disk_name(m)]);
     if std::fs::metadata(&disk).is_err() {
-        return Err(Fail::Msg(format!("export: {} has no disk in {state} (a disposable guest's disk is gone after down)", m.name)));
+        return Err(Fail::Msg(format!("export: {} has no disk in {state} (a disposable guest's disk is deleted by limbo down)", m.name)));
     }
     engine::kept_overlay_on(&disk, &m.image.path).map_err(Fail::Msg)?;
     let proofs = Proofs::new(&sys::join(&[state, image::PROOFS_FILE]), 0);
@@ -314,15 +319,15 @@ pub(crate) fn flatten(m: &Manifest, state: &str, out: &str, how: &[&str]) -> Res
 /// export: a stopped guest's disk as one standalone image at `out`, with its SHA-256 for a manifest.
 pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), Fail> {
     if !out.starts_with('/') {
-        return Err("export: the output image needs an absolute path".into());
+        return Err("export: the image to write needs an absolute path".into());
     }
     if std::fs::symlink_metadata(out).is_ok() {
-        return Err(Fail::Msg(format!("export: {out} exists; pick a new name")));
+        return Err(Fail::Msg(format!("export: {out} already exists. Choose another name")));
     }
     let (st, r) = goexec::output("virsh", &strs(&["-c", CONNECT, "domstate", &virt::domain_name(m)]));
     if r.is_ok() && !st.windows(8).any(|w| w == b"shut off") {
         return Err(Fail::Msg(format!(
-            "export: {} is {}; it must be shut off (limbo down after it finishes)",
+            "export: {} is {}. Shut it down from inside the guest first (limbo down deletes the disk of a disposable guest)",
             m.name,
             gotext::lossy(commands::trim_space(&st))
         )));
@@ -343,7 +348,7 @@ pub fn export(m: &Manifest, state: &str, out: &str, io: &mut Io) -> Result<(), F
 /// screenshot: what the guest's screen shows, saved by libvirt.
 pub fn screenshot(m: &Manifest, out: &str, io: &mut Io) -> Result<(), Fail> {
     if !out.starts_with('/') {
-        return Err("screenshot: the output file needs an absolute path".into());
+        return Err("screenshot: the file to write needs an absolute path".into());
     }
     let (b, r) = goexec::combined_output("virsh", &strs(&["-c", CONNECT, "screenshot", &virt::domain_name(m), out]));
     if let Err(e) = r {

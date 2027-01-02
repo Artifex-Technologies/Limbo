@@ -26,7 +26,7 @@ pub struct Guest {
 /// Reads the members `open` needs; a view that is not a JSON object is an error.
 pub fn read_view(raw: &[u8]) -> Result<Guest, String> {
     let Value::Object(m) = gojson::parse(raw).map_err(|e| e.0)? else {
-        return Err("the instance's answer is not a JSON object".into());
+        return Err("the answer about the instance isn't a JSON object".into());
     };
     let get = |k: &str| m.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v);
     let s = |k: &str| match get(k) {
@@ -86,14 +86,14 @@ pub fn refusal(name: &str, s: &Step) -> Option<String> {
     let q = quote(name);
     match s {
         Step::NoScreen => Some(format!(
-            "{q} has no screen to open: its manifest needs \"display\": true, and is added with sudo limbo instance add MANIFEST \
-             (after sudo limbo instance remove {name}; its disk stays)"
+            "{q} has no screen to open. Set \"display\": true in its manifest, then run: sudo limbo instance remove {name}; \
+             sudo limbo instance add MANIFEST (its disk stays)"
         )),
         Step::Held(id) if id.is_empty() => {
-            Some(format!("{q} is held in quarantine: see sudo limbo quarantine list, and sudo limbo quarantine show ID"))
+            Some(format!("{q} is held in quarantine. To see why: sudo limbo quarantine list, then sudo limbo quarantine show ID"))
         }
-        Step::Held(id) => Some(format!("{q} is held in quarantine: see sudo limbo quarantine show {id}")),
-        Step::NotStartable => Some(format!("{q} is not running, and only a registered instance starts this way")),
+        Step::Held(id) => Some(format!("{q} is held in quarantine. To see why: sudo limbo quarantine show {id}")),
+        Step::NotStartable => Some(format!("{q} isn't running, and only registered instances can be started this way")),
         Step::Start | Step::Attach => None,
     }
 }
@@ -147,7 +147,7 @@ fn entry_text(s: &str) -> String {
 /// cleaned to one line and must not be empty.
 pub fn desktop_entry(name: &str, os: &str, label: &str) -> Result<String, String> {
     if !crate::manifest::name_ok(name) {
-        return Err(format!("{} is not an instance name", quote(name)));
+        return Err(format!("{} isn't a valid instance name", quote(name)));
     }
     let label = entry_text(label);
     if label.is_empty() {
@@ -169,7 +169,7 @@ pub fn shortcut_dir(env: &dyn Fn(&str) -> String) -> Result<String, String> {
     }
     let home = env("HOME");
     if !home.starts_with('/') {
-        return Err("shortcut: $HOME is not set, so there is no app list to write to".into());
+        return Err("shortcut: $HOME isn't set, so there's no app list to add it to".into());
     }
     Ok(crate::sys::join(&[&home, ".local", "share", "applications"]))
 }
@@ -204,15 +204,15 @@ pub fn remove_shortcut(path: &str) -> Result<bool, String> {
 /// `pkexec limbo instance start NAME`: the start as root through the desktop's own password window, when Limbo asks
 /// for the password. This binary's own path, so the start is the same limbo's.
 pub fn start_with_password(name: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("open: this program's path: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("open: couldn't find limbo's own path: {e}"))?;
     let st = Command::new("pkexec").arg(exe).args(["instance", "start", name]).stdin(Stdio::null()).stdout(Stdio::null()).status();
     match st {
         Ok(s) if s.success() => Ok(()),
         // pkexec's own: 126 the password window was closed or the action not allowed, 127 the password was wrong
-        Ok(s) if matches!(s.code(), Some(126) | Some(127)) => Err(format!("{} was not started: no password given", quote(name))),
-        Ok(s) => Err(format!("{} was not started (limbo instance start with the password: {s})", quote(name))),
+        Ok(s) if matches!(s.code(), Some(126) | Some(127)) => Err(format!("couldn't start {}: no password was entered", quote(name))),
+        Ok(s) => Err(format!("couldn't start {} (limbo instance start: {s})", quote(name))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err("pkexec is not installed, so there is no password window (sudo pacman -S polkit)".into())
+            Err("couldn't ask for your password, because pkexec isn't installed (sudo pacman -S polkit)".into())
         }
         Err(e) => Err(format!("pkexec: {e}")),
     }
@@ -226,7 +226,7 @@ pub fn view(name: &str, socket: Option<&crate::wine::wayland::Context>) -> Resul
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("virt-viewer: {s}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err("virt-viewer is not installed: it shows the guest's screen (sudo pacman -S virt-viewer)".into())
+            Err("virt-viewer, which shows the guest's screen, isn't installed (sudo pacman -S virt-viewer)".into())
         }
         Err(e) => Err(format!("virt-viewer: {e}")),
     }
@@ -302,7 +302,7 @@ mod tests {
         let no = refusal("win11", &Step::NoScreen).unwrap();
         assert!(no.contains(r#""display": true"#) && no.contains("sudo limbo instance add"), "{no}");
         let held = refusal("win11", &Step::Held("q-1a2b3c4d".into())).unwrap();
-        assert_eq!(held, r#""win11" is held in quarantine: see sudo limbo quarantine show q-1a2b3c4d"#);
+        assert_eq!(held, r#""win11" is held in quarantine. To see why: sudo limbo quarantine show q-1a2b3c4d"#);
         assert!(refusal("win11", &Step::Held(String::new())).unwrap().contains("sudo limbo quarantine list"));
         assert!(refusal("x", &Step::NotStartable).is_some());
         assert_eq!(refusal("x", &Step::Start), None);

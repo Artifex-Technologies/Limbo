@@ -1,5 +1,5 @@
 [Unit]
-Description=End Limbo's throwaway guests before the memory is written to the disk
+Description=End Limbo's throwaway guests before hibernation
 Documentation=https://github.com/Artifex-Technologies/Limbo
 # Hibernation would write their memory, and the key of their disks, where both could be read afterwards.
 Before=systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service

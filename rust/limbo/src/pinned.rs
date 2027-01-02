@@ -55,7 +55,7 @@ impl Pinned {
         let mut f = sys::open_plain(path, false).map_err(|e| format!("{}: {}", self.label(), sys::go_path_error("open", path, &e)))?;
         let m = f.metadata().map_err(|e| format!("{}: {}", self.label(), sys::go_path_error("stat", path, &e)))?;
         if m.len() != self.size {
-            return Err(format!("{}: {path} is not a file of the pinned {} bytes", self.label(), self.size));
+            return Err(format!("{}: {path} doesn't have the pinned size of {} bytes", self.label(), self.size));
         }
         let sum = crate::image::hash_open(&f).map_err(|e| format!("{}: {}", self.label(), sys::go_path_error("read", path, &e)))?;
         if sum != self.sha256 {
@@ -77,7 +77,7 @@ impl Pinned {
         drop(f);
         if let Err(e) = r {
             let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{e}; nothing was kept"));
+            return Err(format!("{e}. Nothing was kept"));
         }
         std::fs::rename(&tmp, &path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
@@ -107,7 +107,7 @@ impl Pinned {
                 .status()
                 .map_err(|e| format!("{}: {CURL_PATH}: {}", self.label(), sys::go_err(&e)))?;
             if !st.success() {
-                return Err(format!("{}: the download from {url} failed (curl: {st})", self.label()));
+                return Err(format!("{}: couldn't download {url} (curl: {st})", self.label()));
             }
             Ok(())
         }

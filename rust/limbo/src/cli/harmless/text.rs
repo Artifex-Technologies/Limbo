@@ -85,7 +85,7 @@ fn read_with(ssh: &[String], copy: &File, all: &Pictures, news: &Receiver<News>,
                     if text.add(n, &pages[n], &words) {
                         (read, silent) = (read + 1, 0);
                     } else {
-                        why = "there is too much of it".into();
+                        why = "there's too much of it".into();
                         stop.store(true, Ordering::Relaxed);
                     }
                 }
@@ -142,12 +142,12 @@ fn page(ssh: &[String], copy: &File, p: &Picture, (by, silent): (Instant, Durati
         (read.map(|_| table), end.map(|e| (e.code(), said)))
     });
     let table = table.map_err(|e| if e.kind() == ErrorKind::TimedOut { Miss::Silent(e.to_string()) } else { Miss::End(e.to_string()) })?;
-    let wrong = || Miss::Wrong("what the guest sent is no table of words".into());
+    let wrong = || Miss::Wrong("the guest sent something other than a list of words".into());
     match end {
         Some((Some(0), _)) => text::words(&table, p, &px).ok_or_else(wrong),
         Some((Some(NO_WAY), said)) => {
             let said = if said.is_empty() { said } else { format!(": {said}") };
-            Err(Miss::End(format!("the connection to the guest broke{said}")))
+            Err(Miss::End(format!("the connection to the guest was lost{said}")))
         }
         // (tesseract failed, or timeout ended it)
         Some(_) => Err(Miss::Page),
@@ -205,11 +205,11 @@ mod tests {
     fn a_guest_that_is_no_good_ends_the_reading() {
         let quiet = |_| {};
         for (does, why) in [
-            ("cat >/dev/null; echo lies", "no table of words"),
-            ("exec sleep 60 >&-", "no table of words"),
-            ("exec yes", "no table of words"),
-            ("printf 'no route\\r\\n' >&2; exit 255", "connection to the guest broke: no route"),
-            ("exit 255", "connection to the guest broke"),
+            ("cat >/dev/null; echo lies", "other than a list of words"),
+            ("exec sleep 60 >&-", "other than a list of words"),
+            ("exec yes", "other than a list of words"),
+            ("printf 'no route\\r\\n' >&2; exit 255", "connection to the guest was lost: no route"),
+            ("exit 255", "connection to the guest was lost"),
         ] {
             let began = Instant::now();
             let r = with_guest(50, does, &mut Heard::default(), quiet);

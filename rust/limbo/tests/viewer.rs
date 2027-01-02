@@ -172,7 +172,7 @@ fn what_fails_leaves_the_old_image_in_use() {
     let v = t.build(&t.from, "the first image", false).unwrap();
     *t.w.fails.lock().unwrap() = Some((100, "E: no\u{1b}[2J such package\n".into()));
     let e = t.build(&v.image, "never", true).unwrap_err();
-    assert!(e.contains("could not be installed in the guest: E: no") && !e.contains('\u{1b}'), "{e}");
+    assert!(e.contains("couldn't install the apps in the guest: E: no") && !e.contains('\u{1b}'), "{e}");
     t.swept();
     assert_eq!(t.images(), ["debian-1.qcow2", &sys::base(&v.image.path)]);
     assert_eq!(Viewer::load(&t.file()).unwrap(), Some(v));
@@ -213,7 +213,7 @@ fn a_try_that_was_stopped_or_killed_leaves_nothing() {
     assert_eq!(t.images(), all);
     std::fs::write(t.file(), word).unwrap();
     let alone = viewer::alone(&state).unwrap();
-    assert!(next().unwrap_err().contains("is being made at the moment"));
+    assert!(next().unwrap_err().contains("is being made right now"));
     drop(alone);
     next().unwrap();
     assert_eq!(t.images(), ["debian-1.qcow2", "other.qcow2", &its]);

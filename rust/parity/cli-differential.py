@@ -43,6 +43,9 @@ import sys
 import tempfile
 import threading
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # (python3 -I leaves the script's folder out)
+from reworded import in_our_words  # noqa: E402
+
 SHA_A = hashlib.sha256(b"hello from the guest\n").hexdigest()
 
 
@@ -1025,9 +1028,9 @@ def setup_cases():
         """LIM-76, LIM-78: what doctor says of this computer's firewall, given what the fake nft `said`: nothing at all, an empty
         ruleset, or one that drops all that comes in or all that is forwarded."""
         here = [l for l in stdout.splitlines() if l.startswith("  NOTE     host firewall ")]
-        want = ["could not be read"] if said is None else []
+        want = ["couldn't read its rules"] if said is None else []
         if "drop" in (said or ""):
-            want = ["inet t in keeps guests from getting " + ("out" if '"forward"' in said else "an address")]
+            want = ["inet t in keeps guests from " + ("reaching the internet" if '"forward"' in said else "getting an address")]
         if len(here) != len(want) or any(w not in l for w, l in zip(want, here)):
             return [f"about the firewall: {here}, not {want}"]
         return []
@@ -1371,7 +1374,7 @@ def passthrough_cases():
     later = "2099-01-02T03:04:05.123456789Z"
     approval = json.dumps({"devices": ["1234:abcd", "0000:77:00.0"], "expires": later, "by": "alice"})
     norm = [(r'"time":"[^"]*"', '"time":"T"'), (r'"expires":"[^"]*"', '"expires":"T"'),
-            (r"approved until [0-9:T-]+", "approved until D")]
+            (r"pproved until [0-9:T-]+", "pproved until D")]
 
     def P(name, args, files=None, env=None, stdin=b"", state=True, user=False):
         e = {"PATH": "{W}/bin", "NS_ETC": "{W}/etc", "NS_VAR": "{W}/var", "NS_SOCK": "{S}", "NS_OSREL": "{W}/osrel",
@@ -1751,7 +1754,8 @@ def wine_cases():
     Wc("default state", ["--", "x"], made)
     Wc("state from env", ["--", "x"], made, env={"LIMBO_STATE_DIR": "{W}/st-env"})
     Wc("share refused", ["--share", "{W}/home/.ssh", "--", "x"], {"home/.ssh/": ""})
-    Wc("program outside", ["--", "{W}/games/prog.exe"])
+    # (the event holds the beginning of the error, and LIM-82's wording ends elsewhere)
+    Wc("program outside", ["--", "{W}/games/prog.exe"], extra_norm=[(r'(so Wine can\'t find it\. Share its folder read-only)[^"\n]*"', r'\1"')])
     Wc("shim refused", ["--shim", "--", "x"], env={"WINEPREFIX": "/elsewhere/.wine"})
     Wc("shim", ["--shim", "--", "x", "y"], made)
     Wc("shim named prefix", ["--shim", "--", "x"], env={"WINEPREFIX": "{W}/home/.local/share/limbo/wine/steam"})
@@ -1829,7 +1833,7 @@ def wine_cases():
     # taken out of both outputs, everything must be Go's; net_check reads what the Rust limbo gave the fake pasta and nft
     # (net.log) and wrote. Only addresses, never names: a name would be looked up on this computer's resolver.
     hexs = lambda b: " ".join("%02x" % c for c in b[:16])
-    net_norm = [(r"# network (internet|allow): a network of the sandbox's own[^\n]*\n(#   [^\n]*\n)*# pasta: [^\n]*\n", ""),
+    net_norm = [(r"# network (internet|allow): the sandbox's own network[^\n]*\n(#   [^\n]*\n)*# pasta: [^\n]*\n", ""),
                 (r"# network (internet|allow);", "# network none;"), (r"--unshare-net \\\n", ""), (r"--[ug]id \d+ \\\n", ""),
                 (r"--ro-bind-data \d+ /etc/(resolv\.conf|hosts) \\\n", ""),
                 (r"# descriptor \d+ becomes /etc/(resolv\.conf|hosts):\n(#   [^\n]*\n)*", ""),
@@ -1840,7 +1844,7 @@ def wine_cases():
                 (r'"network":( ?)"(internet|allow)"', r'"network":\1"none"'), (r'"allow":"[^"]*",', ""),
                 (r'(?s)\n    "allow": \[.*?\n    \],', "")]
     D("internet", ["--", "x"], rs_extra=["--internet"], extra_norm=net_norm,
-      rs_check=net_check(dry=["# network internet: a network of the sandbox's own through pasta", "#       ip daddr 10.0.0.0/8 drop",
+      rs_check=net_check(dry=["# network internet: the sandbox's own network through pasta", "#       ip daddr 10.0.0.0/8 drop",
                               "--tcp-ns none --udp-ns none", "--dns-forward 10.0.2.3", "--uid 1000 \\\n--gid 1000 \\\n",
                               "# descriptor 9 becomes /etc/resolv.conf:\n#   nameserver 10.0.2.3\n"]))
     D("allow", ["--", "x"], rs_extra=["--allow", "updates.example.com:443,198.51.100.7"], extra_norm=net_norm,
@@ -2311,11 +2315,11 @@ INTENDED = [
      "(Windows programs with Wine, inside a sandbox)\n  -allow value\n    \tHOST[:PORT],... a network of the sandbox's own through pasta that reaches only these (repeatable)\n  -arch string\n"),
     ("    \tno display and no sound: console programs in the background\n  -network\n",
      "    \tno display and no sound: console programs in the background\n  -internet\n    \ta network of the sandbox's own through pasta: the internet, not this computer's networks or its local services\n  -network\n"),
-    ('network must be "none" or "host" (finer network rules are not built yet)', 'network must be "none", "internet", "allow" or "host"'),
-    ('network must be "none" or "host"', 'network must be "none", "internet", "allow" or "host"'),
+    ('network must be "none" or "host" (finer network rules are not built yet)', 'network must be "none", "internet", "allow", or "host"'),
+    ('network must be "none" or "host"', 'network must be "none", "internet", "allow", or "host"'),
     ('network must be \\"none\\" or \\"host\\" (finer network rules are not built yet)',
-     'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
-    ('network must be \\"none\\" or \\"host\\"', 'network must be \\"none\\", \\"internet\\", \\"allow\\" or \\"host\\"'),
+     'network must be \\"none\\", \\"internet\\", \\"allow\\", or \\"host\\"'),
+    ('network must be \\"none\\" or \\"host\\"', 'network must be \\"none\\", \\"internet\\", \\"allow\\", or \\"host\\"'),
     # limbo wine --dxvk and --vkd3d-proton, and limbo wine-tools (LIM-9, 2026-12-02, docs/RUST_PORT.md): the wine command's
     # flag list names them, and limbo's usage the fetch
     ("    \tprint the sandbox and the steps; change nothing\n  -env value\n",
@@ -2328,9 +2332,9 @@ INTENDED = [
     # limbo virtio-win fetch and limbo seed --virtio-win (LIM-55, 2026-12-25, docs/RUST_PORT.md): limbo's usage names the fetch;
     # the two flags stand behind a line that ends in this run's folder, so they are left out of ours
     ("| limbo wine-tools fetch [dxvk] [vkd3d-proton]\n", "| limbo wine-tools fetch [dxvk] [vkd3d-proton] | limbo virtio-win fetch\n"),
-    ("  -virtio-win string\n    \tseed: copy the VirtIO drivers for Windows onto the seed CD from this CD of virtio-win (limbo "
-     "virtio-win fetch)\n  -virtio-win-sha256 string\n    \tseed: that CD's SHA-256, when it is another one than limbo "
-     "virtio-win fetch keeps\n", ""),
+    ("  -virtio-win string\n    \tseed: also put the VirtIO drivers for Windows on the seed CD, from this virtio-win CD (limbo "
+     "virtio-win fetch)\n  -virtio-win-sha256 string\n    \tseed: that CD's SHA-256, if it isn't the CD that limbo virtio-win "
+     "fetch downloads\n", ""),
     # limbo's usage names limbo forget (LIM-34, 2026-12-22, docs/RUST_PORT.md) limbo disks (LIM-71, 2026-12-30) and limbo new and limbo viewer (LIM-72 and LIM-73, the same day) and limbo harmless (LIM-75 and LIM-80, 2026-12-31)
     ("| limbo passthrough ... | limbo analyze FILE", "| limbo passthrough ... | limbo forget NAME [--delete-disk] | limbo disks [remove FILE] | limbo analyze FILE"),
     ("<manifest> [args] | limbo serve | limbo quarantine", "<manifest> [args] | limbo new [DISTRIBUTION [NAME]] | limbo viewer [setup|remove] | limbo view [--internet] FILE | limbo harmless [--text] FILE | limbo serve | limbo quarantine"),
@@ -2343,9 +2347,9 @@ INTENDED += [
      "        <AcceptEula>true</AcceptEula>\n        <ProductKey>\n          <Key></Key>\n          <WillShowUI>OnError</WillShowUI>\n"
      "        </ProductKey>\n      </UserData>"),
     ("no license is assigned to this guest: its Windows installs without a product key (an evaluation edition)",
-     "whether a license is assigned to this guest could not be looked up (only root can: run it with sudo). Without one Windows "
-     "Setup installs the first edition on its ISO, without a product key. On Microsoft's ordinary ISO that is Home, which has no "
-     "Remote Desktop, so limbo launch cannot open it"),
+     "couldn't check whether a license is assigned to this guest (this needs an administrator: run it with sudo). Without one, "
+     "Windows Setup installs the first edition on its ISO, without a product key. On Microsoft's ordinary ISO that is Home, which "
+     "doesn't have Remote Desktop, so limbo launch can't open it"),
     (r"""# the automatic sign-in was for this script alone: off for good, and its password out of the registry, before anything that
 # takes long or may be cut off (LIM-53)
 $logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
@@ -2368,16 +2372,18 @@ INTENDED += [(bw + wine, bw + net + wine)
              for wine in ("  ok       wine\n", "  NOTE     Wine is not installed")]
 
 
-def normalize(data, norm):
+def normalize(data, norm, go):
     """The case's (pattern, replacement) pairs applied: what differs between two runs by design (the time now)."""
     for old, new in INTENDED:
         data = data.replace(old.encode(), new.encode())
+    if go:
+        data = in_our_words(data)
     for pat, rep in norm:
         data = re.sub(pat.encode(), rep.encode(), data)
     return data
 
 
-def snapshot(work, norm=()):
+def snapshot(work, norm, go):
     out = {}
     for root, dirs, fnames in os.walk(work):
         # os.walk descends in readdir order, which on ext4 (the CI runner) follows a hash of the name: two folders whose
@@ -2388,7 +2394,7 @@ def snapshot(work, norm=()):
             p = os.path.join(root, n)
             rel = os.path.relpath(p, work)
             if norm:
-                rel = normalize(rel.encode(), norm).decode()
+                rel = normalize(rel.encode(), norm, go).decode()
             st = os.lstat(p)
             if os.path.islink(p):
                 out[rel] = "link -> " + os.readlink(p)
@@ -2400,7 +2406,7 @@ def snapshot(work, norm=()):
                 out[rel] = "char %d" % st.st_rdev
             else:
                 with open(p, "rb") as f:
-                    out[rel] = "file %o %s" % (st.st_mode & 0o7777, hashlib.sha256(normalize(f.read(), norm)).hexdigest()[:16])
+                    out[rel] = "file %o %s" % (st.st_mode & 0o7777, hashlib.sha256(normalize(f.read(), norm, go)).hexdigest()[:16])
     return out
 
 
@@ -2452,8 +2458,8 @@ def run_one(binary, case, base, rust=False):
                 p = subprocess.run(argv, cwd=work, env=env, stdin=dn, capture_output=True, timeout=30)
         else:
             p = subprocess.run(argv, cwd=work, env=env, input=stdin, capture_output=True, timeout=30)
-        res = {"stdout": normalize(p.stdout, norm).decode("utf-8", "backslashreplace"),
-               "stderr": normalize(p.stderr, norm).decode("utf-8", "backslashreplace"),
+        res = {"stdout": normalize(p.stdout, norm, not rust).decode("utf-8", "backslashreplace"),
+               "stderr": normalize(p.stderr, norm, not rust).decode("utf-8", "backslashreplace"),
                "exit": p.returncode}
         if rust and case.get("rs_check"):
             try:
@@ -2467,7 +2473,7 @@ def run_one(binary, case, base, rust=False):
         if master is not None:
             os.close(master)
     res["requests"] = srv.requests
-    res["files"] = snapshot(work, norm)
+    res["files"] = snapshot(work, norm, not rust)
     if rust:
         # the lock the Rust limbo's starts hold (LIM-39, docs/RUST_PORT.md): empty and root's alone, or it is a difference
         # (and the log of the fake programs where a refused start only asked libvirt something, which is left out of it: LIM-62)

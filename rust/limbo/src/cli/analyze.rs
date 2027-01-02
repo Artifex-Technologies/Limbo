@@ -47,9 +47,9 @@ fn go_create_temp(dir: &str, prefix: &str) -> Result<(std::fs::File, String), St
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("analyze");
     fs.string("profile", "malware-analysis", "a sealed profile with allow_sample");
-    fs.int("timeout", 900, "seconds the analysis may take (the profile's limit applies)");
-    fs.string("inbox", "/var/lib/limbo/inbox", "Limbo's inbox (as for limbo serve)");
-    fs.string("socket", "/run/limbo/admin.sock", "admin socket (root only)");
+    fs.int("timeout", 900, "how many seconds the analysis may take (the profile's limit still applies)");
+    fs.string("inbox", "/var/lib/limbo/inbox", "Limbo's inbox (the same as for limbo serve)");
+    fs.string("socket", "/run/limbo/admin.sock", "the service's admin socket (administrators only)");
     fs.bool("json", false, "print the whole result as JSON");
     fs.string("pcap", "", "keep the guest's network traffic in this new file, for Wireshark");
     let mut stderr = vec![];
@@ -65,7 +65,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let pcap = fs.str("pcap");
     let mut src = std::fs::File::open(&pos[0]).map_err(|e| Fail::Msg(sys::go_path_error("open", &pos[0], &e)))?;
     let (mut tmp, tmp_name) = go_create_temp(&inbox, ".incoming-")
-        .map_err(|e| Fail::Msg(format!("the inbox {inbox}: {e} (is limbo serve running, and are you root?)")))?;
+        .map_err(|e| Fail::Msg(format!("couldn't use the inbox {inbox}: {e} (is limbo serve running, and did you use sudo?)")))?;
     // io.Copy(MultiWriter(tmp, h), LimitReader(src, 64 MiB + 1))
     let mut h = Sha256::new();
     let mut left: u64 = (64 << 20) + 1;
@@ -128,7 +128,7 @@ fn new_pcap(io: &Io, path: &str) -> Result<std::fs::File, String> {
 /// checked against the hash in the audit log.
 fn copy_pcap(res: &[(String, Value)], path: &str, out: &mut std::fs::File) -> Result<String, String> {
     let Some(Value::Object(c)) = map_get(res, "capture") else {
-        return Err("the run kept no recording of its traffic".into());
+        return Err("the run has no recording of its traffic".into());
     };
     let get = |k: &str| match map_get(c, k) {
         Some(Value::String(s)) => s.as_str(),
@@ -148,22 +148,22 @@ fn copy_pcap(res: &[(String, Value)], path: &str, out: &mut std::fs::File) -> Re
     }
     let sum = sys::hex(&h.finalize());
     if sum != get("sha256") {
-        return Err(format!("{path} is not what was recorded (sha256 {sum}, expected {})", get("sha256")));
+        return Err(format!("{path} isn't what was recorded (sha256 {sum}, expected {})", get("sha256")));
     }
     let mut said = format!(
-        "limbo analyze: {path}: {} packets, sha256 {sum}; the guest's own data, untrusted: open it in Wireshark only",
+        "limbo analyze: {path}: {} packets, sha256 {sum}; this is the guest's own data, untrusted: open it only in Wireshark",
         get("packets")
     );
     match get("ended") {
         "run_end" => {}
         "limit" => said.push_str(&format!(
-            "\nlimbo analyze: the recording stopped at its largest size ({} bytes); later packets are not in it",
+            "\nlimbo analyze: the recording stopped at its size limit ({} bytes), so later packets aren't in it",
             get("bytes")
         )),
         why => said.push_str(&format!("\nlimbo analyze: the recording ended before the run did ({why})")),
     }
     if !matches!(get("dropped"), "" | "0") {
-        said.push_str(&format!("\nlimbo analyze: {} packets came too fast to be written and are missing", get("dropped")));
+        said.push_str(&format!("\nlimbo analyze: {} packets came too fast to be recorded and are missing", get("dropped")));
     }
     Ok(said)
 }
@@ -178,7 +178,8 @@ pub fn sinkhole_text(sh: &[(String, Value)]) -> String {
         }
         _ => String::new(),
     };
-    let mut out = String::from("\n== sinkhole: what the guest asked for (nothing left this computer; guest data, untrusted)\n");
+    let mut out =
+        String::from("\n== sinkhole: what the guest asked for (nothing left your computer; this is the guest's data, untrusted)\n");
     if let Some(Value::Object(t)) = map_get(sh, "totals") {
         out.push_str(&format!(
             "   {} DNS questions, {} TCP connections, {} UDP datagrams; {} not listed\n",
@@ -242,9 +243,9 @@ fn ask(
     };
     if resp.head.code != 202 || id.is_empty() {
         let e = map_get(&started, "error").map_or("<nil>".to_string(), go_v);
-        return Err(Fail::Msg(format!("refused: {e}")));
+        return Err(Fail::Msg(format!("couldn't start the analysis: {e}")));
     }
-    let _ = writeln!(io.err, "limbo analyze: run {id} ({profile}, sha256 {sum}); booting a sealed guest...");
+    let _ = writeln!(io.err, "limbo analyze: run {id} ({profile}, sha256 {sum}); starting a sealed guest...");
     // time.Duration(timeout+400) * time.Second, int64 nanoseconds that wrap
     let d = timeout.wrapping_add(400).wrapping_mul(1_000_000_000);
     let start = Instant::now();
@@ -288,7 +289,7 @@ fn ask(
         }
         return kept.map_err(Fail::Msg);
     }
-    Err(Fail::Msg("the run did not finish in time".into()))
+    Err(Fail::Msg("the run didn't finish in time".into()))
 }
 
 #[cfg(test)]

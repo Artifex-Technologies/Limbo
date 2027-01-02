@@ -15,3 +15,6 @@ PROGRESS.md
 
 # The Rust port's build output
 /rust/target/
+
+# Python keeps what it has read of rust/parity here
+__pycache__/

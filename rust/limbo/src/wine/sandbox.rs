@@ -138,10 +138,10 @@ pub fn pass_env(name: &str) -> bool {
 pub fn valid_env_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') && !name.as_bytes()[0].is_ascii_digit();
     if !ok {
-        return Err(format!("wine: {} is not an environment variable name", quote(name)));
+        return Err(format!("wine: {} isn't the name of an environment variable", quote(name)));
     }
     if RESERVED_ENV.contains(&name) {
-        return Err(format!("wine: {name} is set by Limbo (the sandbox's layout depends on it)"));
+        return Err(format!("wine: you can't set {name}, because Limbo sets it itself (the sandbox depends on it)"));
     }
     Ok(())
 }

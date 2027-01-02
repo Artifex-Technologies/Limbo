@@ -1,5 +1,5 @@
 [Unit]
-Description=Limbo: once a day, see whether the image that files are opened in is too old
+Description=Limbo: check every day whether the image for limbo view is too old
 Documentation=https://github.com/Artifex-Technologies/Limbo/blob/main/docs/ARCHITECTURE.md
 
 [Timer]

@@ -14,7 +14,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: limbo net watch [--seconds N]   (root; limbo serve normally reads these into its log)";
+const USAGE: &str = "usage: limbo net watch [--seconds N]   (with sudo; limbo serve normally writes these to its log)";
 
 /// The aggregator's events, kept until the loop writes them out (Go's json.Encoder on stdout, one line each).
 #[derive(Default)]
@@ -46,7 +46,7 @@ fn block_signals() -> Option<OwnedFd> {
 
 pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let mut fs = FlagSet::new("net");
-    fs.int("seconds", 0, "stop after this many seconds (0: until interrupted)");
+    fs.int("seconds", 0, "stop after this many seconds (0: when you press Ctrl+C)");
     let mut stderr = vec![];
     let r = flags::parse_interspersed(&mut fs, args.to_vec(), &mut stderr);
     let _ = io.err.write_all(&stderr);
@@ -64,7 +64,7 @@ pub fn run(args: &[String], io: &mut Io) -> Result<(), Fail> {
     let lines = Arc::new(Lines::default());
     let mut agg = Aggregator::new(Some(lines.clone() as Arc<dyn Emitter>), Time::now);
     let fd = flows::listen(crate::policy::NFLOG_GROUP)
-        .map_err(|e| format!("{e} (limbo serve may be reading them already: see its log, events.jsonl)"))?;
+        .map_err(|e| format!("{e} (limbo serve might be reading them already: see its log, events.jsonl)"))?;
     let mut buf = vec![0u8; 1 << 16];
     use rustix::event::{poll, PollFd, PollFlags};
     loop {

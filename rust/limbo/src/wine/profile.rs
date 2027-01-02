@@ -69,16 +69,16 @@ pub fn load_profile(path: &str) -> Result<(Option<Profile>, String), String> {
     let uid = rustix::process::getuid().as_raw();
     if m.uid() != uid {
         return Err(format!(
-            "wine: profile {path} is not yours (owner uid {}); whoever can write it decides what the sandbox may reach",
+            "wine: profile {path} isn't yours (owner uid {}). Whoever can change it decides what the sandbox can reach",
             m.uid()
         ));
     }
     let perm = m.mode() & 0o777;
     if perm & 0o022 != 0 {
-        return Err(format!("wine: profile {path} is writable by others ({}); chmod go-w it", perm_string(perm)));
+        return Err(format!("wine: other accounts can change profile {path} ({}). To stop that, run chmod go-w on it", perm_string(perm)));
     }
     if !m.is_file() || m.len() > MAX_PROFILE {
-        return Err(format!("wine: profile {path} is not a regular file under {} KiB", MAX_PROFILE >> 10));
+        return Err(format!("wine: profile {path} isn't a regular file under {} KiB", MAX_PROFILE >> 10));
     }
     let mut b = Vec::with_capacity(m.len() as usize);
     if let Err(e) = (&mut f).take(m.len()).read_to_end(&mut b) {
@@ -119,7 +119,7 @@ pub fn parse_profile(b: &[u8]) -> Result<Profile, String> {
         return Err("wine profile: network \"allow\" needs an \"allow\" list (HOST[:PORT] entries)".into());
     }
     if p.network != NET_ALLOW && p.allow.is_some() {
-        return Err("wine profile: \"allow\" is the list of network \"allow\"; set \"network\": \"allow\" with it".into());
+        return Err("wine profile: \"allow\" only works with \"network\": \"allow\"".into());
     }
     net::parse_list(allow).map_err(|e| format!("wine profile: {}", e.trim_start_matches("wine: ")))?;
     if !p.windows.is_empty() {

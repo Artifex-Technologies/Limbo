@@ -177,7 +177,7 @@ run_proof() {
   "$LIMBO" up --i-know "$WORK/$GUEST.json" && ok "limbo up (second start: $((($(date +%s%N) - t0) / 1000000)) ms)" || bad "limbo up again"
   expect pass "the second start took the proof (image.verified check=record)" newevents "$n" image.verified '"check":"record"'
   "$LIMBO" down --i-know "$WORK/$GUEST.json" >/dev/null 2>&1
-  expect pass "limbo image list: a start skips the hash" sh -c "'$LIMBO' image list --i-know | grep -q 'a start skips the hash'"
+  expect pass "limbo image list: a start skips the check" sh -c "'$LIMBO' image list --i-know | grep -q 'a start skips the check'"
   expect pass "limbo image verify passes the unchanged image" "$LIMBO" image verify --i-know
   expect pass "the record file is root's and 0600" sh -c "[ \"\$(stat -c %u:%a '$LIMBO_STATE_DIR/image-proofs.json')\" = 0:600 ]"
 }

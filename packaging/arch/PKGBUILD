@@ -11,7 +11,7 @@
 pkgname=limbo-git
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Limbo -- run Windows and Linux guest apps as sandboxed host windows, with quarantine and validation runs"
+pkgdesc="Windows and Linux apps in sandboxed virtual machines, shown as windows on your desktop, with quarantine and validation runs"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Limbo"
 license=('MPL-2.0')
@@ -21,23 +21,23 @@ checkdepends=('curl' 'gnupg' 'libisoburn' 'openssh')
 optdepends=(
 	'libvirt: manages guests (installed by `limbo setup`)'
 	'qemu-base: the hypervisor (installed by `limbo setup`)'
-	'dnsmasq: DHCP/DNS on each guest network (installed by `limbo setup`)'
-	'nftables: each guest firewall (installed by `limbo setup`)'
+	'dnsmasq: DHCP and DNS on the network of each guest (installed by `limbo setup`)'
+	'nftables: the firewall of each guest (installed by `limbo setup`)'
 	'openssh: validation runs, the keys of `limbo new` (installed by `limbo setup`)'
-	'gnupg: checks the signature of an image that `limbo new` fetches'
-	'polkit: the password window of `limbo new` and `limbo instance open`'
+	'gnupg: checks the signature of an image that `limbo new` downloads'
+	'polkit: asks for your password for `limbo new` and `limbo instance open`'
 	'libisoburn: builds the cloud-init seed disk (installed by `limbo setup`)'
 	'edk2-ovmf: the UEFI firmware of a new Windows guest (installed by `limbo setup`)'
 	'swtpm: the TPM 2.0 of a new Windows guest (installed by `limbo setup`)'
-	'qemu-ui-spice-core: the screen of a guest that has one, as Debian and Windows (installed by `limbo setup`)'
-	'qemu-audio-spice: the same screen, which QEMU does not start without it (installed by `limbo setup`)'
-	'cryptsetup: throwaway guests of which nothing can be read afterwards (installed by `limbo setup`)'
+	'qemu-ui-spice-core: the screen of a guest that has one, such as Debian or Windows (installed by `limbo setup`)'
+	'qemu-audio-spice: also needed for that screen (installed by `limbo setup`)'
+	'cryptsetup: encrypts the disks of throwaway guests, so nothing on them can be read afterward (installed by `limbo setup`)'
 	'waypipe: seamless windows for Linux guests (installed by `limbo setup`)'
 	'freerdp: seamless windows for Windows guests (RemoteApp)'
 	'virt-viewer: the screen of a guest whose profile has "display": true'
-	'bubblewrap: the sandbox of the Wine backend (limbo wine refuses to run without it)'
-	'wine: Windows programs on the desktop through limbo wine (or wine-staging)'
-	'passt: the internet and allow networks of limbo wine (pasta; those runs refuse to start without it)'
+	'bubblewrap: the sandbox that limbo wine runs apps in (required for limbo wine)'
+	'wine: Windows apps on your desktop through limbo wine (or wine-staging)'
+	'passt: the networks of limbo wine --internet and --allow (pasta; required for those)'
 )
 provides=('limbo')
 conflicts=('limbo')

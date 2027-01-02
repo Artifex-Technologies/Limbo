@@ -50,8 +50,8 @@ pub fn open_cd(path: &str, sha256: &str) -> Result<File, String> {
     }
     if !named && sum != VIRTIO_WIN.sha256 {
         return Err(format!(
-            "{path} has SHA-256 {sum}, so it is not {}. Fetch that one again (limbo virtio-win fetch), or, if this is a CD of your own \
-             that you trust, name its sum: --virtio-win-sha256 {sum}",
+            "{path} has SHA-256 {sum}, so it isn't {}. Download that one again (limbo virtio-win fetch), or, if this is a CD of your \
+             own that you trust, add its checksum: --virtio-win-sha256 {sum}",
             VIRTIO_WIN.label()
         ));
     }
@@ -76,12 +76,12 @@ pub fn copy(cd: &File, dir: &str) -> Result<(), String> {
         }
     }
     let (out, r) = goexec::combined_output("xorriso", &args);
-    r.map_err(|e| format!("the drivers could not be copied from the CD: xorriso: {e}: {}", gotext::lossy(&out)))?;
+    r.map_err(|e| format!("couldn't copy the drivers from the CD: xorriso: {e}: {}", gotext::lossy(&out)))?;
     for f in &copies {
         // (a CD can have links)
         let size = sys::open_plain(f, false).and_then(|f| f.metadata()).map_err(|e| sys::go_path_error("open", f, &e))?.len();
         if size == 0 || size > MAX_FILE {
-            return Err(format!("{f} from the CD has {size} bytes, which is no driver of virtio-win"));
+            return Err(format!("{f} from the CD has {size} bytes, so it isn't a virtio-win driver"));
         }
     }
     Ok(())
@@ -121,7 +121,7 @@ pub(crate) mod tests {
         for path in [&cd, &link] {
             open_cd(path, &sum).unwrap();
             let e = open_cd(path, "").unwrap_err();
-            assert!(e.contains("so it is not virtio-win 0.1.302") && e.ends_with(&format!("--virtio-win-sha256 {sum}")), "{e}");
+            assert!(e.contains("so it isn't virtio-win 0.1.302") && e.ends_with(&format!("--virtio-win-sha256 {sum}")), "{e}");
         }
         for bad in [sum.to_uppercase(), sum[1..].into(), format!("{sum}0")] {
             assert_eq!(open_cd(&cd, &bad).unwrap_err(), "--virtio-win-sha256 must be 64 lowercase hex characters");
@@ -204,7 +204,7 @@ pub(crate) mod tests {
         std::fs::write(&secret, "of this computer").unwrap();
         type Change<'a> = &'a dyn Fn(&str);
         let cases: [(&str, Change); 4] = [
-            ("could not be copied", &|from| std::fs::remove_file(sys_file(from)).unwrap()),
+            ("couldn't copy the drivers", &|from| std::fs::remove_file(sys_file(from)).unwrap()),
             ("has 0 bytes", &|from| std::fs::write(sys_file(from), "").unwrap()),
             ("has 524289 bytes", &|from| std::fs::write(sys_file(from), vec![1; MAX_FILE as usize + 1]).unwrap()),
             ("viostor.sys", &|from| {

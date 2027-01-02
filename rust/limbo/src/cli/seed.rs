@@ -50,12 +50,15 @@ fn keep_private(p: &str, dir: &str, io: &mut Io) -> Result<(), Fail> {
         return Ok(());
     }
     f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| {
-        Fail::Msg(format!("seed: {p} is readable by other accounts (mode {mode:04o}) and could not be made 0600: {}", sys::go_err(&e)))
+        Fail::Msg(format!(
+            "seed: other accounts can read {p} (mode {mode:04o}), and its mode couldn't be changed to 0600: {}",
+            sys::go_err(&e)
+        ))
     })?;
     let _ = writeln!(
         io.err,
-        "note: {p} was readable by other accounts (mode {mode:04o}); it is 0600 now. If another account could have read it, \
-         delete the key pair in {dir} to make a new one (then update the pin)"
+        "note: other accounts could read {p} (mode {mode:04o}). Its mode is 0600 now. If someone might have read it, delete the \
+         key pair in {dir} to get a new one, then update the pin"
     );
     Ok(())
 }
@@ -110,13 +113,13 @@ fn guest_host_key(m: &Manifest, dir: &str, io: &mut Io) -> Result<Option<(Vec<u8
                 Ok(_) => "<nil>".to_string(),
                 Err((_, e)) => e.clone(),
             };
-            return Err(Fail::Msg(format!("seed: reading the guest's host key in {dir}: {} {}", t(&a), t(&b))));
+            return Err(Fail::Msg(format!("seed: couldn't read the guest's host key in {dir}: {} {}", t(&a), t(&b))));
         }
     };
     let public = trim_space(&ub).to_vec();
     let f = fields(&public);
     if f.len() < 2 {
-        return Err(Fail::Msg(format!("seed: {private_path}.pub is not a public key")));
+        return Err(Fail::Msg(format!("seed: {private_path}.pub isn't a public key")));
     }
     let mut pin = f[0].to_vec();
     pin.push(b' ');
@@ -125,14 +128,14 @@ fn guest_host_key(m: &Manifest, dir: &str, io: &mut Io) -> Result<Option<(Vec<u8
     if pinned.is_empty() {
         let _ = writeln!(
             io.err,
-            "pin: add this to {}'s manifest under \"provision\" (limbo launch refuses a guest without it):\n  \"host_key\": {}",
+            "pin: add this to {}'s manifest under \"provision\" (limbo launch needs it):\n  \"host_key\": {}",
             m.name,
             super::url::quote_bytes(&pin)
         );
     } else if pinned.len() < 2 || [pinned[0], b" ", pinned[1]].concat() != pin {
         return Err(Fail::Msg(format!(
-            "seed: the manifest pins a different host key than {private_path}.pub; fix provision.host_key, or delete the key \
-             pair in {dir} to make a new one (then update the pin)"
+            "seed: the manifest pins a different host key than {private_path}.pub. Correct provision.host_key, or delete the key \
+             pair in {dir} to get a new one, then update the pin"
         )));
     }
     keep_private(&private_path, dir, io)?;
@@ -162,7 +165,7 @@ pub fn seed(m: &Manifest, dir: &str, iso: &str, drivers: &VirtioWin, io: &mut Io
         files.push(p);
     }
     if iso.is_empty() {
-        let _ = writeln!(io.out, "wrote {dir}/{{user-data,meta-data}}; add --iso PATH to build the seed disk");
+        let _ = writeln!(io.out, "wrote {dir}/{{user-data,meta-data}}; to build the seed disk, add --iso PATH");
         return Ok(());
     }
     seed_cd(iso, &files, |f| xorriso(iso, "cidata", f))?;
@@ -189,11 +192,11 @@ fn drivers_cd(m: &Manifest, from: &VirtioWin) -> Result<Option<File>, Fail> {
     let windows = m.os == manifest::OS_WINDOWS;
     match (windows, from.cd.is_empty()) {
         (true, false) => Ok(Some(virtio::open_cd(&from.cd, &from.sha256).map_err(|e| format!("seed: {e}"))?)),
-        (true, true) if m.virtio => Err("seed: the manifest says \"virtio\": true, and Windows has no drivers for that: name the CD that \
-                                         has them with --virtio-win CD (limbo virtio-win fetch downloads it and says where it is)"
+        (true, true) if m.virtio => Err("seed: the manifest says \"virtio\": true, and Windows doesn't come with drivers for that. Add \
+                                         them with --virtio-win CD (limbo virtio-win fetch downloads that CD and tells you where it is)"
             .into()),
-        (false, false) => Err("seed: --virtio-win is for Windows guests: Linux has these drivers".into()),
-        _ if !from.sha256.is_empty() => Err("seed: --virtio-win-sha256 goes with --virtio-win CD".into()),
+        (false, false) => Err("seed: --virtio-win is only for Windows guests. Linux already has these drivers".into()),
+        _ if !from.sha256.is_empty() => Err("seed: --virtio-win-sha256 only works with --virtio-win CD".into()),
         _ => Ok(None),
     }
 }
@@ -216,7 +219,7 @@ fn seed_windows(
         }
         Err((_, e)) => return Err(Fail::Msg(e)),
     };
-    let assigned = if io.euid == 0 { assigned_key(&m.name) } else { Err("only root can: run it with sudo".into()) };
+    let assigned = if io.euid == 0 { assigned_key(&m.name) } else { Err("this needs an administrator: run it with sudo".into()) };
     let key = assigned.clone().unwrap_or_default();
     let o = provision::WindowsOptions { password: gotext::lossy(trim_space(&pw)), product_key: key, host_key: hk };
     // a new Windows gets the machine it asks for, also when the manifest does not name one yet (LIM-54)
@@ -225,7 +228,7 @@ fn seed_windows(
         m.machine = manifest::MACHINE_UEFI_TPM.into();
         let _ = writeln!(
             io.err,
-            "machine: add this to {}'s manifest (limbo up refuses to install from this CD without it):\n  \"machine\": {}",
+            "machine: add this to {}'s manifest (limbo up can't install from this CD without it):\n  \"machine\": {}",
             m.name,
             gotext::quote(&m.machine)
         );
@@ -233,7 +236,7 @@ fn seed_windows(
     if drivers.is_some() && !m.virtio {
         let _ = writeln!(
             io.err,
-            "virtio: add this to {}'s manifest (limbo up refuses to install from this CD without it):\n  \"virtio\": true",
+            "virtio: add this to {}'s manifest (limbo up can't install from this CD without it):\n  \"virtio\": true",
             m.name
         );
     }
@@ -257,7 +260,7 @@ fn seed_windows(
     let _ = writeln!(io.out, "{}", which_edition(&assigned));
     let _ = writeln!(io.out, "the local account {}'s password is in {pw_path} (limbo launch asks for it)", gotext::quote(&m.access.user));
     if iso.is_empty() {
-        let _ = writeln!(io.out, "wrote {}; add --iso PATH to build the seed CD", if drivers.is_some() { dir } else { &cd });
+        let _ = writeln!(io.out, "wrote {}; to build the seed CD, add --iso PATH", if drivers.is_some() { dir } else { &cd });
         return Ok(());
     }
     seed_cd(iso, &on_cd, |f| xorriso(iso, "LIMBOSEED", f))?;
@@ -279,13 +282,13 @@ fn assigned_key(guest: &str) -> Result<String, String> {
 /// nobody could look, has to be said here.
 fn which_edition(key: &Result<String, String>) -> String {
     let first = "Windows Setup installs the first edition on its ISO, without a product key. On Microsoft's ordinary ISO that is \
-                 Home, which has no Remote Desktop, so limbo launch cannot open it";
+                 Home, which doesn't have Remote Desktop, so limbo launch can't open it";
     match key {
         Ok(k) if !k.is_empty() => {
-            "the license assigned to this guest goes into its answer file: Windows installs the edition its key is for".into()
+            "Windows installs the edition of the license that's assigned to this guest (its key is in the answer file)".into()
         }
         Ok(_) => format!("no license is assigned to this guest: {first}"),
-        Err(why) => format!("whether a license is assigned to this guest could not be looked up ({why}). Without one {first}"),
+        Err(why) => format!("couldn't check whether a license is assigned to this guest ({why}). Without one, {first}"),
     }
 }
 
@@ -392,7 +395,7 @@ mod tests {
             assert_eq!(said.ends_with(":\n  \"machine\": \"uefi-tpm\"\n"), machine.is_empty(), "{said}");
             // (LIM-53) an ordinary account may not look for a license, and does not say that there is none
             let said = String::from_utf8_lossy(&stdout).into_owned();
-            assert!(said.starts_with(&which_edition(&Err("only root can: run it with sudo".into()))), "{said}");
+            assert!(said.starts_with(&which_edition(&Err("this needs an administrator: run it with sudo".into()))), "{said}");
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -425,11 +428,11 @@ mod tests {
         let from = |cd: &str, sha256: &str| VirtioWin { cd: cd.into(), sha256: sha256.into() };
         let (none, other) = (from("", ""), from(&format!("{d}/other.iso"), ""));
         for (os, more, drivers, want) in [
-            ("windows", r#","virtio":true"#, &none, "Windows has no drivers for that: name the CD that has them with --virtio-win CD"),
-            ("windows", r#","virtio":true"#, &other, "so it is not virtio-win 0.1.302"),
-            ("linux", "", &other, "--virtio-win is for Windows guests"),
-            ("linux", "", &from("", &"0".repeat(64)), "--virtio-win-sha256 goes with --virtio-win CD"),
-            ("windows", "", &from("", &"0".repeat(64)), "--virtio-win-sha256 goes with --virtio-win CD"),
+            ("windows", r#","virtio":true"#, &none, "Windows doesn't come with drivers for that. Add them with --virtio-win CD"),
+            ("windows", r#","virtio":true"#, &other, "so it isn't virtio-win 0.1.302"),
+            ("linux", "", &other, "--virtio-win is only for Windows guests"),
+            ("linux", "", &from("", &"0".repeat(64)), "--virtio-win-sha256 only works with --virtio-win CD"),
+            ("windows", "", &from("", &"0".repeat(64)), "--virtio-win-sha256 only works with --virtio-win CD"),
         ] {
             let (Err(Fail::Msg(e)), out, _) = seeded(&d, os, more, "", drivers) else { panic!("{os} {more} was not refused") };
             assert!(e.starts_with("seed: ") && e.contains(want) && out.is_empty(), "{e}");
@@ -490,16 +493,16 @@ mod tests {
     #[test]
     fn the_edition_that_is_installed_is_said() {
         let with = which_edition(&Ok("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE".into()));
-        assert!(with.contains("the edition its key is for") && !with.contains("AAAAA"), "{with}");
+        assert!(with.contains("the edition of the license") && !with.contains("AAAAA"), "{with}");
         let without = which_edition(&Ok(String::new()));
         assert!(
             without.starts_with("no license is assigned to this guest: Windows Setup installs the first edition on its ISO"),
             "{without}"
         );
-        let not_looked = which_edition(&Err("only root can: run it with sudo".into()));
-        assert!(not_looked.contains("could not be looked up (only root can: run it with sudo)"), "{not_looked}");
+        let not_looked = which_edition(&Err("this needs an administrator: run it with sudo".into()));
+        assert!(not_looked.contains("(this needs an administrator: run it with sudo)"), "{not_looked}");
         for said in [without, not_looked] {
-            assert!(said.contains("is Home") && said.contains("limbo launch cannot open it") && !said.contains("evaluation"), "{said}");
+            assert!(said.contains("is Home") && said.contains("limbo launch can't open it") && !said.contains("evaluation"), "{said}");
         }
     }
 
@@ -517,7 +520,11 @@ mod tests {
         assert_eq!(of("win"), Ok(ids[0].clone()), "its own can be read");
         std::fs::write(format!("{d}/{}.json", ids[0]), "{").unwrap();
         let said = which_edition(&of("win"));
-        assert!(said.contains("could not be looked up (the record of lic-") && said.contains("cannot be read)"), "{said}");
+        assert!(
+            said.contains("couldn't check whether a license is assigned to this guest (the record of lic-")
+                && said.contains("cannot be read)"),
+            "{said}"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -559,7 +566,7 @@ mod tests {
         seed(&m, &out, &iso, &VirtioWin::default(), &mut io).unwrap();
         assert_eq!(String::from_utf8_lossy(&stdout), format!("wrote seed disk {iso}\n"));
         let err = String::from_utf8_lossy(&stderr).into_owned();
-        assert!(err.starts_with(&format!("note: {key} was readable by other accounts (mode 0644); it is 0600 now.")), "{err}");
+        assert!(err.starts_with(&format!("note: other accounts could read {key} (mode 0644). Its mode is 0600 now.")), "{err}");
         for p in [&iso, &key, &format!("{out}/user-data"), &format!("{out}/meta-data")] {
             assert_eq!(mode(p), 0o600, "{p}");
         }

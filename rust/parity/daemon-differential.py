@@ -785,6 +785,9 @@ INTENDED = [
 
 def normalise(rep, root, images, rust):
     """Everything that may differ between two correct runs, made equal: the scratch folder, times, ids, pids."""
+    # (here, not at the top: inside the namespace this file runs as a copy without the others; and python3 -I leaves its folder out)
+    sys.path.insert(0, HERE)
+    from reworded import in_our_words
     ids = {}
 
     def idmap(prefix, found):
@@ -806,6 +809,8 @@ def normalise(rep, root, images, rust):
         s = s.replace(root, "$ROOT").replace(images, "$IMAGES")
         for old, new in INTENDED:
             s = s.replace(old, new)
+        if not rust:
+            s = in_our_words(s.encode()).decode()
         for k, v in ids.items():
             s = s.replace(k, v)
         s = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", "T", s)
